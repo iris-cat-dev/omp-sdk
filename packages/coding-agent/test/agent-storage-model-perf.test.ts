@@ -117,7 +117,7 @@ describe("AgentStorage model perf aggregates", () => {
 		const auth = await AuthStorage.create(":memory:");
 		try {
 			const registry = new ModelRegistry(auth, path.join(tempDir.path(), "models.yml"));
-			registry.getApiKey = async () => "test-key";
+			registry.getApiKeyWithCredentialForProvider = async () => ({ apiKey: "test-key" });
 			const model = buildModel({
 				provider: "openai-codex",
 				id: "gpt-6-astra",

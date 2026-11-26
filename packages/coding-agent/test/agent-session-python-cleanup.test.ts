@@ -9,6 +9,7 @@ import * as pythonKernel from "@oh-my-pi/pi-coding-agent/eval/py/kernel";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { createAgentSession, type ExtensionFactory, type WorkspaceTree } from "@oh-my-pi/pi-coding-agent/sdk";
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
+import { EvalRunner } from "@oh-my-pi/pi-coding-agent/session/eval-runner";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { Snowflake, TempDir } from "@oh-my-pi/pi-utils";
 import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -363,6 +364,8 @@ describe("AgentSession python cleanup", () => {
 			.mockResolvedValue(kernel as unknown as PythonKernelInstance);
 		const firstSession = await createSession(tempDir, cwd);
 		const secondSession = await createSession(tempDir, cwd);
+		// Explicitly share the executor key while keeping the SDK sessions' distinct cleanup owners.
+		vi.spyOn(EvalRunner.prototype, "getSessionId").mockReturnValue(`shared-cwd:${cwd}`);
 		expect(startSpy).toHaveBeenCalledTimes(0);
 		let firstDisposed = false;
 
@@ -495,6 +498,8 @@ describe("AgentSession python cleanup", () => {
 
 		const firstSession = await createSession(tempDir, cwd);
 		const secondSession = await createSession(tempDir, cwd);
+		// Explicitly share the executor key while keeping the SDK sessions' distinct cleanup owners.
+		vi.spyOn(EvalRunner.prototype, "getSessionId").mockReturnValue(`shared-cwd:${cwd}`);
 
 		await secondSession.executePython("print('owner-b warmup')");
 		const firstExecution = firstSession.executePython("print('blocked')");
@@ -792,7 +797,7 @@ describe("AgentSession python cleanup", () => {
 				for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
 				expect(() => process.kill(otherPid, 0)).not.toThrow();
 				expect(fs.existsSync(marker)).toBe(false);
-				vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue("python-stop-test-key");
+				vi.spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockResolvedValue({ apiKey: "python-stop-test-key" });
 				await session.prompt("resume after Stop");
 				const resumed = await session.executePython("print('resumed')");
 				expect(resumed.exitCode).toBe(0);

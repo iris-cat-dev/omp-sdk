@@ -41,7 +41,7 @@ describe("AgentSession prompt admission racing abort", () => {
 		responses: Array<() => MockResponse | Promise<MockResponse>>,
 		textOnly = false,
 		options: {
-			modelRegistry?: Pick<ModelRegistry, "getApiKey">;
+			modelRegistry?: Pick<ModelRegistry, "getApiKeyWithCredentialForProvider">;
 			clientBridge?: unknown;
 			extensionRunner?: unknown;
 		} = {},
@@ -163,15 +163,15 @@ describe("AgentSession prompt admission racing abort", () => {
 		const { session, modelRegistry } = await createSession([() => ({ content: ["done"] })]);
 		const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const release = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-		const getApiKey = modelRegistry.getApiKey.bind(modelRegistry);
+		const getCredential = modelRegistry.getApiKeyWithCredentialForProvider.bind(modelRegistry);
 		let calls = 0;
-		const spy = spyOn(modelRegistry, "getApiKey").mockImplementation(async (model, sessionId, options) => {
+		const spy = spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockImplementation(async (...args) => {
 			const index = calls++;
 			if (index < 2) {
 				entered[index].resolve();
 				await release[index].promise;
 			}
-			return getApiKey(model, sessionId, options);
+			return getCredential(...args);
 		});
 		restores.push(() => spy.mockRestore());
 
@@ -466,9 +466,9 @@ describe("AgentSession prompt admission racing abort", () => {
 		// setup and then fails it — the exact window a steer can arrive in
 		// (#promptInFlightCount > 0 with no agent loop owning it yet).
 		const modelRegistry = {
-			getApiKey: async () => {
+			getApiKeyWithCredentialForProvider: async () => {
 				apiKeyCalls++;
-				if (apiKeyCalls === 1) return "test-key";
+				if (apiKeyCalls === 1) return { apiKey: "test-key" };
 				secondKeyRequested.resolve();
 				await apiKeyGate.promise;
 				return undefined;
@@ -520,9 +520,9 @@ describe("AgentSession prompt admission racing abort", () => {
 		const apiKeyGate = Promise.withResolvers<void>();
 		const secondKeyRequested = Promise.withResolvers<void>();
 		const modelRegistry = {
-			getApiKey: async () => {
+			getApiKeyWithCredentialForProvider: async () => {
 				apiKeyCalls++;
-				if (apiKeyCalls === 1) return "test-key";
+				if (apiKeyCalls === 1) return { apiKey: "test-key" };
 				secondKeyRequested.resolve();
 				await apiKeyGate.promise;
 				return undefined;

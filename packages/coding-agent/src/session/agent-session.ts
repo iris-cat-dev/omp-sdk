@@ -9106,12 +9106,18 @@ export class AgentSession implements SettingsScope {
 				);
 			}
 
-			// Validate API key
-			const apiKey = await logger.time("prompt:apiKey", () => this.#modelRegistry.getApiKey(model, this.sessionId));
-			if (!apiKey) {
+			// Resolve request credentials without swallowing OAuth refresh failures.
+			const credential = await logger.time("prompt:apiKey", () =>
+				this.#modelRegistry.getApiKeyWithCredentialForProvider(model.provider, this.sessionId, {
+					baseUrl: model.baseUrl,
+					modelId: model.id,
+					signal: setupAbort.signal,
+				}),
+			);
+			if (!credential?.apiKey) {
 				throw new Error(
 					`No API key found for ${model.provider}.\n\n` +
-						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}`,
+						"Use /login or set an API key environment variable.",
 				);
 			}
 

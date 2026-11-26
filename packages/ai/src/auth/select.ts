@@ -49,7 +49,7 @@ import {
 	windowRequiredDrain,
 } from "./usage-report";
 
-/** Temporary block after a transient OAuth refresh failure. */
+/** Temporary block after a non-definitive OAuth refresh failure. */
 export const OAUTH_REFRESH_FAILURE_BACKOFF_MS = 5 * 60 * 1000;
 
 /** OAuth bearer and credential chosen for a request, with its durable row id when available. */
@@ -69,8 +69,8 @@ export type TryOAuthOptions = {
 	blockScopes?: readonly string[];
 	/** When false, a definitive failure of THIS credential returns undefined instead of falling back to the ranked/round-robin selector (target-only resolution). */
 	allowFallback?: boolean;
-	/** Receives a non-definitive refresh failure that left this credential unusable; the caller filters for retryable ones. */
-	onTransientRefreshFailure?: (error: unknown) => void;
+	/** Receives a non-definitive refresh failure that left this credential unusable. */
+	onRefreshFailure?: (error: unknown, credentialId: number | undefined) => void;
 };
 
 /** Services consulted by CredentialSelector for policy, usage, blocks, refresh, and session affinity. */
@@ -728,13 +728,12 @@ export class CredentialSelector {
 			? candidates.find(candidate => candidate.selection.index === sessionPreferredIndex)
 			: undefined;
 		const preflightFailures = new Set<OAuthCandidate>();
-		// The last retryable refresh error (network, timeout, 5xx) that removed a candidate.
-		// When no candidate resolves, it is rethrown so callers retry instead of reporting
-		// a missing key. Refresher outcomes after a dead grant (row disabled, CAS lost) are
-		// classified auth failures and keep resolving to undefined.
-		let transientRefreshFailure: unknown;
-		const recordTransientRefreshFailure = (error: unknown): void => {
-			if (AIError.retriable(AIError.classify(error))) transientRefreshFailure = error;
+		// Preserve failures only for credentials that remain active when no candidate can serve.
+		// Definitively dead grants keep their existing disable/undefined behavior.
+		let refreshFailures: Map<number, unknown> | undefined;
+		const recordRefreshFailure = (error: unknown, credentialId: number | undefined): void => {
+			if (credentialId === undefined) return;
+			(refreshFailures ??= new Map()).set(credentialId, error);
 		};
 
 		const sessionPreferredCandidate = candidates.findIndex(
@@ -906,20 +905,22 @@ export class CredentialSelector {
 							return;
 						}
 					} else {
-						recordTransientRefreshFailure(error);
+						if (
+							credentialId !== undefined &&
+							!this.#syncOAuthSelectionFromStore(provider, candidate.selection, credentialId)
+						) {
+							preflightFailures.add(candidate);
+							return;
+						}
+						recordRefreshFailure(error, credentialId);
 						if (credentialId !== undefined) {
-							const latestIndex = this.#deps.pool
-								.entries(provider)
-								.findIndex(entry => entry.id === credentialId);
-							if (latestIndex !== -1) {
-								this.#deps.blocks.mark(
-									provider,
-									providerKey,
-									latestIndex,
-									Date.now() + OAUTH_REFRESH_FAILURE_BACKOFF_MS,
-									AUTH_BLOCK_SCOPE,
-								);
-							}
+							this.#deps.blocks.mark(
+								provider,
+								providerKey,
+								candidate.selection.index,
+								Date.now() + OAUTH_REFRESH_FAILURE_BACKOFF_MS,
+								AUTH_BLOCK_SCOPE,
+							);
 						}
 					}
 					preflightFailures.add(candidate);
@@ -1007,14 +1008,23 @@ export class CredentialSelector {
 					rankingContext,
 					blockScope,
 					blockScopes,
-					onTransientRefreshFailure: recordTransientRefreshFailure,
+					onRefreshFailure: recordRefreshFailure,
 				});
 				if (resolved) return resolved;
 			}
 		}
 
-		if (transientRefreshFailure !== undefined) {
-			throw new AIError.OAuthRefreshUnavailableError(provider, transientRefreshFailure);
+		if (refreshFailures) {
+			const retainedRows = this.#reloadProviderRows(provider);
+			let retainedFailure: unknown;
+			let hasRetainedFailure = false;
+			for (const [credentialId, error] of refreshFailures) {
+				if (retainedRows.some(row => row.id === credentialId && row.credential.type === "oauth")) {
+					retainedFailure = error;
+					hasRetainedFailure = true;
+				}
+			}
+			if (hasRetainedFailure) throw new AIError.OAuthRefreshUnavailableError(provider, retainedFailure);
 		}
 		return undefined;
 	}
@@ -1219,7 +1229,7 @@ export class CredentialSelector {
 		} catch (error) {
 			const errorMsg = String(error);
 			// Only remove credentials for definitive auth failures
-			// Keep credentials for transient errors (network, 5xx) and block temporarily
+			// Keep credentials for other failures and block temporarily.
 			const isDefinitiveFailure = AIError.isDefinitiveOAuthFailure(errorMsg);
 
 			logger.warn("OAuth token refresh failed", {
@@ -1246,8 +1256,11 @@ export class CredentialSelector {
 					if (allowFallback) return this.resolveOAuth(provider, sessionId, options);
 				}
 			} else {
-				usageOptions.onTransientRefreshFailure?.(error);
-				// Block temporarily for transient failures (5 minutes)
+				if (credentialId !== undefined && !this.#syncOAuthSelectionFromStore(provider, selection, credentialId)) {
+					return undefined;
+				}
+				usageOptions.onRefreshFailure?.(error, credentialId);
+				// Block temporarily for non-definitive failures (5 minutes).
 				this.#deps.blocks.mark(
 					provider,
 					providerKey,

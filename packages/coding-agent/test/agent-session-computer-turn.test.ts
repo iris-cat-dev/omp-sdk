@@ -177,10 +177,10 @@ describe("AgentSession computer display hold per turn", () => {
 	it("releases at an interrupt while the prompt's setup is still unwinding", async () => {
 		const entered = Promise.withResolvers<void>();
 		const unblock = Promise.withResolvers<void>();
-		const getApiKey = spyOn(modelRegistry, "getApiKey").mockImplementation(async () => {
+		const getCredential = spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockImplementation(async () => {
 			entered.resolve();
 			await unblock.promise;
-			return "test-key";
+			return { apiKey: "test-key" };
 		});
 		try {
 			const target = createSession([{ content: ["done"] }]);
@@ -194,7 +194,7 @@ describe("AgentSession computer display hold per turn", () => {
 			await running;
 			expect(releases).toEqual([1]);
 		} finally {
-			getApiKey.mockRestore();
+			getCredential.mockRestore();
 		}
 	});
 

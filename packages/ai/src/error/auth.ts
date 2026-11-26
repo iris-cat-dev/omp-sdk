@@ -1,4 +1,4 @@
-import { attach, create, Flag } from "./flags";
+import { attach, classify, create, Flag } from "./flags";
 
 /**
  * No API key / credential was available to dispatch a request.
@@ -20,10 +20,10 @@ export class MissingApiKeyError extends Error {
 }
 
 /**
- * Every usable OAuth credential for a provider failed to refresh with a
- * retryable error (network blip, timeout, 5xx). The stored credentials are
- * intact, so this is classified transient: retrying the request can succeed,
- * unlike {@link MissingApiKeyError}. The refresh failure is kept as `cause`.
+ * Every usable OAuth credential for a provider failed to refresh while the
+ * stored credentials remain intact. The original failure is kept as `cause`,
+ * including its classification: network failures can retry, while region or
+ * access rejections remain non-retryable.
  */
 export class OAuthRefreshUnavailableError extends Error {
 	readonly provider: string;
@@ -35,7 +35,7 @@ export class OAuthRefreshUnavailableError extends Error {
 		);
 		this.name = "OAuthRefreshUnavailableError";
 		this.provider = provider;
-		attach(this, create(Flag.Transient));
+		attach(this, classify(cause));
 	}
 }
 

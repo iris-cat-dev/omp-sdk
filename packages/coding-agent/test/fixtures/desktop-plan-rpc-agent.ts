@@ -39,7 +39,7 @@ const { session } = await createAgentSession({
 await session.sessionManager.ensureOnDisk();
 if (Bun.env.DESKTOP_PLAN_FAIL_START === "1") {
 	// Keep loading the saved model viable, but fail its execution preflight before agent_start.
-	modelRegistry.getApiKey = async () => undefined;
+	modelRegistry.getApiKeyWithCredentialForProvider = async () => undefined;
 }
 
 const write = (id: string, path: string, content: string) => ({

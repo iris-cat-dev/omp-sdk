@@ -172,12 +172,12 @@ describe("AgentSession editor-restoring interrupt", () => {
 		const setupReached = Promise.withResolvers<void>();
 		const setupRelease = Promise.withResolvers<void>();
 		const registry = session.modelRegistry;
-		const getApiKey = registry.getApiKey.bind(registry);
-		registry.getApiKey = async (...args) => {
-			registry.getApiKey = getApiKey;
+		const getCredential = registry.getApiKeyWithCredentialForProvider.bind(registry);
+		registry.getApiKeyWithCredentialForProvider = async (...args) => {
+			registry.getApiKeyWithCredentialForProvider = getCredential;
 			setupReached.resolve();
 			await setupRelease.promise;
-			return getApiKey(...args);
+			return getCredential(...args);
 		};
 		const agentWaitForIdle = session.agent.waitForIdle.bind(session.agent);
 		let next: Promise<boolean> | undefined;

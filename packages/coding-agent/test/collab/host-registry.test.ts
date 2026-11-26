@@ -196,11 +196,11 @@ describe("collab host registry lifecycle (#6099)", () => {
 			const reached = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const completed = Promise.withResolvers<boolean>();
-			const getApiKey = models.getApiKey.bind(models);
-			const keyLookup = spyOn(models, "getApiKey").mockImplementation(async (...args) => {
+			const getCredential = models.getApiKeyWithCredentialForProvider.bind(models);
+			const keyLookup = spyOn(models, "getApiKeyWithCredentialForProvider").mockImplementation(async (...args) => {
 				reached.resolve();
 				await release.promise;
-				return getApiKey(...args);
+				return getCredential(...args);
 			});
 			const prompt = session.promptCustomMessage.bind(session);
 			const submission = spyOn(session, "promptCustomMessage").mockImplementation(async (...args) => {

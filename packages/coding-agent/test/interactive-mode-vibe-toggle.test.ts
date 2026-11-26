@@ -22,6 +22,7 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { convertToLlm, VIBE_MODE_CONTEXT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { IndexedSessionJournal } from "@oh-my-pi/pi-coding-agent/session/indexed-session-journal";
 import { FileSessionStorage, type WriteTextAtomicOptions } from "@oh-my-pi/pi-coding-agent/session/session-storage";
 import { VIBE_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/vibe";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
@@ -103,30 +104,6 @@ function armOrderLoop(
 
 class ExitFaultStorage extends FileSessionStorage {
 	failNextAtomicWrite = false;
-	#readGate:
-		| {
-				filePath: string;
-				started: ReturnType<typeof Promise.withResolvers<void>>;
-				release: ReturnType<typeof Promise.withResolvers<void>>;
-		  }
-		| undefined;
-
-	gateNextRead(filePath: string): { started: Promise<void>; release: () => void } {
-		const started = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		this.#readGate = { filePath, started, release };
-		return { started: started.promise, release: release.resolve };
-	}
-
-	override async readText(filePath: string): Promise<string> {
-		const gate = this.#readGate;
-		if (gate?.filePath === filePath) {
-			this.#readGate = undefined;
-			gate.started.resolve();
-			await gate.release.promise;
-		}
-		return super.readText(filePath);
-	}
 
 	override async writeLinesAtomic(
 		filePath: string,
@@ -163,9 +140,8 @@ describe("InteractiveMode vibe mode toggle", () => {
 		await Settings.init({ inMemory: true, cwd: tempDir.path() });
 		const model = modelRegistry.find("anthropic", "claude-sonnet-4-5");
 		if (!model) throw new Error("Expected claude-sonnet-4-5 to exist in registry");
-		// prompt() preflights credentials via modelRegistry.getApiKey; the
-		// in-memory auth storage has no anthropic key, so stub it.
-		vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue("test-key");
+		// The in-memory auth storage has no anthropic key; allow the prompt's request preflight.
+		vi.spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockResolvedValue({ apiKey: "test-key" });
 
 		const registryTools = [stubTool("read"), stubTool("todo")];
 		storage = new ExitFaultStorage();
@@ -496,11 +472,18 @@ describe("InteractiveMode vibe mode toggle", () => {
 		const suspend = vi.spyOn(registry, "suspendScope");
 		const terminate = vi.spyOn(registry, "killAll");
 
-		const readGate = storage.gateNextRead(sessionFile);
+		const readStarted = Promise.withResolvers<void>();
+		const releaseRead = Promise.withResolvers<void>();
+		const openJournal = IndexedSessionJournal.open.bind(IndexedSessionJournal);
+		vi.spyOn(IndexedSessionJournal, "open").mockImplementationOnce(async filePath => {
+			readStarted.resolve();
+			await releaseRead.promise;
+			return openJournal(filePath);
+		});
 		const switching = session.switchSession(sessionFile);
-		await readGate.started;
+		await readStarted.promise;
 		const suspendCallsBeforeRead = suspend.mock.calls.length;
-		readGate.release();
+		releaseRead.resolve();
 		expect(suspendCallsBeforeRead).toBe(1);
 		expect(await switching).toBe(true);
 

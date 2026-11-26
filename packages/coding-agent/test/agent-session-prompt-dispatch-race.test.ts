@@ -92,11 +92,11 @@ describe("AgentSession concurrent prompt dispatch", () => {
 			createSession(manager);
 			const reached = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
-			const getApiKey = modelRegistry.getApiKey.bind(modelRegistry);
-			vi.spyOn(modelRegistry, "getApiKey").mockImplementation(async (...args) => {
+			const getCredential = modelRegistry.getApiKeyWithCredentialForProvider.bind(modelRegistry);
+			vi.spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockImplementation(async (...args) => {
 				reached.resolve();
 				await release.promise;
-				return getApiKey(...args);
+				return getCredential(...args);
 			});
 			const releaseFlush = Promise.withResolvers<void>();
 			let btwBranch: Promise<BtwBranchResult> | undefined;
@@ -160,11 +160,11 @@ describe("AgentSession concurrent prompt dispatch", () => {
 		createSession(manager, new ExtensionRunner([extension], runtime, manager.getCwd(), manager, modelRegistry));
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const getApiKey = modelRegistry.getApiKey.bind(modelRegistry);
-		vi.spyOn(modelRegistry, "getApiKey").mockImplementation(async (...args) => {
+		const getCredential = modelRegistry.getApiKeyWithCredentialForProvider.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockImplementation(async (...args) => {
 			reached.resolve();
 			await release.promise;
-			return getApiKey(...args);
+			return getCredential(...args);
 		});
 		const pending = session.prompt("Still belongs here");
 		try {
@@ -231,11 +231,11 @@ describe("AgentSession concurrent prompt dispatch", () => {
 		createSession(manager);
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const getApiKey = modelRegistry.getApiKey.bind(modelRegistry);
-		vi.spyOn(modelRegistry, "getApiKey").mockImplementation(async (...args) => {
+		const getCredential = modelRegistry.getApiKeyWithCredentialForProvider.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "getApiKeyWithCredentialForProvider").mockImplementation(async (...args) => {
 			reached.resolve();
 			await release.promise;
-			return getApiKey(...args);
+			return getCredential(...args);
 		});
 		start();
 		try {

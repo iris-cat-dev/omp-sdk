@@ -3472,7 +3472,7 @@ export class ModelRegistry {
 
 	/**
 	 * Resolve a provider's credential or the no-auth sentinel, for availability
-	 * checks. A transient OAuth refresh failure resolves `undefined` (like
+	 * checks. Failure to refresh retained OAuth credentials resolves `undefined` (like
 	 * `authStorage.keys.get`); request paths use
 	 * {@link getApiKeyWithCredentialForProvider}, which surfaces it.
 	 *
@@ -3497,8 +3497,8 @@ export class ModelRegistry {
 	 * Resolve a provider's request credential or the no-auth sentinel.
 	 *
 	 * `options.forceRefresh` powers step (b) of the auth-retry policy. Rejects
-	 * with `OAuthRefreshUnavailableError` (transient, retryable) when OAuth
-	 * refresh failed with a retryable error and nothing else can serve.
+	 * with `OAuthRefreshUnavailableError` when retained OAuth credentials cannot
+	 * refresh and nothing else can serve, preserving the cause and its retryability.
 	 */
 	async getApiKeyWithCredentialForProvider(
 		provider: string,

@@ -34,7 +34,7 @@ import {
 	resolveRetryFallbackChainKey,
 } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { IndexedSessionJournal } from "@oh-my-pi/pi-coding-agent/session/indexed-session-journal";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { buildWakeRelayBody } from "@oh-my-pi/pi-coding-agent/task/executor";
@@ -209,6 +209,7 @@ interface ReviveOwnerOptions {
 }
 
 function createFactory(cwd: string, eventBus?: EventBus, owner: ReviveOwnerOptions = {}) {
+	const authStorage = owner.authStorage ?? owner.modelRegistry?.authStorage ?? ({} as AuthStorage);
 	const parentSession = {
 		sessionManager: {
 			getCwd: () => cwd,
@@ -233,8 +234,8 @@ function createFactory(cwd: string, eventBus?: EventBus, owner: ReviveOwnerOptio
 	} as unknown as AgentSession;
 	return createPersistedSubagentReviverFactory({
 		session: parentSession,
-		authStorage: owner.authStorage ?? ({} as never),
-		modelRegistry: owner.modelRegistry ?? ({ authStorage: {} } as ModelRegistry),
+		authStorage,
+		modelRegistry: owner.modelRegistry ?? ({ authStorage } as ModelRegistry),
 		settings: owner.settings ?? Settings.isolated(),
 		enableLsp: true,
 		eventBus,
@@ -1281,6 +1282,7 @@ describe("cold revival replays the system prompt the last request sent", () => {
 			settings: Settings.isolated({ "compaction.enabled": false, "todo.enabled": false }),
 			modelRegistry: {
 				getApiKey: async () => "test-key",
+				getApiKeyWithCredentialForProvider: async () => ({ apiKey: "test-key" }),
 				getAvailable: () => [],
 				find: () => agent.state.model,
 				hasConfiguredAuth: () => true,
@@ -1749,21 +1751,18 @@ describe("buildWakeRelayBody", () => {
 			// yet, so the reviver must fail closed on the fresh state instead
 			// of reviving stale history. Single-shot: only the snapshot read
 			// mutates, so the publish-time re-read observes the deletion.
-			const originalReadText = FileSessionStorage.prototype.readText;
-			const readTextSpy = vi.spyOn(FileSessionStorage.prototype, "readText").mockImplementationOnce(async function (
-				this: FileSessionStorage,
-				p: string,
-			) {
-				const text = await originalReadText.call(this, p);
+			const openJournal = IndexedSessionJournal.open.bind(IndexedSessionJournal);
+			const readSpy = vi.spyOn(IndexedSessionJournal, "open").mockImplementationOnce(async p => {
+				const journal = await openJournal(p);
 				await fs.promises.rm(p);
-				return text;
+				return journal;
 			});
 			try {
 				await expect(reviver(ref)).rejects.toThrow(/ENOENT/);
 				// Fail closed without minting: the missing path stays missing.
 				expect(await Bun.file(sessionFile).exists()).toBe(false);
 			} finally {
-				readTextSpy.mockRestore();
+				readSpy.mockRestore();
 			}
 		});
 

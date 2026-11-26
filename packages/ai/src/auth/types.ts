@@ -963,9 +963,9 @@ export interface KeysApi {
 	/**
 	 * Resolve a bearer together with its durable stored credential row id, when known.
 	 * Same precedence as {@link KeysApi.get}, but rejects with
-	 * `OAuthRefreshUnavailableError` (transient, retryable) when OAuth refresh failed
-	 * with a retryable error and no other permitted source could serve the request;
-	 * the stored credential is kept.
+	 * `OAuthRefreshUnavailableError` when a retained OAuth credential cannot refresh
+	 * and no other permitted source could serve the request. The error preserves
+	 * the refresh cause and its retryability; the stored credential is kept.
 	 */
 	getWithCredential(
 		provider: string,
@@ -1099,8 +1099,8 @@ export interface OAuthApi {
 	 * Returns `undefined` when no usable OAuth credential is available (none
 	 * stored, or every one definitively failed to refresh) or runtime/config
 	 * overrides have replaced OAuth with an explicit API key. Rejects with
-	 * `OAuthRefreshUnavailableError` (transient, retryable) when a retryable
-	 * refresh failure left no usable credential.
+	 * `OAuthRefreshUnavailableError` when a retained credential cannot refresh,
+	 * preserving the failure and its retryability.
 	 */
 	access(provider: string, sessionId?: string, options?: AuthApiKeyOptions): Promise<OAuthAccess | undefined>;
 	/**

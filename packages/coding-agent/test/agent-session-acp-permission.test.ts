@@ -1390,20 +1390,20 @@ it("parks a steer that lands mid-dispatch until the owning prompt goes live, the
 	const keyGate = Promise.withResolvers<void>();
 	const dispatched = Promise.withResolvers<void>();
 	let keyCalls = 0;
-	const gatedApiKey = (): Promise<string> | string => {
+	const gatedCredential = async () => {
 		keyCalls++;
 		if (keyCalls === 1) {
 			dispatched.resolve();
-			return keyGate.promise.then(() => "test-key");
+			await keyGate.promise;
 		}
-		return "test-key";
+		return { apiKey: "test-key" };
 	};
 	const bridge: ClientBridge = { capabilities: {} };
 	session = await createSessionWithMockModel(
 		[],
 		bridge,
 		[{ content: ["first answer"] }, { content: ["steer answer"] }],
-		{ getApiKey: gatedApiKey },
+		{ getApiKeyWithCredentialForProvider: gatedCredential },
 	);
 
 	const promptDone = session.prompt("first");
@@ -1495,14 +1495,18 @@ async function createSessionWithMockModel(
 	tools: AgentTool[],
 	bridge: ClientBridge,
 	responses: NonNullable<MockModelOptions["responses"]>,
-	options?: { getApiKey?: () => Promise<string> | string; loopSteeringSignal?: AbortSignal },
+	options?: {
+		getApiKeyWithCredentialForProvider?: () => Promise<{ apiKey: string }>;
+		loopSteeringSignal?: AbortSignal;
+	},
 ): Promise<AgentSession> {
 	const mock = createMockModel({ responses });
 	const settings = Settings.isolated({ "compaction.enabled": false });
 	const sessionManager = SessionManager.inMemory(tempDir.path());
-	const getApiKey = options?.getApiKey ?? (() => "test-key");
+	const getApiKeyWithCredentialForProvider =
+		options?.getApiKeyWithCredentialForProvider ?? (async () => ({ apiKey: "test-key" }));
 	const agent = new Agent({
-		getApiKey,
+		getApiKey: () => "test-key",
 		// With a loop steering signal the tool calls run under a ctx
 		// (`ctx.toolCall.steeringSignal`), the path the production loop
 		// wires; the test aborts it on command to simulate the loop's
@@ -1525,7 +1529,7 @@ async function createSessionWithMockModel(
 		agent,
 		sessionManager,
 		settings,
-		modelRegistry: { getApiKey } as never,
+		modelRegistry: { getApiKeyWithCredentialForProvider } as never,
 		toolRegistry: new Map(tools.map(t => [t.name, t])),
 	});
 	sess.setClientBridge(bridge);

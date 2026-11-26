@@ -321,9 +321,9 @@ export class KeyCascade implements KeysApi {
 	/**
 	 * Resolve a bearer together with the stored row that supplied it, for a request.
 	 * Same precedence as {@link KeyCascade.get}, but rejects with
-	 * {@link AIError.OAuthRefreshUnavailableError} (transient, retryable) when OAuth
-	 * refresh failed with a retryable error and no other permitted source could serve
-	 * the request, so request paths retry instead of reporting a missing key.
+	 * {@link AIError.OAuthRefreshUnavailableError} when a retained OAuth credential
+	 * could not refresh and no other permitted source could serve the request.
+	 * The error preserves the refresh cause and its retryability.
 	 */
 	async getWithCredential(
 		provider: string,
@@ -355,7 +355,7 @@ export class KeyCascade implements KeysApi {
 	 * OAuth accounts and throws {@link AIError.MissingApiKeyError} when none
 	 * can serve or a config key (a models.yml `apiKey`, often for a proxy
 	 * `baseUrl`) owns the provider, rather than using any other credential.
-	 * A transient OAuth refresh failure resolves `undefined`, so availability
+	 * A failure to refresh retained OAuth credentials resolves `undefined`, so availability
 	 * probes move on to their next candidate; request paths use
 	 * {@link KeyCascade.getWithCredential}, which surfaces it.
 	 */
@@ -364,7 +364,7 @@ export class KeyCascade implements KeysApi {
 			return await this.#resolve(provider, sessionId, options);
 		} catch (error) {
 			if (!(error instanceof AIError.OAuthRefreshUnavailableError)) throw error;
-			logger.debug("API key probe skipped transient OAuth refresh failure", { provider, error: error.message });
+			logger.debug("API key probe skipped OAuth refresh failure", { provider, error: error.message });
 			return undefined;
 		}
 	}
@@ -407,8 +407,8 @@ export class KeyCascade implements KeysApi {
 
 		// Precedence: a deliberate OAuth/login credential wins, then an explicit env var,
 		// then a stored static api_key (which may be a stale broker-migrated copy) as a last resort.
-		// A transient OAuth refresh failure still lets later sources serve the request; it is
-		// rethrown only when none can, so callers retry instead of reporting a missing key.
+		// An OAuth refresh failure still lets later sources serve the request; it is
+		// rethrown only when none can, preserving the cause instead of reporting a missing key.
 		let oauthResolved: OAuthResolutionResult | undefined;
 		let oauthRefreshFailure: AIError.OAuthRefreshUnavailableError | undefined;
 		try {
