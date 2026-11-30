@@ -334,6 +334,8 @@ export interface OpenAICompat {
 	requiresToolResultName?: boolean;
 	/** Whether a user message after tool results requires an assistant message in between. Default: auto-detected from URL. */
 	requiresAssistantAfterToolResult?: boolean;
+	/** Fold user text immediately after a tool result into the tool payload for Gemini 4. */
+	foldUserAfterToolResult?: boolean;
 	/** Whether thinking blocks must be converted to text blocks with <thinking> delimiters. Default: auto-detected from URL. */
 	requiresThinkingAsText?: boolean;
 	/** Whether tool call IDs must be normalized to Mistral format (exactly 9 alphanumeric chars). Default: auto-detected from URL. */
@@ -957,6 +959,7 @@ type ResolvedToolStrictMode = NonNullable<OpenAICompat["toolStrictMode"]> | "mix
  */
 export interface ResolvedOpenAISharedCompat {
 	supportsDeveloperRole: boolean;
+	foldUserAfterToolResult?: boolean;
 	supportsStrictMode: boolean;
 	supportsReasoningEffort: boolean;
 	trustExplicitThinkingOnly?: boolean;
@@ -1043,6 +1046,7 @@ export type ResolvedOpenAICompat = ResolvedOpenAISharedCompat &
 		Omit<
 			OpenAICompat,
 			| "supportsDeveloperRole"
+			| "foldUserAfterToolResult"
 			| "supportsReasoningEffort"
 			| "trustExplicitThinkingOnly"
 			| "reasoningEffortMap"
@@ -1334,6 +1338,8 @@ export type ResolvedDevinCompat = Required<Omit<DevinCompat, "supportsSamplingPa
 export interface GoogleCompat {
 	/** Whether functionCall/functionResponse parts carry the `id` field. */
 	supportsFunctionPartId?: boolean;
+	/** The official streaming endpoint accepts Gemini Long Decode continuation tokens. */
+	supportsGoogleContinuation?: boolean;
 	/** Add the bypass sentinel to every unsigned Gemini function call. */
 	requiresSkipThoughtSignature?: boolean;
 	/** Add the bypass sentinel when a Gemini turn's first function call is unsigned. */
@@ -1391,6 +1397,7 @@ export type ResolvedGoogleCompat = Required<
 		| "antigravityUsageLabel"
 		| "supportsSamplingParams"
 		| "base64SkipThoughtSignature"
+		| "supportsGoogleContinuation"
 		| "maxImageDimension"
 		| "maxImagePayloadBytes"
 	>
@@ -1401,6 +1408,7 @@ export type ResolvedGoogleCompat = Required<
 	antigravityUsageLabel?: string;
 	supportsSamplingParams?: boolean;
 	base64SkipThoughtSignature?: boolean;
+	supportsGoogleContinuation?: boolean;
 	maxImageDimension?: number;
 	maxImagePayloadBytes?: number;
 };

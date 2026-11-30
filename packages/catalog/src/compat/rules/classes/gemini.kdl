@@ -95,20 +95,20 @@ class "gemini" {
 			thinking-efforts "low" "medium" "high" "xhigh"
 		}
 	}
-	// These SDK transports use the single-response caps. Long Decode needs
-	// continuation handling and must not be enabled by a catalog sync alone.
-	// https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-hydrogen#long-decodes
-	on "google" {
-		models "gemini-4-argon" "gemini-4-carbon" {
-			max-tokens-ceiling 32768
-		}
-		models "gemini-4-hydrogen" {
-			max-tokens-ceiling 65536
-		}
+	// Gemini 4 can end with an empty response when a user message immediately
+	// follows a function result. Fold the intervening text on OpenAI-shaped requests.
+	revision ">=4 <5" {
+		fold-user-after-tool-result #true
 	}
-	on "google-vertex" {
-		models "gemini-4-argon" "gemini-4-carbon" "gemini-4-hydrogen" {
-			max-tokens-ceiling 65536
+	// Long Decode uses multiple streaming responses, not a larger one-shot limit.
+	on "google" "google-vertex" {
+		on-api "google-generative-ai" "google-vertex" {
+			models "gemini-4-argon" "gemini-4-carbon" "gemini-4-hydrogen" {
+				supports-google-continuation #true
+				limits-patch {
+					max-tokens 262144
+				}
+			}
 		}
 	}
 	// Gemini 4 Argon's and Carbon's introductory list price ($2/$10, $0.10

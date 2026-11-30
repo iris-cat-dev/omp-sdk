@@ -27,7 +27,8 @@ export type FinishReason =
 	| "IMAGE_RECITATION"
 	| "IMAGE_OTHER"
 	| "UNEXPECTED_TOOL_CALL"
-	| "NO_IMAGE";
+	| "NO_IMAGE"
+	| "CONTINUATION";
 
 /** Mirror of `@google/genai`'s `FunctionCallingConfigMode` string enum. */
 export type FunctionCallingConfigMode = "MODE_UNSPECIFIED" | "AUTO" | "NONE" | "ANY" | "VALIDATED";
@@ -157,6 +158,8 @@ export interface Candidate {
 	content?: Content;
 	finishReason?: FinishReason;
 	index?: number;
+	/** With `CONTINUATION`, identifies the next segment of the same generation. */
+	continuationToken?: string;
 }
 
 /** Cumulative token accounting attached to the trailing chunk. */

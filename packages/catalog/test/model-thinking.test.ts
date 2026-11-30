@@ -10,6 +10,7 @@ import {
 	minimumSupportedEffort,
 	requireSupportedEffort,
 } from "@oh-my-pi/pi-catalog/model-thinking";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Api, Model, ModelSpec, Provider } from "@oh-my-pi/pi-catalog/types";
 
 function createModel<TApi extends Api>(overrides: {
@@ -641,6 +642,23 @@ describe("model thinking derivation", () => {
 		const vertexPro4 = createModel({ id: "gemini-4-pro", api: "google-vertex", provider: "google-vertex" });
 		expect(vertexPro4.thinking?.mode).toBe("google-level");
 		expect(getSupportedEfforts(vertexPro4)).toEqual([Effort.Low, Effort.High]);
+	});
+
+	it("advertises Long Decode only on the supported direct streaming model rows", () => {
+		for (const [provider, api] of [
+			["google", "google-generative-ai"],
+			["google-vertex", "google-vertex"],
+		] as const) {
+			for (const id of ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"]) {
+				const model = getBundledModel<typeof api>(provider, id);
+				expect(model.maxTokens).toBe(262_144);
+				expect(model.compat.supportsGoogleContinuation).toBe(true);
+			}
+		}
+		const cli = createModel({ id: "gemini-4-hydrogen", provider: "google-gemini-cli", api: "google-gemini-cli" });
+		expect(cli.compat.supportsGoogleContinuation).toBeUndefined();
+		const proxy = createModel({ id: "gemini-4-carbon", provider: "third-party", api: "google-generative-ai" });
+		expect(proxy.compat.supportsGoogleContinuation).toBeUndefined();
 	});
 
 	it("bakes requiresEffort for Gemini 3.x on any provider and backfills explicit metadata", () => {

@@ -48,7 +48,16 @@ export const streamGoogle: StreamFunction<"google-generative-ai"> = (
 				protocol: "google",
 				sessionId: options?.sessionId ?? options?.promptCacheKey,
 			});
-			return { params, url, headers, fetch: options?.fetch };
+			return {
+				params,
+				url,
+				headers,
+				fetch: options?.fetch,
+				supportsContinuation:
+					model.provider === "google" &&
+					model.compat.supportsGoogleContinuation === true &&
+					base === DEFAULT_GENERATIVE_LANGUAGE_BASE,
+			};
 		},
 	});
 };

@@ -536,6 +536,7 @@ function detectOpenAICompat(
 		maxTokensField: useMaxTokens ? "max_tokens" : "max_completion_tokens",
 		requiresToolResultName: isMistral,
 		requiresAssistantAfterToolResult: isMistral,
+		foldUserAfterToolResult: undefined,
 		requiresThinkingAsText: isMistral,
 		requiresMistralToolIds: isMistral,
 		thinkingFormat,
@@ -801,6 +802,7 @@ function resolveOpenAIResponsesPolicy(
 		requiresMistralToolIds: false,
 		requiresToolResultName: false,
 		requiresAssistantAfterToolResult: false,
+		foldUserAfterToolResult: undefined,
 		requiresAssistantContentForToolCalls: facts.is("kimi"),
 		openRouterRouting: undefined,
 		vercelGatewayRouting: undefined,
@@ -1023,6 +1025,7 @@ function resolveGooglePolicy(
 		maxImagePayloadBytes: undefined,
 		// Unset keeps the bundled catalog rows byte-identical; the key must exist for `compat` overrides to apply.
 		base64SkipThoughtSignature: undefined,
+		supportsGoogleContinuation: undefined,
 		thinkingLoopGuard: undefined,
 	};
 	applyWireAxes(compat, axes.wire, spec.api);

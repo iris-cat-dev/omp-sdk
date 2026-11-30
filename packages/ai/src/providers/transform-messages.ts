@@ -8,6 +8,7 @@ import type {
 	Api,
 	AssistantMessage,
 	DeveloperMessage,
+	ImageContent,
 	Message,
 	Model,
 	ToolCall,
@@ -1557,5 +1558,60 @@ export function transformMessages<TApi extends Api>(
 	flushPendingToolCalls(Date.now());
 	flushPendingAbortedToolCalls();
 
+	if (
+		targetCompat !== undefined &&
+		"foldUserAfterToolResult" in targetCompat &&
+		targetCompat.foldUserAfterToolResult
+	) {
+		foldUserMessagesIntoToolResults(result);
+	}
+
 	return result;
+}
+
+/**
+ * Fold at every position, including earlier turns, so replaying an extended
+ * conversation keeps the cached prefix stable. Only text moves: images and
+ * native user/developer history still need their original wire roles.
+ */
+function foldUserMessagesIntoToolResults(messages: Message[]): void {
+	// Compact the transform's output in place; clone each changed result just
+	// once so neither its original content nor the canonical history is modified.
+	let writeIndex = 0;
+	let foldedResult: ToolResultMessage | undefined;
+	for (const msg of messages) {
+		const previous = messages[writeIndex - 1];
+		if (
+			previous?.role !== "toolResult" ||
+			// Native computer outputs serialize a screenshot instead of content.
+			previous.providerMetadata?.type === "computer" ||
+			(msg.role !== "user" && msg.role !== "developer") ||
+			msg.providerPayload
+		) {
+			messages[writeIndex++] = msg;
+			continue;
+		}
+
+		const content = msg.content;
+		if (typeof content === "string" ? content.trim() === "" : content.length === 0) continue;
+		if (typeof content !== "string" && !content.some(block => block.type === "text")) {
+			messages[writeIndex++] = msg;
+			continue;
+		}
+		if (previous !== foldedResult) {
+			foldedResult = { ...previous, content: [...previous.content] };
+			messages[writeIndex - 1] = foldedResult;
+		}
+		if (typeof content === "string") {
+			foldedResult.content.push({ type: "text", text: content });
+		} else {
+			let images: ImageContent[] | undefined;
+			for (const block of content) {
+				if (block.type === "text") foldedResult.content.push(block);
+				else (images ??= []).push(block);
+			}
+			if (images) messages[writeIndex++] = { ...msg, content: images };
+		}
+	}
+	messages.length = writeIndex;
 }

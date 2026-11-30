@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { Agent } from "@oh-my-pi/pi-agent-core";
+import { type } from "@oh-my-pi/omptype";
+import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
 import type {
 	Api,
 	AssistantMessage,
@@ -9,6 +10,7 @@ import type {
 	Model,
 	SimpleStreamOptions,
 	ThinkingContent,
+	ToolCall,
 } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
@@ -115,24 +117,29 @@ function headerRunawayStream(
 	return stream;
 }
 
-function successStream(model: Model<Api>, text: string): AssistantMessageEventStream {
+function successStream(model: Model<Api>, content: string | ToolCall): AssistantMessageEventStream {
 	const stream = new AssistantMessageEventStream();
 	queueMicrotask(() => {
 		const message: AssistantMessage = {
 			role: "assistant",
-			content: [{ type: "text", text }],
+			content: [typeof content === "string" ? { type: "text", text: content } : content],
 			api: model.api,
 			provider: model.provider,
 			model: model.id,
 			usage: emptyUsage(),
-			stopReason: "stop",
+			stopReason: typeof content === "string" ? "stop" : "toolUse",
 			timestamp: Date.now(),
 		};
 		stream.push({ type: "start", partial: message });
-		stream.push({ type: "text_start", contentIndex: 0, partial: message });
-		stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: message });
-		stream.push({ type: "text_end", contentIndex: 0, content: text, partial: message });
-		stream.push({ type: "done", reason: "stop", message });
+		if (typeof content === "string") {
+			stream.push({ type: "text_start", contentIndex: 0, partial: message });
+			stream.push({ type: "text_delta", contentIndex: 0, delta: content, partial: message });
+			stream.push({ type: "text_end", contentIndex: 0, content, partial: message });
+		} else {
+			stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+			stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: content, partial: message });
+		}
+		stream.push({ type: "done", reason: typeof content === "string" ? "stop" : "toolUse", message });
 	});
 	return stream;
 }
@@ -165,13 +172,16 @@ describe("AgentSession Gemini header-runaway interrupt", () => {
 
 	function buildSession(
 		streamFn: Agent["streamFn"],
-		overrides?: Record<string, unknown>,
-		modelId = "google/gemini-3.5-flash",
-	): void {
-		const model = createMockModel({ provider: "openrouter", id: modelId }).model;
+		options: { overrides?: Record<string, unknown>; modelId?: string; tools?: AgentTool[] } = {},
+	): AgentSession {
+		const model = createMockModel({
+			provider: "openrouter",
+			id: options.modelId ?? "google/gemini-3.5-flash",
+		}).model;
+		const tools = options.tools ?? [];
 		const agent = new Agent({
 			getApiKey: requestedModel => `${requestedModel.provider}-test-key`,
-			initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] },
+			initialState: { model, systemPrompt: ["Test"], tools, messages: [] },
 			streamFn,
 			convertToLlm,
 		});
@@ -182,10 +192,17 @@ describe("AgentSession Gemini header-runaway interrupt", () => {
 			"advisor.enabled": false,
 			"model.loopGuard.enabled": true,
 			"model.loopGuard.toolCallReminder": true,
-			...overrides,
+			...options.overrides,
 		});
 		settings.setModelRole("default", `${model.provider}/${model.id}`);
-		session = new AgentSession({ agent, sessionManager: SessionManager.inMemory(), settings, modelRegistry });
+		session = new AgentSession({
+			agent,
+			sessionManager: SessionManager.inMemory(),
+			settings,
+			modelRegistry,
+			toolRegistry: new Map(tools.map(tool => [tool.name, tool])),
+		});
+		return session;
 	}
 
 	it("interrupts the reasoning runaway, injects a tool-call reminder, and continues", async () => {
@@ -231,6 +248,85 @@ describe("AgentSession Gemini header-runaway interrupt", () => {
 		expect(replaysHeaders).toBe(false);
 	});
 
+	it("lets the reasoning run after the reminder finish instead of interrupting it again", async () => {
+		let call = 0;
+		const active = buildSession((model, _context, options) => {
+			call++;
+			if (call === 1) return headerRunawayStream(model, options, "Initial runaway was not interrupted.");
+			if (call === 2) return headerRunawayStream(model, options, "Answered after long reasoning.");
+			return successStream(model, "Restarted after a repeat interrupt.");
+		});
+		const notices: Array<Extract<AgentSessionEvent, { type: "notice" }>> = [];
+		active.subscribe(event => {
+			if (event.type === "notice") notices.push(event);
+		});
+
+		await active.prompt("Analyze this statically, without tools");
+		await active.waitForIdle();
+
+		expect(call).toBe(2);
+		expect(notices.filter(n => n.source === "loop-guard")).toHaveLength(1);
+		const assistants = active.agent.state.messages.filter((m): m is AssistantMessage => m.role === "assistant");
+		expect(assistants).toHaveLength(1);
+		expect(assistants[0].content.at(-1)).toEqual({ type: "text", text: "Answered after long reasoning." });
+	});
+
+	it("re-arms the Gemini header guard for a new user prompt", async () => {
+		let call = 0;
+		const active = buildSession((model, _context, options) => {
+			call++;
+			if (call === 1 || call === 3) return headerRunawayStream(model, options, "Runaway was not interrupted.");
+			return successStream(model, call === 2 ? "First answer." : "Second answer.");
+		});
+
+		await active.prompt("First question");
+		await active.waitForIdle();
+		expect(call).toBe(2);
+
+		await active.prompt("Second question");
+		await active.waitForIdle();
+
+		expect(call).toBe(4);
+		const assistants = active.agent.state.messages.filter((m): m is AssistantMessage => m.role === "assistant");
+		expect(assistants.flatMap(m => m.content)).toEqual([
+			{ type: "text", text: "First answer." },
+			{ type: "text", text: "Second answer." },
+		]);
+	});
+
+	it("re-arms the Gemini header guard after a tool call in the same prompt", async () => {
+		const lookup: AgentTool = {
+			name: "lookup",
+			label: "Lookup",
+			description: "Return a fixture value",
+			parameters: type({}),
+			execute: async () => ({ content: [{ type: "text", text: "Fixture value." }] }),
+		};
+		const toolCall: ToolCall = { type: "toolCall", id: "lookup-1", name: lookup.name, arguments: {} };
+		let call = 0;
+		const active = buildSession(
+			(model, _context, options) => {
+				call++;
+				if (call === 1 || call === 3) return headerRunawayStream(model, options, "Runaway was not interrupted.");
+				if (call === 2) return successStream(model, toolCall);
+				return successStream(model, "Answered after lookup.");
+			},
+			{ tools: [lookup] },
+		);
+
+		await active.prompt("Look up the value and report it");
+		await active.waitForIdle();
+
+		expect(call).toBe(4);
+		const messages = active.agent.state.messages;
+		const result = messages.find(m => m.role === "toolResult" && m.toolCallId === toolCall.id);
+		expect(result).toMatchObject({ content: [{ type: "text", text: "Fixture value." }] });
+		expect(messages.at(-1)).toMatchObject({
+			role: "assistant",
+			content: [{ type: "text", text: "Answered after lookup." }],
+		});
+	});
+
 	it("does not interrupt when the tool-call reminder setting is off", async () => {
 		let call = 0;
 		buildSession(
@@ -238,7 +334,7 @@ describe("AgentSession Gemini header-runaway interrupt", () => {
 				call++;
 				return headerRunawayStream(model, options, "Visible final answer.");
 			},
-			{ "model.loopGuard.toolCallReminder": false },
+			{ overrides: { "model.loopGuard.toolCallReminder": false } },
 		);
 		const notices: Array<Extract<AgentSessionEvent, { type: "notice" }>> = [];
 		session?.subscribe(event => {
@@ -265,8 +361,7 @@ describe("AgentSession Gemini header-runaway interrupt", () => {
 				call++;
 				return headerRunawayStream(model, options, "Visible DeepSeek answer.");
 			},
-			undefined,
-			"deepseek-reasoner",
+			{ modelId: "deepseek-reasoner" },
 		);
 
 		await session?.prompt("Do the task");

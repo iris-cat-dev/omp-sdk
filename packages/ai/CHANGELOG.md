@@ -22,6 +22,9 @@
 
 ### Fixed
 
+- Vertex API-key requests honor configured projects and explicit locations while preserving the project-less Express route.
+- Official Gemini API and project-scoped Vertex can resume Gemini 4 Long Decode streams within one assistant turn and aggregate usage across segments.
+- Gemini 4 on OpenRouter and Neon folds tool results and a following queued user message into one wire turn without changing saved history.
 - Resumed Responses and Codex conversations no longer resend output-only metadata, and unavailable stored images no longer produce invalid OpenAI or Cursor requests.
 - Native gateway requests send only provider-facing tool specs and supported wire options, keeping tool instance state and host-only options local.
 - OpenAI explicit prompt caching keeps stable markers across user turns and tool-output batches, including freeform tool results.

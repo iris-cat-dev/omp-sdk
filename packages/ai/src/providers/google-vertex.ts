@@ -17,6 +17,8 @@ export interface GoogleVertexOptions extends GoogleSharedStreamOptions {
 }
 
 const API_VERSION = "v1";
+// Vertex serves resumable GenerateContent only in v1beta1.
+const CONTINUATION_API_VERSION = "v1beta1";
 
 export const streamGoogleVertex: StreamFunction<"google-vertex"> = (
 	model: Model<"google-vertex">,
@@ -62,38 +64,47 @@ export const streamGoogleVertex: StreamFunction<"google-vertex"> = (
 				baseHeaders["X-Vertex-AI-LLM-Shared-Request-Type"] = "priority";
 			}
 
+			const project = options?.project || $env.GOOGLE_CLOUD_PROJECT || $env.GCP_PROJECT || $env.GCLOUD_PROJECT;
+			if (!apiKey && !project) {
+				throw new AIError.ConfigurationError(
+					"Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT or pass project in options.",
+				);
+			}
+			const explicitLocation = options?.location;
+			const location = apiKey
+				? (explicitLocation ?? resolveAmbientLocation() ?? "global")
+				: resolveLocation(options);
+			const host = resolveVertexEndpointHost(location);
+			const modelPath = `publishers/google/models/${model.id}:streamGenerateContent?alt=sse`;
+			// Vertex documents long decodes on the project-scoped endpoint. Keep
+			// express and models without continuation support on the stable API.
+			const supportsContinuation =
+				Boolean(project) && model.provider === "google-vertex" && model.compat.supportsGoogleContinuation === true;
+			const version = supportsContinuation ? CONTINUATION_API_VERSION : API_VERSION;
+			const pathFor = (loc: string) =>
+				project ? `${version}/projects/${project}/locations/${loc}/${modelPath}` : `${version}/${modelPath}`;
+
 			if (apiKey) {
-				// Explicit `location` is a deliberate residency choice: honor it and let
-				// a 404 surface. An ambient env-derived region falls back to the global
-				// endpoint so a stray GOOGLE_*_LOCATION never breaks a previously-working
-				// global-only request.
-				const explicitLocation = options?.location;
-				const location = explicitLocation ?? resolveAmbientLocation() ?? "global";
-				const host = resolveVertexEndpointHost(location);
-				const path = `${API_VERSION}/publishers/google/models/${model.id}:streamGenerateContent?alt=sse`;
+				// An explicit location is a residency choice; only ambient locations
+				// can fall back to the global endpoint after a regional 404.
 				const useGlobalFallback = !explicitLocation && host !== "aiplatform.googleapis.com";
 				return {
 					params,
-					url: `https://${host}/${path}`,
-					fallbackUrl: useGlobalFallback ? `https://aiplatform.googleapis.com/${path}` : undefined,
-					headers: {
-						...baseHeaders,
-						"x-goog-api-key": apiKey,
-					},
+					url: `https://${host}/${pathFor(location)}`,
+					fallbackUrl: useGlobalFallback ? `https://aiplatform.googleapis.com/${pathFor("global")}` : undefined,
+					headers: { ...baseHeaders, "x-goog-api-key": apiKey },
 					fetch: options?.fetch,
+					supportsContinuation,
 				};
 			}
 
-			const project = resolveProject(options);
-			const location = resolveLocation(options);
 			const accessToken = await getVertexAccessToken({ signal: options?.signal, fetch: options?.fetch });
-			const host = resolveVertexEndpointHost(location);
-			const url = `https://${host}/${API_VERSION}/projects/${project}/locations/${location}/publishers/google/models/${model.id}:streamGenerateContent?alt=sse`;
 			return {
 				params,
-				url,
+				url: `https://${host}/${pathFor(location)}`,
 				headers: { ...baseHeaders, Authorization: `Bearer ${accessToken}` },
 				fetch: options?.fetch,
+				supportsContinuation,
 			};
 		},
 	});
@@ -105,16 +116,6 @@ function resolveApiKey(options?: GoogleVertexOptions): string | undefined {
 	const optKey = options?.apiKey;
 	const realKey = optKey && !optKey.startsWith("<") && optKey !== "N/A" ? optKey : undefined;
 	return realKey || $env.GOOGLE_CLOUD_API_KEY;
-}
-
-function resolveProject(options?: GoogleVertexOptions): string {
-	const project = options?.project || $env.GOOGLE_CLOUD_PROJECT || $env.GCP_PROJECT || $env.GCLOUD_PROJECT;
-	if (!project) {
-		throw new AIError.ConfigurationError(
-			"Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT or pass project in options.",
-		);
-	}
-	return project;
 }
 
 function resolveAmbientLocation(): string | undefined {

@@ -4,7 +4,7 @@
 
 import { scheduler } from "node:timers/promises";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
-import { readSseJson, type SseEventObserver } from "@oh-my-pi/pi-utils";
+import { fetchWithRetry, readSseJson, type SseEventObserver } from "@oh-my-pi/pi-utils";
 import { renderDemotedThinking } from "../dialect/demotion";
 import { ThinkingFenceStripper } from "../dialect/thinking-fence-strip";
 import * as AIError from "../error";
@@ -454,6 +454,7 @@ export function mapStopReason(reason: FinishReason): StopReason {
 			return "stop";
 		case "MAX_TOKENS":
 			return "length";
+		case "CONTINUATION": // Unsupported routes do not resume long decodes.
 		case "BLOCKLIST":
 		case "PROHIBITED_CONTENT":
 		case "SPII":
@@ -499,6 +500,10 @@ export function mapStopReasonString(reason: string): StopReason {
 export const MAX_EMPTY_STREAM_RETRIES = 2;
 export const EMPTY_STREAM_BASE_DELAY_MS = 500;
 
+// Retrying a resume before its body starts preserves the segments already streamed.
+const CONTINUATION_MAX_ATTEMPTS = 4;
+const GOOGLE_OUTPUT_SEGMENT_LIMIT = 65_536;
+
 /**
  * Whether a completed Google assistant message carries content worth delivering.
  *
@@ -531,6 +536,11 @@ function resetGoogleStreamOutputForRetry(output: AssistantMessage): void {
 	output.timestamp = Date.now();
 }
 
+interface ContinuedUsageMetadata extends UsageMetadata {
+	/** The latest segment's total, without re-counting earlier segments' prompts for context sizing. */
+	contextTokenCount?: number;
+}
+
 /**
  * Maps Gemini `usageMetadata` onto {@link Usage} (cost zeroed for `calculateCost`).
  *
@@ -541,7 +551,7 @@ function resetGoogleStreamOutputForRetry(output: AssistantMessage): void {
  * and cached tokens are clamped to it: input is never negative.
  * Ref: https://ai.google.dev/api/generate-content#v1beta.GenerateContentResponse.UsageMetadata
  */
-export function mapGoogleUsage(metadata: UsageMetadata): Usage {
+export function mapGoogleUsage(metadata: ContinuedUsageMetadata): Usage {
 	const candidates = metadata.candidatesTokenCount || 0;
 	const thinking = metadata.thoughtsTokenCount || 0;
 	const total = metadata.totalTokenCount || 0;
@@ -554,8 +564,66 @@ export function mapGoogleUsage(metadata: UsageMetadata): Usage {
 		cacheWrite: 0,
 		totalTokens: total,
 		...(thinking > 0 ? { reasoningTokens: thinking } : {}),
+		...(metadata.contextTokenCount !== undefined ? { contextTokens: metadata.contextTokenCount } : {}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
+}
+
+const USAGE_COUNTS = [
+	"promptTokenCount",
+	"candidatesTokenCount",
+	"thoughtsTokenCount",
+	"totalTokenCount",
+	"cachedContentTokenCount",
+] as const;
+
+function addGoogleUsage(earlier: UsageMetadata, segment: UsageMetadata): ContinuedUsageMetadata {
+	const sum: ContinuedUsageMetadata = { ...segment };
+	for (const key of USAGE_COUNTS) {
+		if (earlier[key] !== undefined || segment[key] !== undefined) {
+			sum[key] = (earlier[key] ?? 0) + (segment[key] ?? 0);
+		}
+	}
+	// Each segment is billed in full, but its prompt already contains the earlier
+	// output. Only the latest segment's own total represents the context size.
+	const segmentTotal =
+		segment.totalTokenCount ??
+		(segment.promptTokenCount ?? 0) + (segment.candidatesTokenCount ?? 0) + (segment.thoughtsTokenCount ?? 0);
+	if (segmentTotal > 0) sum.contextTokenCount = segmentTotal;
+	return sum;
+}
+
+/** Continue a GenerateContent stream without ending the assistant turn at intermediate finish markers. */
+async function* followGoogleContinuations(
+	firstSegment: AsyncIterable<GenerateContentResponse>,
+	resume: (token: string) => Promise<AsyncIterable<GenerateContentResponse>>,
+): AsyncGenerator<GenerateContentResponse> {
+	let segment = firstSegment;
+	let earlierUsage: UsageMetadata | undefined;
+	for (;;) {
+		let continuationToken: string | undefined;
+		let segmentUsage: UsageMetadata | undefined;
+		for await (const chunk of segment) {
+			const candidate = chunk.candidates?.[0];
+			if (candidate?.finishReason === "CONTINUATION") {
+				if (typeof candidate.continuationToken === "string" && candidate.continuationToken.length > 0) {
+					continuationToken = candidate.continuationToken;
+					candidate.finishReason = undefined;
+				} else {
+					// A segment without a resume token is the last output we can deliver.
+					candidate.finishReason = "MAX_TOKENS";
+				}
+			}
+			if (chunk.usageMetadata) {
+				segmentUsage = chunk.usageMetadata;
+				if (earlierUsage) chunk.usageMetadata = addGoogleUsage(earlierUsage, segmentUsage);
+			}
+			yield chunk;
+		}
+		if (!continuationToken) return;
+		earlierUsage = addGoogleUsage(earlierUsage ?? {}, segmentUsage ?? {});
+		segment = await resume(continuationToken);
+	}
 }
 
 /**
@@ -1012,6 +1080,8 @@ export interface GoogleGenAIRequestPlan {
 	fetch?: FetchImpl;
 	/** Optional URL retried once when {@link url} returns 404 (regional Vertex endpoint missing a global-only model). */
 	fallbackUrl?: string;
+	/** Only supported native GenerateContent routes replay continuation tokens. */
+	supportsContinuation: boolean;
 }
 
 export function streamGoogleGenAI<T extends "google-generative-ai" | "google-vertex">(args: {
@@ -1053,6 +1123,14 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			if (replacement !== undefined) {
 				params = replacement as GenerateContentParameters;
 			}
+			if (
+				model.compat.supportsGoogleContinuation === true &&
+				!plan.supportsContinuation &&
+				params.config?.maxOutputTokens !== undefined &&
+				params.config.maxOutputTokens > GOOGLE_OUTPUT_SEGMENT_LIMIT
+			) {
+				params = { ...params, config: { ...params.config, maxOutputTokens: GOOGLE_OUTPUT_SEGMENT_LIMIT } };
+			}
 			rawRequestDump = {
 				provider: model.provider,
 				api: output.api,
@@ -1063,7 +1141,8 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 				headers: plan.headers,
 			};
 
-			const bodyJson = JSON.stringify(paramsToWireBody(params));
+			const wireBody = paramsToWireBody(params);
+			const bodyJson = JSON.stringify(wireBody);
 			const fetchImpl = plan.fetch ?? options?.fetch ?? (globalThis.fetch.bind(globalThis) as FetchImpl);
 			// Bun's native fetch ceiling is disabled (`timeout: false`) so configurable
 			// watchdogs govern slow-prefill streams (issues #2422, #16991). Direct callers
@@ -1073,19 +1152,40 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			const firstEventTimeoutMs =
 				options?.streamFirstEventTimeoutMs ??
 				getStreamFirstEventTimeoutMs(options?.streamIdleTimeoutMs ?? getStreamIdleTimeoutMs());
-			const openStreamAt = async (requestUrl: string): Promise<ReadableStream<Uint8Array>> => {
-				const watchdog = armPreResponseTimeout(options?.signal, firstEventTimeoutMs);
-				// `timeout` is a Bun fetch extension absent from the DOM `RequestInit`.
-				const init: RequestInit & { timeout: false } = {
+			const openStreamAt = async (
+				requestUrl: string,
+				requestBody: string,
+				isContinuation = false,
+			): Promise<ReadableStream<Uint8Array>> => {
+				let clearWatchdog: (() => void) | undefined;
+				const init = {
 					method: "POST",
 					headers: { ...plan.headers, "Content-Type": "application/json", Accept: "text/event-stream" },
-					body: bodyJson,
-					signal: watchdog.signal,
-					timeout: false,
+					body: requestBody,
+					timeout: false as const,
 				};
 				let response: Response;
 				try {
-					response = await fetchImpl(requestUrl, init);
+					if (isContinuation) {
+						response = await fetchWithRetry(requestUrl, {
+							...init,
+							signal: options?.signal,
+							fetch: fetchImpl,
+							maxAttempts: CONTINUATION_MAX_ATTEMPTS,
+							maxDelayMs: options?.maxRetryDelayMs === 0 ? Number.POSITIVE_INFINITY : options?.maxRetryDelayMs,
+							prepareInit: () => {
+								// The watchdog is per attempt; the caller's signal governs backoff.
+								clearWatchdog?.();
+								const watchdog = armPreResponseTimeout(options?.signal, firstEventTimeoutMs);
+								clearWatchdog = watchdog.clear;
+								return { signal: watchdog.signal };
+							},
+						});
+					} else {
+						const watchdog = armPreResponseTimeout(options?.signal, firstEventTimeoutMs);
+						clearWatchdog = watchdog.clear;
+						response = await fetchImpl(requestUrl, { ...init, signal: watchdog.signal });
+					}
 					if (!response.ok) {
 						const errorText = await response.text().catch(() => "");
 						throw new AIError.GoogleApiError(
@@ -1098,7 +1198,7 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 					// Cleared once headers (or a finite error body) arrive: an absolute
 					// deadline would keep aborting an actively streaming body. Stream
 					// liveness belongs to the event iterator's idle watchdog.
-					watchdog.clear();
+					clearWatchdog?.();
 				}
 				if (!response.body) {
 					throw new AIError.ProviderResponseError("Google API returned an empty response body", {
@@ -1111,13 +1211,16 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			// A regional Vertex endpoint 404s for models published only on the
 			// global endpoint; retry global once so a stale/ambient region never
 			// breaks a request that worked before regional routing existed.
+			let activeUrl = plan.url;
 			const openStream = async (): Promise<ReadableStream<Uint8Array>> => {
-				if (!plan.fallbackUrl) return openStreamAt(plan.url);
+				activeUrl = plan.url;
+				if (!plan.fallbackUrl) return openStreamAt(activeUrl, bodyJson);
 				try {
-					return await openStreamAt(plan.url);
+					return await openStreamAt(activeUrl, bodyJson);
 				} catch (error) {
 					if (error instanceof AIError.GoogleApiError && error.status === 404) {
-						return openStreamAt(plan.fallbackUrl);
+						activeUrl = plan.fallbackUrl;
+						return openStreamAt(activeUrl, bodyJson);
 					}
 					throw error;
 				}
@@ -1136,7 +1239,16 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			// text part and no tool call. Delivered as-is the agent receives a blank message and
 			// silently halts mid-task, so retry a bounded number of times before giving up.
 			for (let emptyAttempt = 0; ; emptyAttempt++) {
-				const googleStream = readSseJson<GenerateContentResponse>(body, options?.signal, sseObserver);
+				const firstSegment = readSseJson<GenerateContentResponse>(body, options?.signal, sseObserver);
+				const googleStream = plan.supportsContinuation
+					? followGoogleContinuations(firstSegment, async continuationToken =>
+							readSseJson<GenerateContentResponse>(
+								await openStreamAt(activeUrl, JSON.stringify({ ...wireBody, continuationToken }), true),
+								options?.signal,
+								sseObserver,
+							),
+						)
+					: firstSegment;
 				await consumeGoogleStream({
 					googleStream,
 					output,

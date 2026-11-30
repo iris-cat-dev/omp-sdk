@@ -47,6 +47,8 @@
 ### Fixed
 
 - Saved `google-antigravity` selectors, custom provider declarations, and discovery caches cannot re-enable the retired route. Gemini CLI and `.gemini` discovery remain available.
+- Gemini tool-call interruption reminders fire once until a tool call or a fresh user prompt resets the guard.
+- Gemini grounded web search uses the desktop-compatible transport for both the search request and citation redirects, honoring additional trusted CA certificates.
 - Fixed models registered by extensions now inherit the provider's configured transport, including after model registry refreshes.
 - Manual and automatic generic remote compaction honor the session's `before_provider_request` extension hook.
 - Cursor session context usage no longer double-counts tool results already included by the provider, including after reopening the session.

@@ -9,6 +9,7 @@
  * endpoint.
  */
 import { type Api, type AuthStorage, type FetchImpl, type Model, withAuth, withOAuthAccess } from "@oh-my-pi/pi-ai";
+import { portableFetch } from "@oh-my-pi/pi-ai/utils/node-fetch";
 import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { clampThinkingLevelForModel, resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
 import { parseCloudflareCredential } from "@oh-my-pi/pi-catalog/wire/cloudflare";
@@ -280,11 +281,11 @@ function isGroundingRedirectUrl(url: string): boolean {
 
 async function resolveGroundingRedirect(
 	proxyUrl: string,
-	fetchImpl: FetchImpl | undefined,
+	fetchImpl: FetchImpl,
 	signal: AbortSignal | undefined,
 ): Promise<string> {
 	try {
-		const response = await (fetchImpl ?? fetch)(proxyUrl, {
+		const response = await fetchImpl(proxyUrl, {
 			method: "HEAD",
 			redirect: "manual",
 			signal: withHardTimeout(signal, 5000),
@@ -300,7 +301,7 @@ async function resolveGroundingRedirect(
 
 async function finalizeGeminiSearchResult(
 	result: GeminiSearchResult,
-	fetchImpl: FetchImpl | undefined,
+	fetchImpl: FetchImpl,
 	signal: AbortSignal | undefined,
 ): Promise<GeminiSearchResult> {
 	if (!result.answer && result.sources.length === 0) {
@@ -358,7 +359,7 @@ async function callGeminiSearch(
 	maxOutputTokens: number | undefined,
 	temperature: number | undefined,
 	toolParams: GeminiToolParams,
-	fetchImpl: FetchImpl | undefined,
+	fetchImpl: FetchImpl,
 	signal: AbortSignal | undefined,
 	timeoutMs: number | undefined,
 ): Promise<GeminiSearchResult> {
@@ -442,7 +443,7 @@ async function callGeminiDeveloperSearch(
 	maxOutputTokens: number | undefined,
 	temperature: number | undefined,
 	toolParams: GeminiToolParams,
-	fetchImpl: FetchImpl | undefined,
+	fetchImpl: FetchImpl,
 	signal: AbortSignal | undefined,
 	timeoutMs: number | undefined,
 ): Promise<GeminiSearchResult> {
@@ -517,6 +518,9 @@ export async function searchGemini(params: GeminiSearchParams): Promise<SearchRe
 	if (isRetiredProvider(params.model.provider)) {
 		throw new SearchProviderError("gemini", `Provider "${params.model.provider}" has been retired.`, 410);
 	}
+	// The portable transport reads runtime NODE_EXTRA_CA_CERTS and preserves the
+	// Desktop host's existing proxy policy; a caller-supplied fetch owns its TLS.
+	const fetchImpl = params.fetch ?? portableFetch(globalThis.fetch);
 	// Clamp like chat does so an unsupported level (`:xhigh` on a high-capped
 	// family) lands on the nearest routed tier instead of the default wire id.
 	const selectedModel = resolveWireModelId(
@@ -564,7 +568,7 @@ export async function searchGemini(params: GeminiSearchParams): Promise<SearchRe
 						code_execution: params.code_execution,
 						url_context: params.url_context,
 					},
-					params.fetch,
+					fetchImpl,
 					params.signal,
 					params.timeoutMs,
 				);
@@ -596,7 +600,7 @@ export async function searchGemini(params: GeminiSearchParams): Promise<SearchRe
 						code_execution: params.code_execution,
 						url_context: params.url_context,
 					},
-					params.fetch,
+					fetchImpl,
 					params.signal,
 					params.timeoutMs,
 				);
