@@ -411,8 +411,9 @@ export class KeyCascade implements KeysApi {
 		// rethrown only when none can, preserving the cause instead of reporting a missing key.
 		let oauthResolved: OAuthResolutionResult | undefined;
 		let oauthRefreshFailure: AIError.OAuthRefreshUnavailableError | undefined;
+		const sessionBasis = this.#deps.affinity.selectionBasis(provider, sessionId);
 		try {
-			oauthResolved = await this.#deps.selector.resolveOAuth(provider, sessionId, options);
+			oauthResolved = await this.#deps.selector.resolveOAuth(provider, sessionId, options, sessionBasis);
 		} catch (error) {
 			if (!(error instanceof AIError.OAuthRefreshUnavailableError)) throw error;
 			oauthRefreshFailure = error;
@@ -440,7 +441,7 @@ export class KeyCascade implements KeysApi {
 		);
 		if (loginApiKeySelection) {
 			if (options?.recordAffinity !== false) {
-				this.#deps.affinity.record(provider, sessionId, "api_key", loginApiKeySelection.index);
+				this.#deps.affinity.recordSelection(provider, sessionId, "api_key", loginApiKeySelection.index, sessionBasis);
 			}
 			const credentialId = onCredentialId
 				? this.#deps.pool.entries(provider)[loginApiKeySelection.index]?.id
@@ -453,7 +454,7 @@ export class KeyCascade implements KeysApi {
 		// Past OAuth: the session sticky (if any) is stale — the request authenticates via
 		// env/api_key, not OAuth, so clear it now so getOAuthAccountId() correctly
 		// suppresses account_uuid for this session.
-		if (sessionId) this.#deps.affinity.forget(provider, sessionId);
+		this.#deps.affinity.forgetSelection(provider, sessionId, sessionBasis);
 
 		const fallbackKey = this.#deps.overrides.fallbackKey(provider);
 		if (fallbackKey !== undefined) return this.#deps.overrides.resolve(fallbackKey);
@@ -468,7 +469,7 @@ export class KeyCascade implements KeysApi {
 		);
 		if (apiKeySelection) {
 			if (options?.recordAffinity !== false) {
-				this.#deps.affinity.record(provider, sessionId, "api_key", apiKeySelection.index);
+				this.#deps.affinity.recordSelection(provider, sessionId, "api_key", apiKeySelection.index, sessionBasis);
 			}
 			const credentialId = onCredentialId ? this.#deps.pool.entries(provider)[apiKeySelection.index]?.id : undefined;
 			const apiKey = await this.#deps.overrides.resolve(apiKeySelection.credential.key);

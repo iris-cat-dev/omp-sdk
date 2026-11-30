@@ -924,34 +924,15 @@ const ANTHROPIC_PING_EVENT: RawMessagePingEvent = { type: "ping" };
 /**
  * In-stream `error` SSE frames carry an Anthropic error envelope:
  * `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`.
- * Surface the structured type, code and message instead of the raw JSON blob;
- * the error type token (e.g. `overloaded_error`, `rate_limit_error`) is kept in
- * the message so `isProviderRetryableError`'s classification keys off the
- * structured type rather than incidental JSON substrings.
+ * Rate-limit and overload frames carry the matching HTTP status for slow mode
+ * and turn recovery. Other error types remain statusless.
  *
- * `midMessage` marks a frame that lands inside an open message envelope — after
- * `message_start`, before the terminal frame (`message_stop`, or a
- * `message_delta` carrying `stop_reason`). Such a frame ends a message the wire
- * can never complete, exactly as a connection dropped before `message_stop`
- * does, so it is reported as a stream-envelope truncation
- * ({@link AIError.AnthropicStreamEnvelopeError}) rather than as a completed-turn
- * provider rejection: the envelope wording makes the turn retryable before
- * replay-unsafe content streams and lets turn recovery continue a turn whose
- * text is already committed instead of ending it. The provider's `type` and
- * `code` stay in the diagnostic as `type=`/`code=` tokens, the same shape the
- * Codex native-lane steer rejection uses, so a gateway-cut stream is
- * identifiable after the `Error` instance is gone.
- *
- * Only frame types the provider loop already retries take the truncation path.
- * A deterministic rejection (`invalid_request_error`, `authentication_error`,
- * `billing_error`, `permission_error`, an account cap) is a decision the
- * provider made about the request, not a cut wire: rewriting it as a truncation
- * would replay a request that can never succeed and, once text is committed,
- * continue a turn the provider refused. The gate is
- * {@link AIError.isProviderRetryableError} on the very error that is otherwise
- * thrown, so a frame keeps exactly the verdict it had before this classification
- * existed — the retry decision moves nowhere, only the shape of a retryable
- * failure changes.
+ * A retryable error inside an open message (before `message_stop` or a
+ * `message_delta` with `stop_reason`) normally represents a truncated envelope.
+ * Keep its type/code in the truncation diagnostic so it can be retried before
+ * content streams or continued after text is committed. A rate limit is an
+ * explicit refusal even inside an open message, so it stays a 429; deterministic
+ * refusals likewise retain their provider error instead of triggering recovery.
  */
 function createAnthropicSseStreamError(data: string, midMessage: boolean): Error {
 	let parsed: { error?: { type?: unknown; code?: unknown; message?: unknown } } | undefined;
@@ -963,15 +944,17 @@ function createAnthropicSseStreamError(data: string, midMessage: boolean): Error
 	const errorType = typeof parsed?.error?.type === "string" ? parsed.error.type : undefined;
 	const errorCode = typeof parsed?.error?.code === "string" ? parsed.error.code : undefined;
 	const message = typeof parsed?.error?.message === "string" ? parsed.error.message : undefined;
-	const rejection = new AIError.ProviderResponseError(
-		message
-			? errorType
-				? `Anthropic stream error (${errorType}): ${message}`
-				: `Anthropic stream error: ${message}`
-			: data,
-		{ provider: "anthropic", kind: "output" },
-	);
-	if (!midMessage || !AIError.isProviderRetryableError(rejection)) {
+	const text = message
+		? errorType
+			? `Anthropic stream error (${errorType}): ${message}`
+			: `Anthropic stream error: ${message}`
+		: data;
+	const httpStatus = errorType === "rate_limit_error" ? 429 : errorType === "overloaded_error" ? 529 : undefined;
+	const rejection =
+		httpStatus === undefined
+			? new AIError.ProviderResponseError(text, { provider: "anthropic", kind: "output" })
+			: new AIError.ProviderHttpError(text, httpStatus, { code: errorType });
+	if (!midMessage || httpStatus === 429 || !AIError.isProviderRetryableError(rejection)) {
 		return rejection;
 	}
 	const fields = [errorType ? `type=${errorType}` : undefined, errorCode ? `code=${errorCode}` : undefined]
@@ -1003,9 +986,6 @@ async function* iterateAnthropicEvents(
 	// per-frame wire-line array is pure token-path garbage.
 	for await (const sse of readSseEvents(response.body, signal, onSseEvent ? { captureRaw: true } : undefined)) {
 		notifyRawSseEvent(onSseEvent, sse);
-		// A frame inside an open message envelope ends a message the wire can never
-		// complete: classify it as the truncation family so the failure is
-		// retryable/continuable instead of a completed-turn provider rejection.
 		if (sse.event === "error") {
 			throw createAnthropicSseStreamError(sse.data, sawMessageStart && !sawMessageEnd && !sawTerminalDelta);
 		}
@@ -4628,6 +4608,9 @@ function diffAnthropicActiveTools(
  * Keep top-level `tools` byte-stable across a conversation. The declared list
  * is the latest record's, minus names with no definition in `tools` or
  * `inactiveTools`, plus newly active tools appended with `defer_loading`.
+ * Before the first declaration, add standby tools deferred after active tools.
+ * Anthropic rewrites the system and message caches when a tool is newly declared,
+ * even deferred; keeping the declaration stable lets later activation be in-band.
  * Every recorded active-set change is replayed as a control before the
  * response of the request that made it; the change this request makes goes
  * at the tail. Records at a different index than they were written at are
@@ -4647,9 +4630,6 @@ function planAnthropicToolControls(
 	if (!enabled || !context.tools) return { tools: context.tools, inserts: [], record: undefined };
 	const definitions = new Map<string, Tool>();
 	for (const tool of context.tools) definitions.set(tool.name, tool);
-	for (const tool of context.inactiveTools ?? []) {
-		if (!definitions.has(tool.name)) definitions.set(tool.name, tool);
-	}
 	const activeNames = context.tools.map(tool => tool.name);
 
 	const toolRecords: { index: number; live: boolean; tools: AnthropicToolControls }[] = [];
@@ -4663,6 +4643,9 @@ function planAnthropicToolControls(
 	const deferred = new Set<string>();
 	const latest = toolRecords.at(-1);
 	if (latest) {
+		for (const tool of context.inactiveTools ?? []) {
+			if (!definitions.has(tool.name)) definitions.set(tool.name, tool);
+		}
 		// A declared name without a definition cannot be re-sent: accepted cache miss (e.g. after a resume).
 		declared = latest.tools.declared.filter(name => definitions.has(name));
 		const declaredSet = new Set(declared);
@@ -4691,6 +4674,15 @@ function planAnthropicToolControls(
 		}
 		const toolChanges = ownChange ? diffAnthropicActiveTools(previous, activeNames, declaredSet) : [];
 		if (toolChanges.length > 0) inserts.push({ index: context.messages.length, spec: { toolChanges } });
+	} else if (activeNames.length > 0 && context.inactiveTools?.length) {
+		// The API rejects a declaration with all tools deferred.
+		declared = [...activeNames];
+		for (const tool of context.inactiveTools) {
+			if (definitions.has(tool.name)) continue;
+			definitions.set(tool.name, tool);
+			declared.push(tool.name);
+			deferred.add(tool.name);
+		}
 	}
 
 	const tools: Tool[] = [];

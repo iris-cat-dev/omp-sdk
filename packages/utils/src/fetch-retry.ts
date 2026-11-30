@@ -320,6 +320,13 @@ export interface FetchWithRetryOptions extends RequestInit {
 const DEFAULT_MAX_DELAY_MS = 60_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
 
+const exhaustedResponseRetries = new WeakSet<Response>();
+
+/** Whether this response ended a retry loop that had actually sent a second request. */
+export function didExhaustResponseRetries(response: Response): boolean {
+	return exhaustedResponseRetries.has(response);
+}
+
 /**
  * Fetch with bounded retries and sensible defaults. Retries on any
  * `isRetryableStatus` (5xx, 408, 429) and on transient network errors. Server
@@ -373,7 +380,10 @@ export async function fetchWithRetry(
 		}
 
 		if (!isRetryableStatus(response.status)) return response;
-		if (attempt + 1 >= maxAttempts) return response;
+		if (attempt + 1 >= maxAttempts) {
+			if (attempt > 0) exhaustedResponseRetries.add(response);
+			return response;
+		}
 
 		const retryBody = await response.clone().text();
 		if (shouldRetryResponse && !(await shouldRetryResponse(response, retryBody, attempt))) return response;

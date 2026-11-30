@@ -105,6 +105,7 @@ import {
 	isCompiledGrammarTooLargeStrictError,
 	isOpenAIResponsesProgressEvent,
 	isStrictToolsDisabledForScope,
+	markOpenAIPromptCacheBoundaries,
 	readOpenRouterRawMetadata,
 	type OpenAIPromptCacheOptions,
 	type OpenAIStrictToolsScope,
@@ -117,6 +118,7 @@ import {
 	resolveReasoningSummaryOption,
 	shouldDropAutoToolChoiceForReasoning,
 	shouldRetryWithoutStrictTools,
+	withOpenAIPromptCacheBreakpoint,
 } from "./openai-shared";
 import { readOpenRouterGenerationError } from "./openrouter-generation";
 import {
@@ -457,7 +459,7 @@ export interface OpenAIResponsesChainState {
 	 * `previous_response_id`.
 	 */
 	lastParams?: OpenAIResponsesSamplingParams;
-	lastPromptCacheBreakpointPolicy?: "latest-stable-message" | "none";
+	lastPromptCacheBreakpointPolicy?: OpenAIPromptCacheOptions["breakpoint"];
 	lastResponseId?: string;
 	/** Output items of the last response, in replay-sanitized form (matches next-turn input). */
 	lastResponseItems?: ResponseInput;
@@ -656,6 +658,7 @@ function maybeAddOpenRouterAnthropicCacheControl(
 const streamOpenAIResponsesOnce = (
 	model: Model<"openai-responses">,
 	context: Context,
+	providerSessionState: OpenAIResponsesProviderSessionState | undefined,
 	options?: OpenAIResponsesOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
@@ -715,12 +718,11 @@ const streamOpenAIResponsesOnce = (
 					promptCacheAffinityKey: options?.promptCacheKey ? promptCacheSessionId : undefined,
 				});
 			const premiumRequestsTotal = copilotPremiumRequests;
-			const providerSessionState = getOpenAIResponsesProviderSessionState(model, options?.providerSessionState);
 			const closeCountAtStart = providerSessionState?.closeCount;
 			const strictToolsScope = getOpenAIStrictToolsScope(model, baseUrl);
 			const promptCacheBreakpointPolicy =
 				resolveCacheRetention(options?.cacheRetention) !== "none" && options?.promptCache?.mode === "explicit"
-					? (options.promptCache.breakpoint ?? "latest-stable-message")
+					? (options.promptCache.breakpoint ?? "message-boundaries")
 					: undefined;
 			if (isOpenAIResponsesStatefulEnabled(options, model) && routingSessionId && providerSessionState) {
 				chainState = getOpenAIResponsesChainState(providerSessionState, model, baseUrl, routingSessionId);
@@ -735,7 +737,6 @@ const streamOpenAIResponsesOnce = (
 				providerSessionState,
 				strictToolsScope,
 				false,
-				chainState?.canAppend ? chainState.lastParams?.input : undefined,
 			);
 			const { params, trailingScaffoldingItems } = builtParams;
 			let activeParams = params;
@@ -919,7 +920,6 @@ const streamOpenAIResponsesOnce = (
 								providerSessionState,
 								strictToolsScope,
 								true,
-								chainState?.canAppend ? chainState.lastParams?.input : undefined,
 							);
 							const fallbackParams = fallbackBuilt.params;
 							if (chainState && !chainState.disabled) fallbackParams.store = true;
@@ -1349,174 +1349,49 @@ const streamOpenAIResponsesOnce = (
  * loop. Transient stream failures are retried inside the attempt so stateful
  * Responses request metadata remains stable.
  */
-export const streamOpenAIResponses: StreamFunction<"openai-responses"> = (model, context, options) =>
-	withReplaySafeStreamRetry(model, context, options, streamOpenAIResponsesOnce, {
-		retryEmptyCompletion: true,
-	});
+export const streamOpenAIResponses: StreamFunction<"openai-responses"> = (model, context, options) => {
+	// A switch can retire this map entry while the response is streaming.
+	// Empty-response retries must stay with the original session.
+	const state = getOpenAIResponsesProviderSessionState(model, options?.providerSessionState);
+	return withReplaySafeStreamRetry(
+		model,
+		context,
+		options,
+		(retryModel, retryContext, retryOptions) => streamOpenAIResponsesOnce(retryModel, retryContext, state, retryOptions),
+		{ retryEmptyCompletion: true },
+	);
+};
 
 function isResponsesPromptCacheableContentBlock(block: unknown): block is ResponseInputContent {
 	if (typeof block !== "object" || block === null || !("type" in block)) return false;
 	return block.type === "input_text" || block.type === "input_image" || block.type === "input_file";
 }
 
-type ResponsesPromptCacheableMessage = {
-	role: "assistant" | "developer" | "system" | "user";
-	content: ResponseInputContent[];
-};
-
-function isResponsesPromptCacheableMessage(item: unknown): item is ResponsesPromptCacheableMessage {
-	if (typeof item !== "object" || item === null || !("role" in item) || !("content" in item)) return false;
-	if (item.role !== "assistant" && item.role !== "developer" && item.role !== "system" && item.role !== "user")
-		return false;
-	return Array.isArray(item.content) && item.content.every(isResponsesPromptCacheableContentBlock);
+function markResponsesContent<T extends object>(content: string | T[]): ResponseInputContent[] | T[] | undefined {
+	if (typeof content !== "string") {
+		return withOpenAIPromptCacheBreakpoint(content, isResponsesPromptCacheableContentBlock);
+	}
+	return content ? [{ type: "input_text", text: content, prompt_cache_breakpoint: { mode: "explicit" } }] : undefined;
 }
 
-type ResponsesStringInstruction = {
-	role: "developer" | "system";
-	content: string;
-};
-
-function isStableStringResponsesInstruction(item: unknown): item is ResponsesStringInstruction {
-	if (typeof item !== "object" || item === null || !("role" in item) || !("content" in item)) return false;
-	return (
-		(item.role === "developer" || item.role === "system") &&
-		typeof item.content === "string" &&
-		item.content.length > 0
-	);
-}
-
-function matchesResponsesCacheBaseline(
-	baseline: ResponsesPromptCacheableMessage,
-	current: ResponsesPromptCacheableMessage,
-): boolean {
-	if (baseline.role !== current.role || baseline.content.length !== current.content.length) return false;
-	for (let index = 0; index < baseline.content.length; index++) {
-		const baselineBlock = baseline.content[index];
-		const currentBlock = current.content[index];
-		if (!baselineBlock || !currentBlock) return false;
-		const breakpoint = baselineBlock.prompt_cache_breakpoint;
-		if (breakpoint) {
-			if (!runtime.deepEquals(baselineBlock, { ...currentBlock, prompt_cache_breakpoint: breakpoint })) return false;
-		} else if (!runtime.deepEquals(baselineBlock, currentBlock)) {
-			return false;
-		}
+function markResponsesCacheBoundary(item: ResponseInput[number]): ResponseInput[number] | undefined {
+	if (item.type === "custom_tool_call_output") {
+		const output = markResponsesContent(item.output);
+		return output && { ...item, output };
 	}
-	return true;
-}
-
-function restoreResponsesCacheBreakpointsFromBaseline(
-	input: ResponseInput | undefined,
-	baseline: ResponseInput | undefined,
-): boolean {
-	if (!input || !baseline) return false;
-	let restored = false;
-	for (let i = 0; i < baseline.length && i < input.length; i++) {
-		const baselineMessage = baseline[i];
-		const message = input[i];
-		if (!isResponsesPromptCacheableMessage(baselineMessage)) continue;
-
-		if (isStableStringResponsesInstruction(message)) {
-			const [baselineBlock] = baselineMessage.content;
-			if (
-				baselineMessage.role === message.role &&
-				baselineBlock?.type === "input_text" &&
-				baselineBlock.text === message.content &&
-				baselineBlock.prompt_cache_breakpoint
-			) {
-				Object.assign(message, {
-					content: [
-						{
-							type: "input_text",
-							text: message.content,
-							prompt_cache_breakpoint: baselineBlock.prompt_cache_breakpoint,
-						},
-					],
-				});
-				restored = true;
-			}
-			continue;
-		}
-
-		if (!isResponsesPromptCacheableMessage(message) || !matchesResponsesCacheBaseline(baselineMessage, message))
-			continue;
-		for (let j = 0; j < baselineMessage.content.length; j++) {
-			const baselineBlock = baselineMessage.content[j];
-			const block = message.content[j];
-			if (!baselineBlock?.prompt_cache_breakpoint || !block) continue;
-			Object.assign(block, { prompt_cache_breakpoint: baselineBlock.prompt_cache_breakpoint });
-			restored = true;
-		}
+	if (item.type === "function_call_output") {
+		const output = markResponsesContent(item.output);
+		return output && { ...item, output };
 	}
-	return restored;
-}
-
-function hasResponsesCacheBreakpoint(input: ResponseInput | undefined): boolean {
-	return (
-		input?.some(
-			message =>
-				isResponsesPromptCacheableMessage(message) &&
-				message.content.some(block => block.prompt_cache_breakpoint !== undefined),
-		) ?? false
-	);
-}
-
-function markLatestStableResponsesCacheBreakpoint(
-	input: ResponseInput | undefined,
-	statefulBaseline?: ResponseInput,
-): boolean {
-	if (!input) return false;
-	// Stateful appends use a strict wire-prefix comparison. Retain the exact
-	// marker from that prefix rather than recomputing a newer boundary.
-	if (statefulBaseline) {
-		if (restoreResponsesCacheBreakpointsFromBaseline(input, statefulBaseline)) return true;
-		// A prior marker whose content no longer matches means chaining will
-		// reset to a full replay. Recompute a fresh boundary for that replay.
-		// Markerless baselines stay markerless so appends do not mutate them.
-		if (!hasResponsesCacheBreakpoint(statefulBaseline)) return false;
-	}
-
-	let latestInputMessage = -1;
-	for (let i = input.length - 1; i >= 0; i--) {
-		const message = input[i];
-		if (!("role" in message)) continue;
-		if (message.role === "user" || message.role === "developer") {
-			latestInputMessage = i;
-			break;
-		}
-	}
-	if (latestInputMessage <= 0) return false;
-
-	for (let i = latestInputMessage - 1; i >= 0; i--) {
-		const message = input[i];
-		if (isStableStringResponsesInstruction(message)) {
-			const text = message.content;
-			Object.assign(message, {
-				content: [
-					{
-						type: "input_text",
-						text,
-						prompt_cache_breakpoint: { mode: "explicit" },
-					},
-				],
-			});
-			return true;
-		}
-		if (!isResponsesPromptCacheableMessage(message)) continue;
-		for (let j = message.content.length - 1; j >= 0; j--) {
-			const block = message.content[j];
-			if (!isResponsesPromptCacheableContentBlock(block)) continue;
-			Object.assign(block, { prompt_cache_breakpoint: { mode: "explicit" } });
-			return true;
-		}
-	}
-	return false;
+	if (!("role" in item) || item.role === "assistant" || !("content" in item)) return undefined;
+	const content = markResponsesContent(item.content);
+	return content && { ...item, content };
 }
 
 function applyOpenAIResponsesPromptCachePolicy(
 	params: OpenAIResponsesSamplingParams,
 	model: Model<"openai-responses">,
 	options: OpenAIResponsesOptions | undefined,
-	statefulCacheBaseline?: ResponseInput,
 ): void {
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention);
 	if (cacheRetention === "none") return;
@@ -1538,8 +1413,20 @@ function applyOpenAIResponsesPromptCachePolicy(
 		mode: promptCache?.mode ?? "implicit",
 		ttl: ttl ?? model.compat.promptCacheBreakpointTtl,
 	};
-	if (promptCache?.mode === "explicit" && promptCache.breakpoint !== "none")
-		markLatestStableResponsesCacheBreakpoint(params.input, statefulCacheBaseline);
+	if (promptCache?.mode === "explicit" && promptCache.breakpoint !== "none" && params.input) {
+		markOpenAIPromptCacheBoundaries(
+			params.input,
+			item => {
+				const role = "role" in item ? item.role : undefined;
+				if (role === "developer" || role === "system") return "instructions";
+				if (role === "user") return "user";
+				return item.type === "function_call_output" || item.type === "custom_tool_call_output"
+					? "output"
+					: undefined;
+			},
+			markResponsesCacheBoundary,
+		);
+	}
 }
 
 export function buildParams(
@@ -1549,7 +1436,6 @@ export function buildParams(
 	providerSessionState: OpenAIResponsesProviderSessionState | undefined,
 	strictToolsScope?: OpenAIStrictToolsScope,
 	disableStrictToolsOverride = false,
-	statefulCacheBaseline?: ResponseInput,
 ): { params: OpenAIResponsesSamplingParams; trailingScaffoldingItems: number; strictToolsApplied: boolean } {
 	const policy = resolveOpenAICompatPolicy(model, {
 		endpoint: "responses",
@@ -1734,7 +1620,7 @@ export function buildParams(
 	}
 
 	applyOpenAIExtraBody(params, options?.extraBody);
-	applyOpenAIResponsesPromptCachePolicy(params, model, options, statefulCacheBaseline);
+	applyOpenAIResponsesPromptCachePolicy(params, model, options);
 
 	let trailingScaffoldingItems = 0;
 	if (options?.forceReasoningOff && model.compat.requiresReasoningOffJuiceInstruction) {

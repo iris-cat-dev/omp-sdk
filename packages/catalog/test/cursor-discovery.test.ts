@@ -1215,10 +1215,10 @@ describe("cursor rich discovery review regressions", () => {
 			"/aiserver.v1.AiService/AvailableModels": { status: 503 },
 			"/agent.v1.AgentService/GetDefaultModelForCli": { status: 200, body: providerDefault },
 		});
-		// An empty 200 body is a decoded (empty) GetUsableModels message.
+		// An empty 200 body decodes to an empty roster on a legacy-only endpoint.
 		const empty = serveCursorRpcStatuses({
 			"/agent.v1.AgentService/GetUsableModels": { status: 200, body: new Uint8Array() },
-			"/aiserver.v1.AiService/AvailableModels": { status: 503 },
+			"/aiserver.v1.AiService/AvailableModels": { status: 404 },
 			"/agent.v1.AgentService/GetDefaultModelForCli": { status: 200, body: providerDefault },
 		});
 		try {
@@ -1439,7 +1439,68 @@ describe("cursor rich discovery review regressions", () => {
 
 		const expected = ["cursor-grok-4.6", "cursor-grok-4.6-fast"];
 		expect(await discoverIds(200)).toEqual(expected);
-		expect(await discoverIds(503)).toEqual(expected);
+		expect(await discoverIds(404)).toEqual(expected);
+	});
+
+	it("keeps rich Cursor lanes through partial discovery for the same account only", async () => {
+		const usable = toBinary(
+			GetUsableModelsResponseSchema,
+			create(GetUsableModelsResponseSchema, {
+				models: [create(ModelDetailsSchema, { modelId: "gpt-5.2-high" })],
+			}),
+		);
+		const available = toBinary(
+			AvailableModelsResponseSchema,
+			create(AvailableModelsResponseSchema, {
+				models: [
+					create(AvailableModelsResponse_ModelDetailsSchema, {
+						name: "gpt-5.2",
+						supportsAgent: true,
+						parameterDefinitions: [booleanParameter("fast")],
+						variants: [
+							richVariant("gpt-5.2-high", { fast: "false" }, { isDefaultNonMaxConfig: true }),
+							richVariant("gpt-5.2-high-fast", { fast: "true" }),
+						],
+					}),
+				],
+			}),
+		);
+		const availableRoute = { status: 200, body: available };
+		const cacheDbPath = await createTempCachePath();
+		const server = serveCursorRpcStatuses({
+			"/agent.v1.AgentService/GetUsableModels": { status: 200, body: usable },
+			"/aiserver.v1.AiService/AvailableModels": availableRoute,
+		});
+		const discover = (sub: string, now: number, strategy: "online" | "offline") => {
+			const apiKey = `jwt.${Buffer.from(JSON.stringify({ sub, iat: now })).toString("base64url")}.signature`;
+			return resolveProviderModels(
+				{
+					...cursorModelManagerOptions({ apiKey, baseUrl: server.url.toString() }),
+					cacheDbPath,
+					staticModels: [],
+					now: () => now,
+				},
+				strategy,
+			);
+		};
+
+		try {
+			const ids = (models: readonly { id: string }[]) => models.map(model => model.id).sort();
+			const rich = ["gpt-5.2", "gpt-5.2-fast"];
+			expect(ids((await discover("account-a", 1, "online")).models)).toEqual(rich);
+			availableRoute.status = 503;
+			const stale = await discover("account-a", 2, "online");
+			expect(stale).toMatchObject({ source: "cache", stale: true });
+			expect(ids(stale.models)).toEqual(rich);
+
+			availableRoute.status = 200;
+			availableRoute.body = Uint8Array.of(0xff);
+			expect(ids((await discover("account-a", 3, "online")).models)).toEqual(rich);
+			expect(ids((await discover("account-a", 4, "offline")).models)).toEqual(rich);
+			expect((await discover("account-b", 5, "online")).models).toEqual([]);
+		} finally {
+			server.stop(true);
+		}
 	});
 
 	it("migrates selectors and overrides keyed by the retired unprefixed rich Grok lane ids (#14164)", () => {

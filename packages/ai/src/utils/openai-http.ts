@@ -14,7 +14,7 @@
  *   captured response body for the strict-tools fallback and the responses
  *   chain-state detectors, which regex over `error.message`.
  */
-import { fetchWithRetry, readSseJsonOrText, type SseEventObserver } from "@oh-my-pi/pi-utils";
+import { didExhaustResponseRetries, fetchWithRetry, readSseJsonOrText, type SseEventObserver } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { OpenAIHttpError } from "../error";
 
@@ -124,7 +124,9 @@ export async function postOpenAIStream<TEvent>(init: OpenAIStreamRequestInit): P
 		throw AIError.networkFailureError(error, init.url);
 	}
 	if (!response.ok) {
-		throw await captureOpenAIHttpError(response);
+		const error = await captureOpenAIHttpError(response);
+		if (didExhaustResponseRetries(response)) AIError.attach(error, AIError.create(AIError.Flag.RetriesExhausted));
+		throw error;
 	}
 	if (!response.body) {
 		throw new AIError.ProviderResponseError(`OpenAI stream response has no body (status ${response.status})`, {

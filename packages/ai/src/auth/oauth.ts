@@ -143,7 +143,8 @@ export class OAuthAccounts implements OAuthApi {
 		if (this.#deps.overrides.suppressesOAuth(provider, this.#deps.affinity.isRestricted(provider, sessionId))) {
 			return undefined;
 		}
-		const resolved = await this.#deps.selector.resolveOAuth(provider, sessionId, options);
+		const sessionBasis = this.#deps.affinity.selectionBasis(provider, sessionId);
+		const resolved = await this.#deps.selector.resolveOAuth(provider, sessionId, options, sessionBasis);
 		if (!resolved) return undefined;
 		const { credential, credentialId } = resolved;
 		return {

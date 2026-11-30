@@ -27,6 +27,7 @@ type PersistedSticky = {
 	type: AuthCredential["type"];
 	credentialId: number;
 	explicit: boolean;
+	pinGeneration?: string;
 	lastUsedAtMs: number;
 };
 
@@ -38,6 +39,8 @@ export type SessionCredential = {
 	lastUsedAtMs?: number;
 	/** Set only by the public user-facing pin API; automatic warm affinity leaves it absent. */
 	explicit?: true;
+	/** Identifies one explicit pin, including a re-pin of the same credential. */
+	readonly pinGeneration?: string;
 };
 
 /** One installed restriction: the allowed OAuth identity keys and the lease that lifts it. */
@@ -141,9 +144,11 @@ export class SessionAffinity implements SessionsApi {
 		}
 	}
 
-	/** Drop only this in-memory session pin after OAuth selection falls through. */
-	forget(provider: string, sessionId: string): void {
-		this.#sessionLastCredential.get(provider)?.delete(sessionId);
+	/** Drop a stale in-memory sticky after selection falls through, unless a newer pin replaced it. */
+	forgetSelection(provider: string, sessionId: string | undefined, basis: SessionCredential | undefined): void {
+		if (sessionId && !this.#pinnedSince(provider, sessionId, basis)) {
+			this.#sessionLastCredential.get(provider)?.delete(sessionId);
+		}
 	}
 
 	/**
@@ -153,7 +158,7 @@ export class SessionAffinity implements SessionsApi {
 	 * durable row preserves an explicit user pin.
 	 *
 	 * The in-memory sticky is always exact. The persisted row is rewritten only
-	 * when the credential, its type, or explicitness changes, or when the stored
+	 * when the credential, its type, or its pin changes, or when the stored
 	 * last-use drifts by {@link SESSION_STICKY_PERSIST_INTERVAL_MS} — per-request
 	 * rewrites were pure database churn.
 	 */
@@ -174,12 +179,14 @@ export class SessionAffinity implements SessionsApi {
 			previous?.type === type &&
 			(credentialId !== undefined ? previous.credentialId === credentialId : previous.index === index);
 		const isExplicit = explicit || (sameCredential && previous?.explicit === true);
+		const pinGeneration = explicit ? crypto.randomUUID() : isExplicit ? previous?.pinGeneration : undefined;
 		const sessionCredential: SessionCredential = {
 			type,
 			index,
 			credentialId,
 			lastUsedAtMs: nowMs,
 			...(isExplicit ? { explicit: true as const } : {}),
+			...(pinGeneration === undefined ? {} : { pinGeneration }),
 		};
 		sessionMap.set(sessionId, sessionCredential);
 
@@ -193,6 +200,7 @@ export class SessionAffinity implements SessionsApi {
 			persisted.type === type &&
 			persisted.credentialId === credentialId &&
 			persisted.explicit === isExplicit &&
+			persisted.pinGeneration === pinGeneration &&
 			Math.abs(nowMs - persisted.lastUsedAtMs) < SESSION_STICKY_PERSIST_INTERVAL_MS
 		) {
 			return;
@@ -203,12 +211,37 @@ export class SessionAffinity implements SessionsApi {
 				type,
 				credentialId,
 				explicit: isExplicit,
+				pinGeneration,
 				lastUsedAtMs: nowMs,
 			});
 		} catch (err) {
 			persistedSessions.delete(sessionId);
 			logger.debug("Failed to write session sticky credential to persistent store cache", { err });
 		}
+	}
+
+	/** Record an automatic choice only if no newer explicit pin arrived during selection. */
+	recordSelection(
+		provider: string,
+		sessionId: string | undefined,
+		type: AuthCredential["type"],
+		index: number,
+		basis: SessionCredential | undefined,
+	): void {
+		if (sessionId && !this.#pinnedSince(provider, sessionId, basis)) {
+			this.record(provider, sessionId, type, index);
+		}
+	}
+
+	#pinnedSince(provider: string, sessionId: string, basis: SessionCredential | undefined): boolean {
+		const current = this.get(provider, sessionId);
+		return current?.explicit === true && (basis?.explicit !== true || current.pinGeneration !== basis.pinGeneration);
+	}
+
+	/** Capture a pin before the credential pool adopts external changes, without discarding stale lookups. */
+	selectionBasis(provider: string, sessionId: string | undefined): SessionCredential | undefined {
+		if (!sessionId) return undefined;
+		return this.#lookup(provider, sessionId, false);
 	}
 
 	/**
@@ -222,7 +255,7 @@ export class SessionAffinity implements SessionsApi {
 		return credential && this.#permits(provider, sessionId, credential.index) ? credential : undefined;
 	}
 
-	#lookup(provider: string, sessionId: string): SessionCredential | undefined {
+	#lookup(provider: string, sessionId: string, discardMissing = true): SessionCredential | undefined {
 		const live = this.#sessionLastCredential.get(provider)?.get(sessionId);
 		if (live) {
 			// Another process can add or drop rows mid-session and the pool is an
@@ -233,7 +266,7 @@ export class SessionAffinity implements SessionsApi {
 			const stored = this.#pool.entries(provider);
 			const actualIndex = stored.findIndex(entry => entry.id === live.credentialId);
 			if (actualIndex === -1 || stored[actualIndex]?.credential.type !== live.type) {
-				this.#sessionLastCredential.get(provider)?.delete(sessionId);
+				if (discardMissing) this.#sessionLastCredential.get(provider)?.delete(sessionId);
 				return undefined;
 			}
 			live.index = actualIndex;
@@ -249,6 +282,7 @@ export class SessionAffinity implements SessionsApi {
 					const stored = this.#pool.entries(provider);
 					const actualIndex = stored.findIndex(entry => entry.id === val.credentialId);
 					if (actualIndex === -1 || stored[actualIndex]?.credential.type !== val.type) {
+						if (!discardMissing) return undefined;
 						this.#persistedSticky.get(provider)?.delete(sessionId);
 						this.#store.setCache(cacheKey, "", 0);
 						return undefined;
@@ -261,18 +295,22 @@ export class SessionAffinity implements SessionsApi {
 					return undefined;
 				}
 
+				const pinGeneration =
+					val.explicit === true && typeof val.pinGeneration === "string" ? val.pinGeneration : undefined;
 				const sessionVal: SessionCredential = {
 					type: val.type,
 					index: val.index,
 					credentialId: val.credentialId,
 					lastUsedAtMs: val.lastUsedAtMs,
 					...(val.explicit === true ? { explicit: true } : {}),
+					...(pinGeneration === undefined ? {} : { pinGeneration }),
 				};
 				if (typeof val.lastUsedAtMs === "number") {
 					SessionAffinity.#sessionsFor(this.#persistedSticky, provider).set(sessionId, {
 						type: val.type,
 						credentialId: val.credentialId,
 						explicit: val.explicit === true,
+						pinGeneration,
 						lastUsedAtMs: val.lastUsedAtMs,
 					});
 				}

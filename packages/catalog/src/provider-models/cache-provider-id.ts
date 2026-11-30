@@ -1,6 +1,6 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { CHARM_HYPER_API_BASE_URL, normalizeCharmHyperBaseUrl } from "../wire/charm-hyper";
-import { CODEX_BASE_URL } from "../wire/codex";
+import { CODEX_BASE_URL, isOfficialCodexApiUrl } from "../wire/codex";
 import { getCodexClientVersion } from "../wire/codex-version";
 import { CURSOR_DEFAULT_BASE_URL } from "../wire/cursor";
 import { type AccountScope, factoryDroidModelCacheProviderId } from "../wire/factory-droid";
@@ -101,13 +101,14 @@ function jwtCredentialSubject(apiKey: string): string | undefined {
 export function resolveModelCacheProviderId(providerId: string, options: ModelCacheProviderIdOptions = {}): string {
 	switch (providerId) {
 		case "openai-codex": {
-			// The backend filters the roster by client version. A Codex-compatible
-			// gateway publishes its own roster; discovery is authoritative, so the
-			// namespace must follow the endpoint. The official backend keeps the
-			// unhashed namespace so existing caches stay valid.
+			// The roster varies by client version and endpoint. Invalidate only
+			// official rows that may contain the generic ChatGPT Web roster from the
+			// old /models fallback. Compatible gateways still accept that route.
 			const baseUrl = options.baseUrl?.trim().replace(/\/+$/, "");
-			if (!baseUrl || baseUrl === CODEX_BASE_URL) return `${providerId}:${getCodexClientVersion()}`;
-			return `${providerId}:${getCodexClientVersion()}:${runtime.hash(baseUrl).toString(36)}`;
+			const version = getCodexClientVersion();
+			if (!baseUrl || baseUrl === CODEX_BASE_URL) return `${providerId}:models-v2:${version}`;
+			const namespace = isOfficialCodexApiUrl(baseUrl) ? `${providerId}:models-v2` : providerId;
+			return `${namespace}:${version}:${runtime.hash(baseUrl).toString(36)}`;
 		}
 		case "ollama":
 			return resolveOllamaModelCacheProviderId(providerId, options.baseUrl);

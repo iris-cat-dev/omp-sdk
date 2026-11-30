@@ -1,10 +1,15 @@
 import { Database } from "@oh-my-pi/pi-utils/sqlite-driver";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getModelCacheWriteStats, readModelCache, writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
+import {
+	getModelCacheWriteStats,
+	readModelCache,
+	writeModelCache,
+	writeModelCacheAsync,
+} from "@oh-my-pi/pi-catalog/model-cache";
 import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
 import { type GeneratedProvider, getBundledModels, getBundledProviders } from "@oh-my-pi/pi-catalog/models";
 import { modelsDevCatalogFallback } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
@@ -219,6 +224,108 @@ describe("model cache write churn", () => {
 		expect(entry?.updatedAt).toBe(clock);
 		expect(entry?.authoritative).toBe(false);
 		expect(entry?.models.map(m => m.id).sort()).toEqual(["dynamic-a", "static-a"]);
+	});
+
+	it.each([true, false])(
+		"leaves the cached snapshot unchanged when a blocked refresh aborts (discovery succeeds: %p)",
+		async succeeds => {
+			const provider = "blocked-refresh";
+			expect(writeModelCache(provider, 1_000, [model("old", provider)], true, "old-fp", dbPath)).toBe("written");
+			const blocker = new Database(dbPath);
+			const realRun = Database.prototype.run;
+			const blocked = Promise.withResolvers<void>();
+			const spy = vi.spyOn(Database.prototype, "run").mockImplementation(function (
+				this: Database,
+				...args: Parameters<typeof realRun>
+			) {
+				try {
+					return realRun.apply(this, args);
+				} catch (error) {
+					if (this !== blocker && this.filename === blocker.filename && args[0] === "BEGIN IMMEDIATE") {
+						blocked.resolve();
+					}
+					throw error;
+				}
+			});
+			const controller = new AbortController();
+			try {
+				blocker.run("BEGIN IMMEDIATE");
+				const refresh = resolveProviderModels(
+					{
+						providerId: provider,
+						staticModels: [],
+						cacheDbPath: dbPath,
+						now: () => 2_000,
+						fetchDynamicModels: async () => (succeeds ? [spec("new", provider)] : null),
+					},
+					"online",
+					controller.signal,
+				);
+				await Promise.race([
+					blocked.promise,
+					refresh.then(() => {
+						throw new Error("Refresh settled without waiting for the held lock");
+					}),
+				]);
+				const reason = new Error("discovery timeout");
+				controller.abort(reason);
+				await expect(refresh).rejects.toBe(reason);
+
+				blocker.run("COMMIT");
+				const cached = readModelCache(provider, TTL_MS, () => 2_000, dbPath);
+				expect(cached?.models.map(row => row.id)).toEqual(["old"]);
+				expect(cached).toMatchObject({ updatedAt: 1_000, authoritative: true });
+			} finally {
+				controller.abort();
+				spy.mockRestore();
+				if (blocker.inTransaction) blocker.run("ROLLBACK");
+				blocker.close();
+			}
+		},
+	);
+
+	it("lets an earlier pending version land when the newer version aborts", async () => {
+		const provider = "rewrite-test";
+		const controller = new AbortController();
+		const earlier = writeModelCacheAsync(provider, 1_000, [model("earlier")], true, "fp", dbPath);
+		const later = writeModelCacheAsync(
+			provider,
+			2_000,
+			[model("aborted")],
+			true,
+			"fp",
+			dbPath,
+			[],
+			undefined,
+			controller.signal,
+		);
+		controller.abort();
+		expect(await later).toBe("aborted");
+		expect(await earlier).toBe("written");
+		expect(readModelCache(provider, TTL_MS, () => 2_000, dbPath)?.models.map(row => row.id)).toEqual(["earlier"]);
+	});
+
+	it("lets an earlier pending snapshot land when a newer write fails in SQLite", async () => {
+		const provider = "rewrite-test";
+		writeModelCache(provider, 500, [model("seed")], true, "fp", dbPath);
+		{
+			using db = new Database(dbPath);
+			db.run(`CREATE TRIGGER reject_snapshot BEFORE INSERT ON model_cache
+				WHEN NEW.updated_at = 2000
+				BEGIN SELECT RAISE(ABORT, 'rejected snapshot'); END`);
+		}
+		const earlier = writeModelCacheAsync(provider, 1_000, [model("earlier")], true, "fp", dbPath);
+		expect(writeModelCache(provider, 2_000, [model("failed")], true, "fp", dbPath)).toBe("failed");
+		expect(await earlier).toBe("written");
+		expect(readModelCache(provider, TTL_MS, () => 2_000, dbPath)?.models.map(row => row.id)).toEqual(["earlier"]);
+	});
+
+	it("does not let a pending stale snapshot replace a newer version that landed", async () => {
+		const provider = "rewrite-test";
+		const earlier = writeModelCacheAsync(provider, 1_000, [model("stale")], true, "fp", dbPath);
+		expect(writeModelCache(provider, 2_000, [model("latest")], true, "fp", dbPath)).toBe("written");
+		expect(await earlier).toBe("superseded");
+		expect(readModelCache(provider, TTL_MS, () => 2_000, dbPath)?.models.map(row => row.id)).toEqual(["latest"]);
 	});
 
 	it("reads back every bundled provider snapshot it writes", () => {

@@ -149,11 +149,12 @@ const PASSTHROUGH_HEADER_NAMES: Record<string, true> = {
 	"openai-project": true,
 	"openai-beta": true,
 	// Codex / ChatGPT-OAuth backend headers (see @oh-my-pi/pi-catalog/wire/codex).
-	// `session_id` and `conversation_id` thread the upstream session so prompt
-	// caching and per-conversation rate limiting work; `chatgpt-account-id` and
-	// `originator` identify the calling account and client surface.
+	// Session headers keep upstream prompt caching and rate limiting pinned.
+	// Accept the old spelling on inbound requests from older clients.
 	"chatgpt-account-id": true,
 	originator: true,
+	"session-id": true,
+	"thread-id": true,
 	session_id: true,
 	conversation_id: true,
 	// Vendor-neutral cache-identity headers. The gateway also reads these to
@@ -213,6 +214,7 @@ export function resolveClientIdentity(headers: Headers): ClientUsageIdentity {
  */
 const CACHE_KEY_HEADERS: readonly string[] = [
 	"x-prompt-cache-key",
+	"session-id",
 	"session_id",
 	"conversation_id",
 	"x-session-id",
@@ -243,7 +245,7 @@ function readBodyCacheKey(body: unknown): string | undefined {
  *   1. Body `prompt_cache_key`
  *   2. Body `metadata.{prompt_cache_key,session_id,conversation_id}`
  *   3. Header `x-prompt-cache-key`
- *   4. Header `session_id` / `conversation_id` (Codex / ChatGPT-OAuth surface)
+ *   4. Header `session-id`, then legacy `session_id` / `conversation_id`
  *   5. Header `x-session-id` / `x-conversation-id` (common informal)
  * Returns undefined when none present; the gateway then derives a stable
  * UUID from the request's stable parts.

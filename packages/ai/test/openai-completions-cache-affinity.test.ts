@@ -149,7 +149,9 @@ describe("OpenAI Chat Completions explicit prompt cache policy", () => {
 			content: [{ type: "text", text: "stable history", prompt_cache_breakpoint: { mode: "explicit" } }],
 		});
 		expect(messages[1]).toMatchObject({ content: "previous answer" });
-		expect(messages[2]).toMatchObject({ content: "current prompt" });
+		expect(messages[2]).toMatchObject({
+			content: [{ type: "text", text: "current prompt", prompt_cache_breakpoint: { mode: "explicit" } }],
+		});
 	});
 
 	it("leaves boundary selection automatic in implicit mode", async () => {
@@ -180,23 +182,15 @@ describe("OpenAI Chat Completions explicit prompt cache policy", () => {
 		expect(result.errorMessage).toContain("12h prompt caching is only available on the Responses API");
 	});
 
-	it("does not synthesize first-turn content or a caller-disabled breakpoint", async () => {
-		const firstTurn: Context = {
-			messages: [{ role: "user", content: "only prompt", timestamp: 0 }],
-		};
-		const first = await captureRequest({ promptCache: { mode: "explicit" } }, openAI56CompletionsModel, firstTurn);
+	it("does not add markers when the caller opts out", async () => {
 		const none = await captureRequest(
 			{ promptCache: { mode: "explicit", breakpoint: "none" } },
 			openAI56CompletionsModel,
 			historicalContext,
 		);
 
-		for (const body of [first.body, none.body]) {
-			const messages = body.messages;
-			if (!Array.isArray(messages)) throw new Error("Expected Chat Completions messages");
-			for (const message of messages) {
-				expect(message).not.toMatchObject({ content: [{ prompt_cache_breakpoint: { mode: "explicit" } }] });
-			}
-		}
+		const messages = none.body.messages;
+		if (!Array.isArray(messages)) throw new Error("Expected Chat Completions messages");
+		expect(JSON.stringify(messages)).not.toContain("prompt_cache_breakpoint");
 	});
 });

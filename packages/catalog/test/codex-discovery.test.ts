@@ -1155,11 +1155,12 @@ describe("Codex model discovery", () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-codex-abort-"));
 		const dbPath = path.join(tempDir, "models.db");
 		const controller = new AbortController();
+		const timeout = new Error("model discovery timed out");
 		let sawSignalAborted = false;
 		const fetchFn: typeof fetch = Object.assign(
 			async (_input: string | URL | Request, init?: RequestInit) => {
-				controller.abort(new Error("model discovery timed out"));
-				sawSignalAborted = init?.signal?.aborted === true;
+				controller.abort(timeout);
+				sawSignalAborted = init?.signal?.reason === timeout;
 				return Response.json({ models: [{ slug: "gpt-6.2-astra" }] });
 			},
 			{ preconnect() {} },
@@ -1169,7 +1170,9 @@ describe("Codex model discovery", () => {
 				resolveAccounts: async () => [{ accessToken: "test-token" }],
 				fetch: fetchFn,
 			});
-			await resolveProviderModels({ ...options, cacheDbPath: dbPath }, "online", controller.signal);
+			await expect(resolveProviderModels({ ...options, cacheDbPath: dbPath }, "online", controller.signal)).rejects.toBe(
+				timeout,
+			);
 			expect(sawSignalAborted).toBe(true);
 			const inspect = new Database(dbPath, { readonly: true });
 			try {

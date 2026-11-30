@@ -483,8 +483,8 @@ export interface OpenAIPromptCacheOptions {
 	 * `cacheRetention` resolves to `long`, otherwise `30m`.
 	 */
 	ttl?: "30m" | "12h";
-	/** By default, mark one existing block from stable history; `none` suppresses that marker. */
-	breakpoint?: "latest-stable-message" | "none";
+	/** Explicit mode marks the leading instructions, each user message and each run of tool outputs by default. */
+	breakpoint?: "message-boundaries" | "none";
 }
 export type OpenAIResponseInclude =
 	| "file_search_call.results"
@@ -1689,7 +1689,7 @@ export interface Context {
 	systemPrompt?: string[];
 	messages: Message[];
 	tools?: Tool[];
-	/** Definitions of tools the transcript's latest Anthropic request declared but that are no longer in `tools`; only the Anthropic provider reads it. */
+	/** Anthropic tools outside `tools`: those previously declared, or standby tools before the first declaration. */
 	inactiveTools?: Tool[];
 }
 

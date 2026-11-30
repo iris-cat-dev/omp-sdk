@@ -1,4 +1,4 @@
-import type { Message, Tool } from "@oh-my-pi/pi-ai";
+import type { Context, Message, Tool } from "@oh-my-pi/pi-ai";
 
 /**
  * Last wire definition this Agent sent for each tool name, so a provider that keeps
@@ -14,11 +14,19 @@ export class SentToolDefinitions {
 	}
 
 	/**
-	 * Definitions for names the latest `requestControls.tools.declared` in `messages` holds
-	 * that are not in `active`; undefined when none. Names never sent by this Agent are
-	 * skipped: the provider drops them from the declaration.
+	 * Attach inactive definitions in the latest declaration's order. Prefer the last definition
+	 * actually sent, falling back to standby definitions after a process restart. Before the
+	 * transcript has a declaration, attach all standby definitions that are not already active.
 	 */
-	inactiveFor(messages: readonly Message[], active: readonly Tool[]): Tool[] | undefined {
+	withInactiveTools(context: Context, standby?: readonly Tool[]): Context {
+		const inactiveTools = context.tools?.length
+			? this.#inactiveFor(context.messages, context.tools, standby)
+			: undefined;
+		if (!inactiveTools && !context.inactiveTools) return context;
+		return { ...context, inactiveTools };
+	}
+
+	#inactiveFor(messages: readonly Message[], active: readonly Tool[], standby?: readonly Tool[]): Tool[] | undefined {
 		let declared: readonly string[] | undefined;
 		for (let index = messages.length - 1; index >= 0; index--) {
 			const message = messages[index];
@@ -27,13 +35,19 @@ export class SentToolDefinitions {
 				break;
 			}
 		}
-		if (!declared) return undefined;
+		if (!declared && !standby?.length) return undefined;
 		const activeNames = new Set(active.map(tool => tool.name));
 		const inactive: Tool[] = [];
-		for (const name of declared) {
-			if (activeNames.has(name)) continue;
-			const tool = this.#byName.get(name);
-			if (tool) inactive.push(tool);
+		if (declared) {
+			for (const name of declared) {
+				if (activeNames.has(name)) continue;
+				const tool = this.#byName.get(name) ?? standby?.find(candidate => candidate.name === name);
+				if (tool) inactive.push(tool);
+			}
+		} else if (standby) {
+			for (const tool of standby) {
+				if (!activeNames.has(tool.name)) inactive.push(tool);
+			}
 		}
 		return inactive.length > 0 ? inactive : undefined;
 	}

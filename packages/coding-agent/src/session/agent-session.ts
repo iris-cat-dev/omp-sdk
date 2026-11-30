@@ -1349,6 +1349,7 @@ export class AgentSession implements SettingsScope {
 	#yieldTerminationPending = false;
 	#synchronouslyTerminatedYieldToolCallIds = new Set<string>();
 	#providerSessionState = new Map<string, ProviderSessionState>();
+	readonly #retiredProviderSessions = new Map<ProviderSessionState, string>();
 	readonly #cacheWarmer: CacheWarmer | undefined;
 	#hindsightSessionState: HindsightSessionState | undefined = undefined;
 	readonly #memory: SessionMemory;
@@ -5283,7 +5284,10 @@ export class AgentSession implements SettingsScope {
 			if (this.#recovery.isClassifierRefusal(msg)) {
 				this.#prunedTerminalFailure = msg;
 				this.#recovery.removeAssistantMessageFromActiveContext(msg);
-			} else if (!AIError.isContextOverflow(msg, this.model?.contextWindow ?? 0)) {
+			} else if (
+				!AIError.isContextOverflow(msg, this.model?.contextWindow ?? 0) ||
+				AIError.isSignedContentRejection(this.model?.api, msg)
+			) {
 				// No retry, fallback, or compaction continuation fired: this errored
 				// turn ends the run. #persistSessionMessageIfMissing dropped it as an
 				// empty error turn, so record it here — otherwise the JSONL stops at
@@ -6709,20 +6713,29 @@ export class AgentSession implements SettingsScope {
 		}
 	}
 
+	#closeProviderSession(state: ProviderSessionState, providerKey: string, reason: string): void {
+		try {
+			state.close();
+		} catch (error) {
+			logger.warn("Failed to close provider session state", { providerKey, reason, error: String(error) });
+		}
+	}
+
+	#closeRetiredProviderSessions(states: Iterable<ProviderSessionState>, reason: string): void {
+		for (const state of states) {
+			const providerKey = this.#retiredProviderSessions.get(state);
+			if (providerKey === undefined) continue;
+			this.#retiredProviderSessions.delete(state);
+			this.#closeProviderSession(state, providerKey, reason);
+		}
+	}
+
 	#closeAllProviderSessions(reason: string): void {
 		for (const [providerKey, state] of this.#providerSessionState) {
-			try {
-				state.close();
-			} catch (error) {
-				logger.warn("Failed to close provider session state", {
-					providerKey,
-					reason,
-					error: String(error),
-				});
-			}
+			this.#closeProviderSession(state, providerKey, reason);
 		}
-
 		this.#providerSessionState.clear();
+		this.#closeRetiredProviderSessions(this.#retiredProviderSessions.keys(), reason);
 	}
 
 	freshSession(): FreshSessionResult | undefined {
@@ -12660,7 +12673,7 @@ export class AgentSession implements SettingsScope {
 		const currentModel = this.model;
 		const isChanging = !currentModel || !modelsAreEqual(currentModel, model);
 		if (currentModel) {
-			this.#closeProviderSessionsForModelSwitch(currentModel, model);
+			this.#closeProviderSessionsForModelSwitch(currentModel, model, this.agent.waitForIdle());
 			if (isChanging) {
 				this.#clearInheritedProviderPromptCacheKey();
 			}
@@ -12761,7 +12774,8 @@ export class AgentSession implements SettingsScope {
 		}
 	}
 
-	#closeProviderSessionsForModelSwitch(currentModel: Model, nextModel: Model): void {
+	/** Retire only this switch's states now; an active run still owns their connections. */
+	#closeProviderSessionsForModelSwitch(currentModel: Model, nextModel: Model, closeAfter?: Promise<void>): void {
 		const providerKeys = new Set<string>();
 		if (currentModel.api === "openai-codex-responses" || nextModel.api === "openai-codex-responses") {
 			providerKeys.add("openai-codex-responses");
@@ -12788,36 +12802,21 @@ export class AgentSession implements SettingsScope {
 			}
 		}
 
-		for (const providerKey of providerKeys) {
-			const state = this.#providerSessionState.get(providerKey);
-			if (!state) continue;
-
-			try {
-				state.close();
-			} catch (error) {
-				logger.warn("Failed to close provider session state during model switch", {
-					providerKey,
-					error: String(error),
-				});
-			}
-
-			this.#providerSessionState.delete(providerKey);
+		const retired: ProviderSessionState[] = [];
+		for (const [key, state] of this.#providerSessionState) {
+			if (!providerKeys.has(key) && (completionsPrefixToEvict === undefined || !key.startsWith(completionsPrefixToEvict)))
+				continue;
+			this.#providerSessionState.delete(key);
+			this.#retiredProviderSessions.set(state, key);
+			retired.push(state);
 		}
-
-		if (completionsPrefixToEvict !== undefined) {
-			for (const [key, state] of this.#providerSessionState) {
-				if (!key.startsWith(completionsPrefixToEvict)) continue;
-				try {
-					state.close();
-				} catch (error) {
-					logger.warn("Failed to close provider session state during model switch", {
-						providerKey: key,
-						error: String(error),
-					});
-				}
-				this.#providerSessionState.delete(key);
-			}
+		if (retired.length === 0) return;
+		if (!closeAfter) {
+			this.#closeRetiredProviderSessions(retired, "model switch");
+			return;
 		}
+		const close = () => this.#closeRetiredProviderSessions(retired, "model switch");
+		void closeAfter.then(close, close);
 	}
 
 	// =========================================================================

@@ -13,6 +13,8 @@ import {
 	type SnapshotResponse,
 	startAuthBroker,
 } from "@oh-my-pi/pi-ai/auth-broker";
+import * as oauthUtils from "@oh-my-pi/pi-ai/registry/oauth";
+import { parseGitHubCopilotApiKey } from "@oh-my-pi/pi-catalog/wire/github-copilot";
 import { removeWithRetries } from "../../utils/src/temp";
 import { withEnv } from "./helpers";
 
@@ -76,6 +78,45 @@ describe("RemoteAuthCredentialStore SSE integration", () => {
 		for (const key of ANTHROPIC_ENV) {
 			if (savedEnv[key] === undefined) delete process.env[key];
 			else process.env[key] = savedEnv[key];
+		}
+	});
+
+	test("builds a broker-refreshed Copilot API key with the login's routing endpoint", async () => {
+		if (!storage || !handle) throw new Error("test setup failed");
+		const provider = "github-copilot";
+		const apiEndpoint = "https://api.business.githubcopilot.com";
+		await storage.credentials.upsert(provider, {
+			...mintOAuthCredential("copilot", Date.now() - 60_000),
+			apiEndpoint,
+		});
+		const exchange = vi.spyOn(oauthUtils, "refreshOAuthToken").mockResolvedValue({
+			access: "fresh-copilot-access",
+			refresh: "fresh-copilot-refresh",
+			expires: Date.now() + 3_600_000,
+		});
+		const shapeKey = vi.spyOn(oauthUtils, "getOAuthApiKey");
+		const client = new AuthBrokerClient({ url: handle.url, token });
+		const initial = await client.fetchSnapshot();
+		if (initial.status !== 200) throw new Error("expected initial broker snapshot");
+		remote = new RemoteAuthCredentialStore({ client, initialSnapshot: initial.snapshot, streamSnapshots: false });
+		const clientStorage = new AuthStorage(remote);
+		try {
+			await clientStorage.credentials.reload();
+			// accessAll reaches the per-credential refresh/key path directly, without selection preflight.
+			const [resolved] = await clientStorage.oauth.accessAll(provider);
+			expect(resolved).toMatchObject({ ok: true, accessToken: "fresh-copilot-access" });
+			expect(exchange).toHaveBeenCalledTimes(1);
+			const result = await shapeKey.mock.results[0]?.value;
+			if (!result || typeof result !== "object" || !("apiKey" in result) || typeof result.apiKey !== "string") {
+				throw new Error("expected a structured API key after refreshing");
+			}
+			expect(parseGitHubCopilotApiKey(result.apiKey)).toEqual({
+				accessToken: "fresh-copilot-access",
+				enterpriseUrl: undefined,
+				apiEndpoint,
+			});
+		} finally {
+			clientStorage.close();
 		}
 	});
 

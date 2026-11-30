@@ -79,6 +79,16 @@ import {
 	cfgToolsXdevNotices,
 } from "../tools/settings";
 
+/** Declare the session's goal-mode tool, not a same-named custom or RPC host tool. */
+export function standbyTools(
+	registry: ReadonlyMap<string, AgentTool>,
+	builtInNames: ReadonlySet<string>,
+	active: readonly string[],
+): AgentTool[] {
+	const goal = builtInNames.has("goal") && !active.includes("goal") ? registry.get("goal") : undefined;
+	return goal ? [goal] : [];
+}
+
 /** Capabilities borrowed from the owning AgentSession. */
 export interface SessionToolsHost {
 	agent: Agent;
@@ -1324,7 +1334,7 @@ export class SessionTools {
 		// silently dropped (issue #9444).
 		if (toolNames.includes("goal") && !this.#toolRegistry.has("goal")) {
 			const goalRegistration = this.#ensureGoalRegistered?.();
-			if (goalRegistration) await untilAborted(signal, goalRegistration);
+			if (goalRegistration && (await untilAborted(signal, goalRegistration))) this.#builtInToolNames.add("goal");
 		}
 		const selectedTools = toolNames.flatMap(name => {
 			const tool = this.#toolRegistry.get(name);
@@ -1484,6 +1494,9 @@ export class SessionTools {
 			const currentTools = this.#host.agent.state.tools;
 			if (currentTools.length !== tools.length || currentTools.some((tool, index) => tool !== tools[index])) {
 				this.#host.agent.setTools(tools);
+			}
+			if (!allowed || Object.hasOwn(allowed, "goal")) {
+				this.#host.agent.setStandbyTools(standbyTools(this.#toolRegistry, this.#builtInToolNames, validToolNames));
 			}
 			// The first primary model call can capture the prompt while the rebuild
 			// awaits; that prompt is bound from then on, so an implicit rebuild ends

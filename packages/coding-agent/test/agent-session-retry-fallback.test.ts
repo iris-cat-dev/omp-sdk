@@ -3542,15 +3542,16 @@ describe("AgentSession retry fallback", () => {
 			expect(getLastAssistantMessage(session).stopReason).toBe(stop);
 		},
 	);
-	it("surfaces immutable Anthropic thinking errors without retry fallback", async () => {
+	it.each([
+		"400 invalid_request_error: messages.1.content.5: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified",
+		"400 invalid_request_error: compaction_content_mismatch: prompt is too long; quota exceeded",
+	])("surfaces Anthropic signed-content rejections without retry, fallback, or compaction: %s", async immutableThinkingError => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
 		const fallbackModel = getBundledModel("anthropic", "claude-opus-4-5");
 		if (!primaryModel || !fallbackModel) {
 			throw new Error("Expected bundled Anthropic test models to exist");
 		}
 
-		const immutableThinkingError =
-			"400 invalid_request_error: messages.1.content.5: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified";
 		const mock = createMockModel();
 		const requestedModels: string[] = [];
 		const fallbackAppliedEvents: Array<Extract<AgentSessionEvent, { type: "retry_fallback_applied" }>> = [];
@@ -3581,7 +3582,7 @@ describe("AgentSession retry fallback", () => {
 		});
 
 		const settings = Settings.isolated({
-			"compaction.enabled": false,
+			"compaction.enabled": true,
 			"retry.fallbackChains": {
 				"anthropic/*": [`${fallbackModel.provider}/${fallbackModel.id}`],
 			},

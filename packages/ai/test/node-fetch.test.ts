@@ -71,8 +71,8 @@ test("Codex image edits preserve subscription routing, account headers, and stre
 			if (
 				request.headers.get("authorization") !== `Bearer ${apiKey}` ||
 				request.headers.get("chatgpt-account-id") !== "fixture-account" ||
-				request.headers.get("session_id") !== sessionId ||
-				request.headers.get("conversation_id") !== sessionId ||
+				request.headers.get("session-id") !== sessionId ||
+				request.headers.has("session_id") ||
 				request.headers.get("openai-beta") !== "responses=experimental"
 			) {
 				return Response.json({ error: "Missing subscription request headers" }, { status: 401 });

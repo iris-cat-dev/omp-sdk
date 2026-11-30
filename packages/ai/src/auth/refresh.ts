@@ -7,6 +7,7 @@ import type { OAuthCredentials, OAuthProvider } from "../registry/oauth/types";
 import type { Provider } from "../types";
 import { installProxyFetch, withProxyProvider } from "../utils/proxy";
 import { raceSignal } from "./abort";
+import type { CredentialBlocks } from "./blocks";
 import { authCredentialEquals, type CredentialPool, credentialDisabledEvent } from "./pool";
 import { resolveCredentialIdentityKey, serializeCredential } from "./sqlite-credential-store";
 import {
@@ -139,6 +140,7 @@ export function mergeRefreshedCredential<T extends OAuthCredential>(current: T, 
 export interface OAuthRefresherDeps {
 	store: AuthCredentialStore;
 	pool: CredentialPool;
+	blocks: CredentialBlocks;
 	override?: AuthStorageOptions["refreshOAuthCredential"];
 	overrideMints?: AuthStorageOptions["refreshOAuthCredentialMints"];
 }
@@ -805,6 +807,7 @@ export class OAuthRefresher {
 				this.#deps.store.updateAuthCredential(row.id, merged);
 			}
 			saved = true;
+			this.#deps.blocks.clearOAuthRefreshFailure(provider, row.id);
 			if (this.#mintsLocally()) {
 				this.#rememberMint(provider, row.id, merged);
 			}
@@ -924,6 +927,8 @@ export class OAuthRefresher {
 			}
 		}
 		if (Date.now() + OAUTH_REFRESH_SKEW_MS < credential.expires) return credential;
+		// Shutdown drains existing exchanges and serves fresh tokens; it won't start another exchange.
+		if (this.#shuttingDown) throw new AIError.AbortError("OAuth refresh stopped during shutdown");
 		// A caller that already left must not own a refresh that later callers join:
 		// they would inherit its cancellation instead of a credential.
 		if (signal?.aborted) throw new AIError.AbortError("credential refresh aborted");
@@ -1005,7 +1010,7 @@ export class OAuthRefresher {
 				provider,
 			});
 		}
-		return this.#requestOAuthCredentialRefresh(
+		const refreshed = await this.#requestOAuthCredentialRefresh(
 			provider,
 			credential,
 			credentialId,
@@ -1013,6 +1018,8 @@ export class OAuthRefresher {
 			reason,
 			DEFAULT_OAUTH_REFRESH_TIMEOUT_MS,
 		);
+		if (credentialId !== undefined) this.#deps.blocks.clearOAuthRefreshFailure(provider, credentialId);
+		return refreshed;
 	}
 
 	async #requestOAuthCredentialRefresh(

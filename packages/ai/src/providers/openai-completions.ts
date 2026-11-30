@@ -109,6 +109,7 @@ import {
 	getOpenAIStrictToolsScope,
 	isCompiledGrammarTooLargeStrictError,
 	isStrictToolsDisabledForScope,
+	markOpenAIPromptCacheBoundaries,
 	type OpenAICompatPolicy,
 	type OpenAICompletionsParams,
 	type OpenAIPromptCacheOptions,
@@ -122,6 +123,7 @@ import {
 	resolveOpenAIRequestSetup,
 	shouldDropAutoToolChoiceForReasoning,
 	shouldRetryWithoutStrictTools,
+	withOpenAIPromptCacheBreakpoint,
 } from "./openai-shared";
 import { completionsSendsOwnThinking, transformMessages } from "./transform-messages";
 import {
@@ -1991,35 +1993,26 @@ function isChatCompletionsPromptCacheableContentBlock(
 	return block.type === "text" || block.type === "image_url" || block.type === "input_audio" || block.type === "file";
 }
 
-function markLatestStableChatCompletionsCacheBreakpoint(messages: ChatCompletionMessageParam[]): boolean {
-	let latestInputMessage = -1;
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i];
-		if (message.role === "user" || message.role === "developer") {
-			latestInputMessage = i;
-			break;
-		}
+function markChatCompletionsCacheBoundary(message: ChatCompletionMessageParam): ChatCompletionMessageParam | undefined {
+	if (
+		message.role !== "user" &&
+		message.role !== "system" &&
+		message.role !== "developer" &&
+		message.role !== "tool"
+	) return undefined;
+	if (typeof message.content === "string") {
+		if (!message.content) return undefined;
+		return {
+			...message,
+			content: [{ type: "text", text: message.content, prompt_cache_breakpoint: { mode: "explicit" } }],
+		};
 	}
-	if (latestInputMessage <= 0) return false;
-
-	for (let i = latestInputMessage - 1; i >= 0; i--) {
-		const message = messages[i];
-		if (message.role !== "user" && message.role !== "developer" && message.role !== "system") continue;
-		if (typeof message.content === "string") {
-			messages[i] = {
-				...message,
-				content: [{ type: "text", text: message.content, prompt_cache_breakpoint: { mode: "explicit" } }],
-			};
-			return true;
-		}
-		for (let j = message.content.length - 1; j >= 0; j--) {
-			const block = message.content[j];
-			if (!isChatCompletionsPromptCacheableContentBlock(block)) continue;
-			Object.assign(block, { prompt_cache_breakpoint: { mode: "explicit" } });
-			return true;
-		}
+	if (message.role === "user") {
+		const content = withOpenAIPromptCacheBreakpoint(message.content, isChatCompletionsPromptCacheableContentBlock);
+		return content && { ...message, content };
 	}
-	return false;
+	const content = withOpenAIPromptCacheBreakpoint(message.content, isChatCompletionsPromptCacheableContentBlock);
+	return content && { ...message, content };
 }
 
 function applyOpenAIChatCompletionsPromptCachePolicy(
@@ -2054,8 +2047,17 @@ function applyOpenAIChatCompletionsPromptCachePolicy(
 		mode: promptCache.mode,
 		ttl: promptCache.ttl ?? model.compat.promptCacheBreakpointTtl,
 	};
-	if (promptCache.mode === "explicit" && promptCache.breakpoint !== "none")
-		markLatestStableChatCompletionsCacheBreakpoint(params.messages);
+	if (promptCache.mode === "explicit" && promptCache.breakpoint !== "none") {
+		markOpenAIPromptCacheBoundaries(
+			params.messages,
+			message => {
+				if (message.role === "system" || message.role === "developer") return "instructions";
+				if (message.role === "user") return "user";
+				return message.role === "tool" ? "output" : undefined;
+			},
+			markChatCompletionsCacheBoundary,
+		);
+	}
 }
 
 function buildParams(

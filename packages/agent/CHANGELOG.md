@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Anthropic standby tool definitions are sent as deferred on the first request and restored after resuming a conversation that previously declared them.
 - Moved OpenAI Codex V1 (`/responses/compact`) and V2 streaming compaction instructions into a leading `model.base_instructions` developer input item while keeping non-Codex OpenAI Responses V2 compaction on standard top-level `instructions` without Codex passthrough metadata.
 - Queued messages wait for context maintenance when a Cursor tool batch yields for compaction.
 - Preserved typed tool-error details through cancellation so hosts retain the last real execution trace and cancellation metadata.

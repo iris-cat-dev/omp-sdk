@@ -245,6 +245,7 @@ import {
 	type SettingsGatedToolDelta,
 	type SystemPromptRebuildOptions,
 	type SystemPromptRebuildResult,
+	standbyTools,
 } from "./session/session-tools";
 import { anthropicSlowModeHasNoSiblingHeadroom } from "./session/anthropic-slow-mode";
 import { CacheWarmer } from "./session/cache-warmer";
@@ -4894,6 +4895,9 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					: undefined
 				: undefined,
 		});
+		if (!options.sandboxPolicy) {
+			agent.setStandbyTools(standbyTools(toolRegistry, builtInRegistryToolNames, initialToolNames));
+		}
 		// Catalog rows carry the registry settings' extended-window opt-ins; this
 		// session adopts every model with the window its own settings select (a
 		// subagent with a compaction override must not inherit the parent's).

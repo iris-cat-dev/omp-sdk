@@ -2,17 +2,17 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import * as AIError from "../error";
 import { getOAuthApiKey, getOAuthProvider } from "../registry/oauth";
-import type { OAuthCredentials, OAuthProvider } from "../registry/oauth/types";
+import type { OAuthProvider } from "../registry/oauth/types";
 import type { Provider } from "../types";
 import type { CredentialRankingContext, CredentialRankingStrategy, PlanGate, UsageReport } from "../usage";
 import { isWithinUsageReserve } from "../usage";
 import type { RankingStrategyResolver } from "../usage/registry";
-import type { SessionAffinity } from "./affinity";
+import type { SessionAffinity, SessionCredential } from "./affinity";
 import { raceSignal } from "./abort";
 import {
-	AUTH_BLOCK_SCOPE,
 	credentialBlockScopesForRequest,
 	DEFAULT_BLOCK_MS,
+	OAUTH_REFRESH_FAILURE_BLOCK_SCOPE,
 	providerTypeKey,
 	type CredentialBlocks,
 } from "./blocks";
@@ -52,6 +52,11 @@ import {
 /** Temporary block after a non-definitive OAuth refresh failure. */
 export const OAUTH_REFRESH_FAILURE_BACKOFF_MS = 5 * 60 * 1000;
 
+/** Caller cancellation and shutdown say nothing about the credential's health. */
+function isAbandonedRefresh(error: unknown): boolean {
+	return error instanceof Error && error.name === "AbortError";
+}
+
 /** OAuth bearer and credential chosen for a request, with its durable row id when available. */
 export type OAuthResolutionResult = { apiKey: string; credential: OAuthCredential; credentialId?: number };
 
@@ -71,6 +76,8 @@ export type TryOAuthOptions = {
 	allowFallback?: boolean;
 	/** Receives a non-definitive refresh failure that left this credential unusable. */
 	onRefreshFailure?: (error: unknown, credentialId: number | undefined) => void;
+	/** The sticky credential at the start of this selection, including any explicit pin. */
+	sessionBasis?: SessionCredential;
 };
 
 /** Services consulted by CredentialSelector for policy, usage, blocks, refresh, and session affinity. */
@@ -579,8 +586,9 @@ export class CredentialSelector {
 	 */
 	async resolveOAuth(
 		provider: string,
-		sessionId?: string,
-		options?: AuthApiKeyOptions,
+		sessionId: string | undefined,
+		options: AuthApiKeyOptions | undefined,
+		sessionBasis: SessionCredential | undefined,
 	): Promise<OAuthResolutionResult | undefined> {
 		await this.#deps.pool.adoptExternalChanges();
 		const stored = this.#deps.pool
@@ -867,6 +875,10 @@ export class CredentialSelector {
 				} catch (error) {
 					// A failed preflight already exercised the provider refresh path.
 					// Do not replay the same refresh token in the final candidate pass.
+					if (isAbandonedRefresh(error)) {
+						preflightFailures.add(candidate);
+						return;
+					}
 					const errorMsg = String(error);
 					const isDefinitiveFailure = AIError.isDefinitiveOAuthFailure(errorMsg);
 					logger.debug("OAuth preflight refresh failed", {
@@ -913,15 +925,7 @@ export class CredentialSelector {
 							return;
 						}
 						recordRefreshFailure(error, credentialId);
-						if (credentialId !== undefined) {
-							this.#deps.blocks.mark(
-								provider,
-								providerKey,
-								candidate.selection.index,
-								Date.now() + OAUTH_REFRESH_FAILURE_BACKOFF_MS,
-								AUTH_BLOCK_SCOPE,
-							);
-						}
+						this.#blockFailedRefresh(provider, providerKey, credentialId);
 					}
 					preflightFailures.add(candidate);
 				}
@@ -1009,6 +1013,7 @@ export class CredentialSelector {
 					blockScope,
 					blockScopes,
 					onRefreshFailure: recordRefreshFailure,
+					sessionBasis,
 				});
 				if (resolved) return resolved;
 			}
@@ -1060,6 +1065,20 @@ export class CredentialSelector {
 		selection.index = latestIndex;
 		selection.credential = latest.credential;
 		return true;
+	}
+
+	/** Back off the row that failed, even if the pool changed while refresh was in flight. */
+	#blockFailedRefresh(provider: Provider, providerKey: string, credentialId: number | undefined): void {
+		if (credentialId === undefined) return;
+		const index = this.#deps.pool.entries(provider).findIndex(entry => entry.id === credentialId);
+		if (index === -1) return;
+		this.#deps.blocks.mark(
+			provider,
+			providerKey,
+			index,
+			Date.now() + OAUTH_REFRESH_FAILURE_BACKOFF_MS,
+			OAUTH_REFRESH_FAILURE_BLOCK_SCOPE,
+		);
 	}
 
 	async #prepareOAuthCredentialForRequest(
@@ -1154,38 +1173,23 @@ export class CredentialSelector {
 		}
 
 		try {
-			let result: { newCredentials: OAuthCredentials; apiKey: string } | null;
+			// Refresh through the broker-aware single-flight before deriving a key:
+			// a broker returns new token fields, not all the provider's routing metadata.
+			const current = selection.credential;
+			const tokens = await this.#deps.refresher.refresh(provider, current, credentialId, options?.signal);
+			const refreshed = tokens === current ? current : mergeRefreshedCredential(current, tokens);
 			const customProvider = getOAuthProvider(provider);
-			if (customProvider) {
-				const refreshedCredentials = await this.#deps.refresher.refresh(
-					provider,
-					selection.credential,
-					credentialId,
-					options?.signal,
-				);
-				const apiKey = customProvider.getApiKey
-					? customProvider.getApiKey(refreshedCredentials)
-					: refreshedCredentials.access;
-				result = { newCredentials: refreshedCredentials, apiKey };
-			} else {
-				// Refresh first through the broker-aware single-flighted machinery
-				// so transient failures surface as network errors (5-min temp block)
-				// instead of `getOAuthApiKey`'s "expired" precondition error, which
-				// the definitive-failure regex below would otherwise classify as
-				// auth failure and soft-disable a still-valid credential.
-				const refreshedCredentials = await this.#deps.refresher.refresh(
-					provider,
-					selection.credential,
-					credentialId,
-					options?.signal,
-				);
-				const oauthCreds: Record<string, OAuthCredentials> = {
-					[provider]: refreshedCredentials,
-				};
-				result = await getOAuthApiKey(provider as OAuthProvider, oauthCreds);
-			}
+			const result = customProvider
+				? {
+						newCredentials: refreshed,
+						apiKey: customProvider.getApiKey ? customProvider.getApiKey(refreshed) : refreshed.access,
+					}
+				: await getOAuthApiKey(provider as OAuthProvider, { [provider]: refreshed });
 			if (!result) return undefined;
-			const updated = mergeRefreshedCredential(selection.credential, result.newCredentials);
+			const updated =
+				result.newCredentials === refreshed
+					? refreshed
+					: mergeRefreshedCredential(current, result.newCredentials);
 			if (credentialId !== undefined) {
 				const idx = this.#deps.pool.replaceById(provider, credentialId, updated);
 				if (idx !== -1) selection.index = idx;
@@ -1223,10 +1227,17 @@ export class CredentialSelector {
 			}
 			this.#deps.pool.noteBearer(provider, result.apiKey, credentialId);
 			if (options?.recordAffinity !== false) {
-				this.#deps.affinity.record(provider, sessionId, "oauth", selection.index);
+				this.#deps.affinity.recordSelection(
+					provider,
+					sessionId,
+					"oauth",
+					selection.index,
+					usageOptions.sessionBasis,
+				);
 			}
 			return { apiKey: result.apiKey, credential: updated, credentialId };
 		} catch (error) {
+			if (isAbandonedRefresh(error)) return undefined;
 			const errorMsg = String(error);
 			// Only remove credentials for definitive auth failures
 			// Keep credentials for other failures and block temporarily.
@@ -1248,26 +1259,19 @@ export class CredentialSelector {
 					errorMsg,
 				);
 				if (outcome === "peer-rotated") {
-					if (allowFallback) return this.resolveOAuth(provider, sessionId, options);
+					if (allowFallback) return this.resolveOAuth(provider, sessionId, options, usageOptions.sessionBasis);
 					return undefined;
 				}
 				if (outcome === "cas-lost") return undefined;
 				if (this.#deps.pool.credentials(provider).some(credential => credential.type === "oauth")) {
-					if (allowFallback) return this.resolveOAuth(provider, sessionId, options);
+					if (allowFallback) return this.resolveOAuth(provider, sessionId, options, usageOptions.sessionBasis);
 				}
 			} else {
 				if (credentialId !== undefined && !this.#syncOAuthSelectionFromStore(provider, selection, credentialId)) {
 					return undefined;
 				}
 				usageOptions.onRefreshFailure?.(error, credentialId);
-				// Block temporarily for non-definitive failures (5 minutes).
-				this.#deps.blocks.mark(
-					provider,
-					providerKey,
-					selection.index,
-					Date.now() + OAUTH_REFRESH_FAILURE_BACKOFF_MS,
-					AUTH_BLOCK_SCOPE,
-				);
+				this.#blockFailedRefresh(provider, providerKey, credentialId);
 			}
 		}
 

@@ -51,6 +51,8 @@ export const Flag = {
 	 * status value, so no raw status id can set it.
 	 */
 	CacheControlUnsupported: 0x0000_0800,
+	/** The HTTP transport already retried this response to its limit. */
+	RetriesExhausted: 0x0000_0400,
 	/** HTTP 413 byte/media rejection — token compaction cannot shrink bytes or media budgets (#9235). */
 	PayloadRejected: 0x8000_0000,
 } as const;
@@ -77,6 +79,7 @@ const KIND_MASK =
 	Flag.Grammar |
 	Flag.FastModeUnsupported |
 	Flag.CacheControlUnsupported |
+	Flag.RetriesExhausted |
 	Flag.OAuthExpiry;
 
 const RETRIABLE_KINDS =
@@ -257,6 +260,17 @@ const IMMUTABLE_LATEST_THINKING_PATTERN =
  */
 export function isImmutableLatestThinkingText(text: string): boolean {
 	return IMMUTABLE_LATEST_THINKING_PATTERN.test(text);
+}
+
+/** A signed Anthropic block will fail verification again on any credential or shorter context. */
+export function isSignedContentRejection(
+	api: Api | undefined,
+	message: { readonly errorStatus?: number; readonly errorId?: number; readonly errorMessage?: string },
+): boolean {
+	if (api !== "anthropic-messages") return false;
+	const text = message.errorMessage ?? "";
+	if (message.errorStatus !== 400 && message.errorId !== 400 && !text.startsWith("400 ")) return false;
+	return isImmutableLatestThinkingText(text) || /\bcompaction_content_mismatch\b/i.test(text);
 }
 
 const CODEX_CHATGPT_ACCOUNT_MODEL_POLICY_PATTERN =
@@ -479,6 +493,7 @@ const ERROR_KIND_LABELS: readonly [Flag, string][] = [
 	[Flag.SilentAbort, "silent-abort"],
 	[Flag.UserInterrupt, "user-interrupt"],
 	[Flag.Abort, "abort"],
+	[Flag.RetriesExhausted, "retries-exhausted"],
 ];
 
 const STATUS_MESSAGE_PATTERNS = [
@@ -502,6 +517,7 @@ export function is(id: number | undefined, flag: Flag): boolean {
 export function retriable(id: number | undefined, opts?: { replayUnsafe?: boolean }): boolean {
 	if (is(id, Flag.ContentBlocked)) return false;
 	if (is(id, Flag.PayloadRejected)) return false;
+	if (is(id, Flag.RetriesExhausted)) return false;
 	if (opts?.replayUnsafe) return false;
 	if (is(id, Flag.MalformedFunctionCall)) return true;
 	return ((id ?? 0) & RETRIABLE_KINDS) !== 0;

@@ -1293,6 +1293,11 @@ export interface AgentContext {
 	systemPrompt: string[];
 	messages: AgentMessage[];
 	tools?: AgentTool<any>[];
+	/**
+	 * Inactive tools that may become active later. Providers with in-band tool changes can
+	 * declare them from the first request so activation does not change the cached prefix.
+	 */
+	standbyTools?: AgentTool[];
 }
 
 /**

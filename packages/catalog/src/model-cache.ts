@@ -1,11 +1,21 @@
-import { runtime } from "@oh-my-pi/pi-utils/runtime";
 /**
  * SQLite-backed model cache for atomic cross-process access.
  * Replaces per-provider JSON files with a single cache.db.
  */
-import type { Database } from "@oh-my-pi/pi-utils/sqlite-driver";
 import * as path from "node:path";
-import { getModelDbPath, isSqliteCorruptionError, logger, openSqliteDatabaseSync, VERSION } from "@oh-my-pi/pi-utils";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+import {
+	getDbBusyTimeoutMs,
+	getModelDbPath,
+	isSqliteBusyError,
+	isSqliteCorruptionError,
+	logger,
+	openSqliteDatabaseSync,
+	sleepLong,
+	VERSION,
+} from "@oh-my-pi/pi-utils";
+import { runtime } from "@oh-my-pi/pi-utils/runtime";
+import type { Database } from "@oh-my-pi/pi-utils/sqlite-driver";
 import RULES from "./compat/rules.json" with { type: "json" };
 import type { Api, Model } from "./types";
 
@@ -218,13 +228,6 @@ function withFreshness<TApi extends Api>(
 	const ageMs = now() - entry.updatedAt;
 	const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= ttlMs;
 	return fresh === entry.fresh ? entry : { ...entry, fresh };
-}
-function invalidateReadRow(providerId: string, dbPath?: string): void {
-	try {
-		readRowCache.delete(readCacheKey(resolveCacheDb(dbPath).resolvedPath, providerId));
-	} catch {
-		// Best-effort only; a missed invalidation just costs one extra parse.
-	}
 }
 
 function invalidateReadPath(resolvedPath: string): void {
@@ -700,159 +703,294 @@ function headersEqual(left: Record<string, string> | undefined, right: Record<st
 	return true;
 }
 
-/**
- * Persist a provider snapshot.
- *
- * When the stored payload (models, header provenance, fingerprint, schema and
- * materialization policy) is byte-identical, the multi-MB row is left alone and
- * only `model_cache_refresh` records the new freshness and authority; a write
- * that changes nothing at all is skipped. Every model persisted here is
- * validated with the reader's own predicate, so a row this writes is never
- * rejected (and deleted) by `readModelCache`.
- */
+type StoredWriteOutcome = "written" | "refreshed" | "skipped";
+export type ModelCacheWriteOutcome = StoredWriteOutcome | "superseded" | "aborted" | "failed";
+
+interface CacheRowWrite {
+	providerId: string;
+	updatedAt: number;
+	authoritative: boolean;
+	staticFingerprint: string;
+	headerOmittedModelIds: string;
+	unrestorableHeaderModelIds: string;
+	models: string;
+	modelsHash: string;
+}
+
+/** Serializes a shared cache-safe snapshot for both sync and async writers. */
+class CacheRowBuilder<TApi extends Api> {
+	readonly #staticById: ReadonlyMap<string, Model<TApi>>;
+	readonly #headerOmittedModelIds: string[] = [];
+	readonly #unrestorableHeaderModelIds: string[] = [];
+	readonly #rejectedModelIds: string[] = [];
+	readonly #models: string[] = [];
+
+	constructor(
+		staticHeaderSources: readonly Model<TApi>[],
+		readonly restorableHeaderFallback: Record<string, string> | undefined,
+	) {
+		this.#staticById = new Map(staticHeaderSources.map(model => [model.id, model]));
+	}
+
+	add(model: Model<TApi>): void {
+		const cachedModel = toCachedModel(model);
+		if (!isMaterializedModel(cachedModel)) {
+			// A single invalid model must not invalidate the persisted roster.
+			this.#rejectedModelIds.push(model.id);
+			return;
+		}
+		if (hasModelHeaders(model)) {
+			this.#headerOmittedModelIds.push(model.id);
+			// Synthesized variant headers may come from the requestModelId base.
+			const source =
+				this.#staticById.get(model.id) ?? (model.requestModelId ? this.#staticById.get(model.requestModelId) : undefined);
+			const restorable = model.resolveHeaders
+				? source?.resolveHeaders === model.resolveHeaders
+				: headersEqual(model.headers, source ? source.headers : this.restorableHeaderFallback);
+			if (!restorable) this.#unrestorableHeaderModelIds.push(model.id);
+		}
+		this.#models.push(JSON.stringify(cachedModel));
+	}
+
+	finish(providerId: string, updatedAt: number, authoritative: boolean, staticFingerprint: string): CacheRowWrite {
+		if (this.#rejectedModelIds.length > 0) {
+			logger.debug("model cache skipped models that would fail cache validation", {
+				provider: providerId,
+				models: this.#rejectedModelIds,
+			});
+		}
+		// Element-wise serialization retains byte identity with the original whole-array write.
+		const models = `[${this.#models.join(",")}]`;
+		return {
+			providerId,
+			updatedAt,
+			authoritative,
+			staticFingerprint,
+			headerOmittedModelIds: JSON.stringify(this.#headerOmittedModelIds),
+			unrestorableHeaderModelIds: JSON.stringify(this.#unrestorableHeaderModelIds),
+			models,
+			// Length prefix: a collision would also need an equal payload size.
+			modelsHash: `${models.length.toString(36)}:${runtime.hash(models).toString(36)}`,
+		};
+	}
+}
+
+function matchingStoredRow(db: Database, write: CacheRowWrite): StoredRowState | null {
+	const stmt = db.prepare<StoredRowState, [string, number, string, string, string, string, number, string]>(
+		`SELECT m.updated_at, m.authoritative, ${CACHE_ROW_REFRESH_COLUMNS}
+		${CACHE_ROW_FROM} AND m.version = ? AND m.materialization_policy = ?
+			AND m.static_fingerprint = ? AND m.header_omitted_model_ids = ?
+			AND m.unrestorable_header_model_ids = ? AND m.header_restore_version = ? AND m.models_hash = ?`,
+	);
+	try {
+		return stmt.get(
+			write.providerId,
+			CACHE_SCHEMA_VERSION,
+			materializationPolicy(),
+			write.staticFingerprint,
+			write.headerOmittedModelIds,
+			write.unrestorableHeaderModelIds,
+			HEADER_RESTORE_VERSION,
+			write.modelsHash,
+		);
+	} finally {
+		stmt.finalize();
+	}
+}
+
+function storedStateMatches(stored: StoredRowState, write: CacheRowWrite): boolean {
+	const state = rowState(stored);
+	return state.updatedAt === write.updatedAt && state.authoritative === write.authoritative;
+}
+
+/** Apply an atomic payload replacement or a freshness/authority-only update inside a transaction. */
+function applyCacheRowWrite(db: Database, write: CacheRowWrite): StoredWriteOutcome {
+	const stored = matchingStoredRow(db, write);
+	const authoritativeFlag = write.authoritative ? 1 : 0;
+	if (stored) {
+		if (storedStateMatches(stored, write)) return "skipped";
+		db.run(
+			`INSERT INTO model_cache_refresh (provider_id, payload_updated_at, updated_at, authoritative)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(provider_id) DO UPDATE SET
+				payload_updated_at = excluded.payload_updated_at,
+				updated_at = excluded.updated_at,
+				authoritative = excluded.authoritative`,
+			[write.providerId, stored.updated_at, write.updatedAt, authoritativeFlag],
+		);
+		return "refreshed";
+	}
+	db.run(
+		`INSERT OR REPLACE INTO model_cache (
+			provider_id, version, materialization_policy, updated_at, authoritative, static_fingerprint,
+			header_omitted_model_ids, unrestorable_header_model_ids, header_restore_version, models_hash, models
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		[
+			write.providerId,
+			CACHE_SCHEMA_VERSION,
+			materializationPolicy(),
+			write.updatedAt,
+			authoritativeFlag,
+			write.staticFingerprint,
+			write.headerOmittedModelIds,
+			write.unrestorableHeaderModelIds,
+			HEADER_RESTORE_VERSION,
+			write.modelsHash,
+			write.models,
+		],
+	);
+	db.run("DELETE FROM model_cache_refresh WHERE provider_id = ?", [write.providerId]);
+	return "written";
+}
+
+interface PendingCacheWrites {
+	count: number;
+	nextClaim: number;
+	landedClaim: number;
+}
+
+// Only rows with an outstanding async write need claim tracking. Advance the
+// landed claim after a successful commit or exact match, never merely on enqueue.
+const pendingCacheWrites = new Map<string, PendingCacheWrites>();
+
+function recordWriteOutcome(key: string, write: CacheRowWrite, outcome: StoredWriteOutcome): void {
+	if (outcome === "skipped") {
+		writeStats.skippedWrites++;
+		return;
+	}
+	readRowCache.delete(key);
+	if (outcome === "refreshed") {
+		writeStats.refreshWrites++;
+	} else {
+		writeStats.payloadWrites++;
+		writeStats.payloadBytes += write.models.length;
+		if (recentPayloadProviders.length >= RECENT_PAYLOAD_PROVIDERS_MAX) recentPayloadProviders.shift();
+		recentPayloadProviders.push(write.providerId);
+	}
+}
+
+/** Persist a snapshot synchronously. Refreshes use {@link writeModelCacheAsync}. */
 export function writeModelCache<TApi extends Api>(
 	providerId: string,
 	updatedAt: number,
-	models: Model<TApi>[],
+	models: readonly Model<TApi>[],
 	authoritative: boolean,
 	staticFingerprint: string,
 	dbPath?: string,
 	staticHeaderSources: readonly Model<TApi>[] = [],
 	restorableHeaderFallback?: Record<string, string>,
-): void {
+): ModelCacheWriteOutcome {
 	try {
-		invalidateReadRow(providerId, dbPath);
-		withModelCacheDb(dbPath, db => {
-			const headerOmittedModelIds: string[] = [];
-			const unrestorableHeaderModelIds: string[] = [];
-			const cachedModels: PersistedModel<TApi>[] = [];
-			const rejectedModelIds: string[] = [];
-			const staticById = new Map(staticHeaderSources.map(model => [model.id, model]));
-			for (const model of models) {
-				const cachedModel = toCachedModel(model);
-				if (!isMaterializedModel(cachedModel)) {
-					// One unreadable model must not make the whole row fail
-					// validation on read (which deletes it and refetches forever).
-					rejectedModelIds.push(model.id);
-					continue;
-				}
-				if (hasModelHeaders(model)) {
-					headerOmittedModelIds.push(model.id);
-					// Synthesized variants (e.g. Copilot `-1m`) have no same-id static
-					// entry; their headers come from the `requestModelId` base. Match
-					// against that source too, else they are wrongly flagged
-					// unrestorable and dropped on the next offline read (#6037, #6284).
-					const staticHeaderSource =
-						staticById.get(model.id) ?? (model.requestModelId ? staticById.get(model.requestModelId) : undefined);
-					// A model with no static source is still restorable when its live
-					// headers equal a trusted provider-wide fallback that the reader can
-					// re-derive without persisting it. This keeps reference-less models
-					// with constant or configured headers alive offline.
-					const matchesStatic = model.resolveHeaders
-						? staticHeaderSource?.resolveHeaders === model.resolveHeaders
-						: staticHeaderSource
-							? headersEqual(model.headers, staticHeaderSource.headers)
-							: headersEqual(model.headers, restorableHeaderFallback);
-					if (!matchesStatic) {
-						unrestorableHeaderModelIds.push(model.id);
-					}
-				}
-				cachedModels.push(cachedModel);
-			}
-			if (rejectedModelIds.length > 0) {
-				logger.debug("model cache skipped models that would fail cache validation", {
-					provider: providerId,
-					models: rejectedModelIds,
-				});
-			}
-			const policy = materializationPolicy();
-			const authoritativeFlag = authoritative ? 1 : 0;
-			const serializedHeaderOmitted = JSON.stringify(headerOmittedModelIds);
-			const serializedUnrestorable = JSON.stringify(unrestorableHeaderModelIds);
-			const serializedModels = JSON.stringify(cachedModels);
-			// Length prefix: a collision would also need an equal payload size.
-			const modelsHash = `${serializedModels.length.toString(36)}:${runtime.hash(serializedModels).toString(36)}`;
-			const outcome = db
-				.transaction((): "skipped" | "refreshed" | "written" => {
-					const matchStmt = db.prepare<
-						StoredRowState,
-						[string, number, string, string, string, string, number, string]
-					>(
-						`SELECT m.updated_at, m.authoritative,
-							r.payload_updated_at AS refresh_payload_updated_at,
-							r.updated_at AS refresh_updated_at,
-							r.authoritative AS refresh_authoritative
-						FROM model_cache m
-						LEFT JOIN model_cache_refresh r ON r.provider_id = m.provider_id
-						WHERE m.provider_id = ? AND m.version = ? AND m.materialization_policy = ?
-							AND m.static_fingerprint = ? AND m.header_omitted_model_ids = ?
-							AND m.unrestorable_header_model_ids = ? AND m.header_restore_version = ? AND m.models_hash = ?`,
-					);
-					let stored: StoredRowState | null;
-					try {
-						stored = matchStmt.get(
-							providerId,
-							CACHE_SCHEMA_VERSION,
-							policy,
-							staticFingerprint,
-							serializedHeaderOmitted,
-							serializedUnrestorable,
-							HEADER_RESTORE_VERSION,
-							modelsHash,
-						);
-					} finally {
-						matchStmt.finalize();
-					}
-					if (stored) {
-						const state = rowState(stored);
-						if (state.updatedAt === updatedAt && state.authoritative === authoritative) return "skipped";
-						db.run(
-							`INSERT INTO model_cache_refresh (provider_id, payload_updated_at, updated_at, authoritative)
-							VALUES (?, ?, ?, ?)
-							ON CONFLICT(provider_id) DO UPDATE SET
-								payload_updated_at = excluded.payload_updated_at,
-								updated_at = excluded.updated_at,
-								authoritative = excluded.authoritative`,
-							[providerId, stored.updated_at, updatedAt, authoritativeFlag],
-						);
-						return "refreshed";
-					}
-					db.run(
-						`INSERT OR REPLACE INTO model_cache (
-							provider_id, version, materialization_policy, updated_at, authoritative, static_fingerprint,
-							header_omitted_model_ids, unrestorable_header_model_ids,
-							header_restore_version, models_hash, models
-						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-						[
-							providerId,
-							CACHE_SCHEMA_VERSION,
-							policy,
-							updatedAt,
-							authoritativeFlag,
-							staticFingerprint,
-							serializedHeaderOmitted,
-							serializedUnrestorable,
-							HEADER_RESTORE_VERSION,
-							modelsHash,
-							serializedModels,
-						],
-					);
-					db.run("DELETE FROM model_cache_refresh WHERE provider_id = ?", [providerId]);
-					return "written";
-				})
-				.immediate();
-			if (outcome === "skipped") {
-				writeStats.skippedWrites++;
-			} else if (outcome === "refreshed") {
-				writeStats.refreshWrites++;
-			} else {
-				writeStats.payloadWrites++;
-				writeStats.payloadBytes += serializedModels.length;
-				if (recentPayloadProviders.length >= RECENT_PAYLOAD_PROVIDERS_MAX) recentPayloadProviders.shift();
-				recentPayloadProviders.push(providerId);
-			}
-		});
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		const key = readCacheKey(resolvedPath, providerId);
+		const pending = pendingCacheWrites.get(key);
+		const claim = pending ? ++pending.nextClaim : 0;
+		const builder = new CacheRowBuilder(staticHeaderSources, restorableHeaderFallback);
+		for (const model of models) builder.add(model);
+		const write = builder.finish(providerId, updatedAt, authoritative, staticFingerprint);
+		const outcome = runModelCacheDb(resolvedPath, shared, db =>
+			db.transaction(() => applyCacheRowWrite(db, write)).immediate(),
+		);
+		if (pending) pending.landedClaim = claim;
+		recordWriteOutcome(key, write, outcome);
+		return outcome;
 	} catch {
 		// Cache writes are best-effort; failures should not break model resolution.
+		return "failed";
+	}
+}
+
+const SERIALIZE_SLICE_MS = 8;
+const WRITE_LOCK_RETRY_MS = 5;
+
+function tryWriteCacheRow(db: Database, write: CacheRowWrite, busyTimeoutMs: number): StoredWriteOutcome {
+	// Wait outside SQLite so a refresh timeout can run while the lock is held.
+	db.run("PRAGMA busy_timeout = 0");
+	try {
+		db.run("BEGIN IMMEDIATE");
+		try {
+			const outcome = applyCacheRowWrite(db, write);
+			db.run("COMMIT");
+			return outcome;
+		} catch (error) {
+			if (db.inTransaction) db.run("ROLLBACK");
+			throw error;
+		}
+	} finally {
+		db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+	}
+}
+
+/**
+ * Persist a refresh snapshot with cancellable serialization and lock waits.
+ * Until storage succeeds readers see the previous whole row. Aborted or failed
+ * writes leave earlier pending writes eligible; only a later landed write wins.
+ */
+export async function writeModelCacheAsync<TApi extends Api>(
+	providerId: string,
+	updatedAt: number,
+	models: readonly Model<TApi>[],
+	authoritative: boolean,
+	staticFingerprint: string,
+	dbPath?: string,
+	staticHeaderSources: readonly Model<TApi>[] = [],
+	restorableHeaderFallback?: Record<string, string>,
+	signal?: AbortSignal,
+): Promise<ModelCacheWriteOutcome> {
+	if (signal?.aborted) return "aborted";
+	try {
+		const { resolvedPath, shared } = resolveCacheDb(dbPath);
+		const key = readCacheKey(resolvedPath, providerId);
+		using _connection = retainModelCacheConnection(dbPath);
+		let pending = pendingCacheWrites.get(key);
+		if (!pending) {
+			pending = { count: 0, nextClaim: 0, landedClaim: 0 };
+			pendingCacheWrites.set(key, pending);
+		}
+		pending.count++;
+		const claim = ++pending.nextClaim;
+		try {
+			await yieldTurn();
+			if (signal?.aborted) return "aborted";
+			const builder = new CacheRowBuilder(staticHeaderSources, restorableHeaderFallback);
+			let sliceEnd = performance.now() + SERIALIZE_SLICE_MS;
+			for (const model of models) {
+				if (performance.now() >= sliceEnd) {
+					await yieldTurn();
+					if (signal?.aborted) return "aborted";
+					sliceEnd = performance.now() + SERIALIZE_SLICE_MS;
+				}
+				builder.add(model);
+			}
+			const write = builder.finish(providerId, updatedAt, authoritative, staticFingerprint);
+			const busyTimeoutMs = getDbBusyTimeoutMs();
+			let lockDeadline: number | undefined;
+			while (!signal?.aborted) {
+				if (pending.landedClaim > claim) return "superseded";
+				try {
+					const outcome = runModelCacheDb(resolvedPath, shared, db => {
+						if (lockDeadline === undefined) {
+							const stored = matchingStoredRow(db, write);
+							if (stored && storedStateMatches(stored, write)) return "skipped";
+						}
+						return tryWriteCacheRow(db, write, busyTimeoutMs);
+					});
+					pending.landedClaim = claim;
+					recordWriteOutcome(key, write, outcome);
+					return outcome;
+				} catch (error) {
+					if (!isSqliteBusyError(error)) throw error;
+					const now = performance.now();
+					lockDeadline ??= now + busyTimeoutMs;
+					if (now >= lockDeadline) return "failed";
+					await sleepLong(Math.min(WRITE_LOCK_RETRY_MS, lockDeadline - now), signal);
+				}
+			}
+			return "aborted";
+		} finally {
+			if (--pending.count === 0) pendingCacheWrites.delete(key);
+		}
+	} catch {
+		return signal?.aborted ? "aborted" : "failed";
 	}
 }

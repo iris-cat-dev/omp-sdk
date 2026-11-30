@@ -3163,7 +3163,7 @@ describe("openai-codex streaming", () => {
 		expect(result.errorMessage).toBe("Request was aborted");
 	});
 
-	it("sets conversation_id/session_id headers and prompt_cache_key when sessionId is provided", async () => {
+	it("sends the hyphenated session-id and the prompt-cache key when a session is provided", async () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
@@ -3224,8 +3224,9 @@ describe("openai-codex streaming", () => {
 			if (url === "https://chatgpt.com/backend-api/codex/responses") {
 				const headers = init?.headers instanceof Headers ? init.headers : undefined;
 				// Verify sessionId is set in headers
-				expect(headers?.get("conversation_id")).toBe(sessionId);
-				expect(headers?.get("session_id")).toBe(sessionId);
+				expect(headers?.get("session-id")).toBe(sessionId);
+				expect(headers?.has("conversation_id")).toBe(false);
+				expect(headers?.has("session_id")).toBe(false);
 				expect(headers?.get("x-client-request-id")).toBe(sessionId);
 
 				// Verify sessionId is set in request body as prompt_cache_key
@@ -3302,8 +3303,7 @@ describe("openai-codex streaming", () => {
 			promptCacheKey,
 		}).result();
 
-		expect(capturedHeaders?.get("conversation_id")).toBe(sessionId);
-		expect(capturedHeaders?.get("session_id")).toBe(sessionId);
+		expect(capturedHeaders?.get("session-id")).toBe(sessionId);
 		expect(capturedHeaders?.get("x-client-request-id")).toBe(sessionId);
 		expect(capturedBody?.prompt_cache_key).toBe(promptCacheKey);
 
@@ -3315,8 +3315,7 @@ describe("openai-codex streaming", () => {
 			cacheRetention: "none",
 		}).result();
 
-		expect(capturedHeaders?.get("conversation_id")).toBe(sessionId);
-		expect(capturedHeaders?.get("session_id")).toBe(sessionId);
+		expect(capturedHeaders?.get("session-id")).toBe(sessionId);
 		expect(capturedHeaders?.get("x-client-request-id")).toBe(sessionId);
 		expect(capturedBody?.prompt_cache_key).toBeUndefined();
 	});
@@ -3343,9 +3342,7 @@ describe("openai-codex streaming", () => {
 			preferWebsockets: false,
 		}).result();
 
-		for (const header of ["conversation_id", "session_id", "session-id"]) {
-			expect(capturedHeaders?.get(header)).toBe("main-session");
-		}
+		expect(capturedHeaders?.get("session-id")).toBe("main-session");
 		expect(capturedHeaders?.get("x-client-request-id")).toBe("main-session:side:1");
 		expect(capturedBody?.client_metadata?.session_id).toBe("main-session:side:1");
 	});
@@ -3524,7 +3521,7 @@ describe("openai-codex streaming", () => {
 		expect(response.errorMessage).toContain("Supported efforts: low, medium, high, xhigh");
 	});
 
-	it("does not set conversation_id/session_id headers when sessionId is not provided", async () => {
+	it("sends generated Codex affinity without legacy headers when no session id is provided", async () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
@@ -3575,9 +3572,11 @@ describe("openai-codex streaming", () => {
 			}
 			if (url === "https://chatgpt.com/backend-api/codex/responses") {
 				const headers = init?.headers instanceof Headers ? init.headers : undefined;
-				// Verify headers are not set when sessionId is not provided
-				expect(headers?.has("conversation_id")).toBe(false);
+				const body = JSON.parse(decodeCodexRequestBody(init?.body)) as { client_metadata?: { session_id?: string } };
+				expect(body.client_metadata?.session_id).toMatch(/^[0-9a-f-]{36}$/i);
+				expect(headers?.get("session-id")).toBe(body.client_metadata?.session_id);
 				expect(headers?.has("session_id")).toBe(false);
+				expect(headers?.has("conversation_id")).toBe(false);
 
 				return new Response(sse, {
 					status: 200,
@@ -5391,7 +5390,7 @@ describe("openai-codex streaming", () => {
 				sentRequests.push(request);
 				if (sentRequests.length === 1) {
 					this.sendJson({
-						type: "response.metadata",
+						type: "codex.response.metadata",
 						headers: { "x-codex-turn-state": "sticky-turn-state" },
 					});
 					this.sendJson({ type: "response.created", response: { id: "resp_1" } });

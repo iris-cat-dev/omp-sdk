@@ -93,16 +93,17 @@ export interface CursorModelDiscoveryOptions {
  *   parameter axes, variants, capabilities, aliases and cost multipliers.
  *   cursor-agent runs every model it lists, including ones `GetUsableModels`
  *   omits.
- * - `GetUsableModels` is the fallback roster when `AvailableModels` fails. It
- *   also contributes usable slugs the rich roster does not describe.
+ * - `GetUsableModels` contributes usable slugs the rich roster does not
+ *   describe, and is the fallback when the endpoint has no `AvailableModels`.
  * - `GetDefaultModelForCli` identifies the account's current default.
  *
  * Per-token rates come from the reviewed `providers/cursor.kdl` rate card and
  * the bundled rows; discovery only scales them by a variant's declared multiplier.
  *
- * Returns `null` unless at least one model-list RPC (`GetUsableModels` or
- * `AvailableModels`) decoded. A successful empty catalog returns `[]`,
- * preserving model-manager retry and fallback semantics.
+ * Returns `null` when neither model-list RPC decoded or when `AvailableModels`
+ * failed transiently. Publishing the legacy-only list in that case would
+ * replace the account's cached rich lanes with a partial catalog. A successful
+ * empty catalog returns `[]`, preserving model-manager retry semantics.
  */
 export async function fetchCursorUsableModels(
 	options: CursorModelDiscoveryOptions,
@@ -147,7 +148,7 @@ export async function fetchCursorUsableModels(
 	const available = decodeUnary(AvailableModelsResponseSchema, availablePayload);
 	// Only a decoded model list is authoritative: the default-model RPC alone
 	// must not publish an empty roster that replaces the cached catalog.
-	if (usable === null && available === null) return null;
+	if (available === null && (availablePayload !== CURSOR_RPC_UNIMPLEMENTED || usable === null)) return null;
 	const defaultModel = decodeUnary(GetDefaultModelForCliResponseSchema, defaultPayload)?.model;
 	const parsedUsable = CursorDecodedResponseSchema(usable);
 	const references = createCursorReferenceMap();
@@ -179,6 +180,10 @@ export async function fetchCursorUsableModels(
 	return richModels.sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/** HTTP 404 means the endpoint does not implement this Connect RPC. */
+const CURSOR_RPC_UNIMPLEMENTED = Symbol("cursor-rpc-unimplemented");
+type CursorUnaryResult = Uint8Array | typeof CURSOR_RPC_UNIMPLEMENTED | null;
+
 /**
  * One unary RPC under a single deadline. HTTP/1.1 fetch goes first; the
  * HTTP/2 Connect retry runs only after a transport-level failure (h2-only
@@ -191,7 +196,7 @@ async function fetchCursorUnary(
 	body: Uint8Array<ArrayBuffer>,
 	options: CursorModelDiscoveryOptions,
 	timeoutMs: number,
-): Promise<Uint8Array | null> {
+): Promise<CursorUnaryResult> {
 	const deadline = Date.now() + timeoutMs;
 	const signal = AbortSignal.timeout(timeoutMs);
 	let response: Response;
@@ -212,7 +217,7 @@ async function fetchCursorUnary(
 		// Older/custom Cursor endpoints may accept only an HTTP/2 Connect request.
 		return fetchViaHttp2(baseUrl, path, body, options, remainingMs);
 	}
-	if (!response.ok) return null;
+	if (!response.ok) return response.status === 404 ? CURSOR_RPC_UNIMPLEMENTED : null;
 	try {
 		return new Uint8Array(await response.arrayBuffer());
 	} catch {
@@ -227,11 +232,11 @@ async function fetchViaHttp2(
 	body: Uint8Array,
 	options: CursorModelDiscoveryOptions,
 	timeoutMs: number,
-): Promise<Uint8Array | null> {
-	const { promise, resolve } = Promise.withResolvers<Uint8Array | null>();
+): Promise<CursorUnaryResult> {
+	const { promise, resolve } = Promise.withResolvers<CursorUnaryResult>();
 	const client = http2.connect(baseUrl);
 	let settled = false;
-	const finish = (value: Uint8Array | null): void => {
+	const finish = (value: CursorUnaryResult): void => {
 		if (settled) return;
 		settled = true;
 		clearTimeout(timer);
@@ -258,7 +263,8 @@ async function fetchViaHttp2(
 	req.on("error", () => finish(null));
 	req.on("response", headers => {
 		const status = Number(headers[":status"] ?? 0);
-		if (status < 200 || status >= 300) finish(null);
+		if (status === 404) finish(CURSOR_RPC_UNIMPLEMENTED);
+		else if (status < 200 || status >= 300) finish(null);
 	});
 	req.end(Buffer.from(body));
 	return promise;
@@ -292,10 +298,10 @@ function createCursorReferenceMap(): Map<string, ModelSpec<"cursor-agent">> {
 
 function decodeUnary<TMessage extends ProtoMessage>(
 	schema: MessageCodec<TMessage>,
-	payload: Uint8Array | null,
+	payload: CursorUnaryResult,
 ): TMessage | null {
 	// An empty 200 body is a valid, fully-defaulted protobuf message.
-	if (payload === null) return null;
+	if (payload === null || payload === CURSOR_RPC_UNIMPLEMENTED) return null;
 	const body = decodeConnectUnaryBody(payload) ?? payload;
 	try {
 		return fromBinary(schema, body);

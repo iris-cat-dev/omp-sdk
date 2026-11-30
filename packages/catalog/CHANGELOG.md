@@ -11,6 +11,9 @@
 
 ### Fixed
 
+- GPT-6.2+ Responses models preserve already-sent context required to replay reasoning; the rule does not apply to Bedrock Converse or Anthropic Messages.
+- Cancelled model refreshes cannot write cache snapshots. A newer write that aborts no longer discards an earlier valid write. Official Codex uses a new cache namespace so stale generic ChatGPT rows are not reused.
+- Cursor keeps the selected account's rich catalog through transient discovery failures and does not reuse those rows for a different account.
 - Prevented official OpenAI Codex discovery from falling back to the generic ChatGPT `/backend-api/models` catalog or writing late cache rows after discovery aborts/times out, and rejected non-catalog JSON envelopes.
 - Corrected Cursor Opus 5/5.5 Fast rates and GPT-5.4/5.5 long-context pricing; the 1M GPT-5.6 lanes now retain their long-context rate cards.
 - Removed the 2-second cap on Cursor `AvailableModels` discovery timeouts so slower responses use the caller's full discovery budget instead of prematurely falling back to `GetUsableModels`.

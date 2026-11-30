@@ -6,6 +6,7 @@
 
 - `startAuthBroker()` and `startAuthGateway()` now return promises; await startup before using their server handles.
 - Provider routing now uses explicit live `ProxyPolicy` controllers instead of proxy environment variables. Broker refresh moved to `/v1/credential/:id/refresh-with-proxy-policy`; upgrade clients and broker together.
+- OpenAI explicit prompt caching uses `promptCache.breakpoint: "message-boundaries"` (the default) instead of `"latest-stable-message"`; `"none"` still opts out of SDK-generated markers.
 
 ### Added
 
@@ -20,6 +21,11 @@
 
 ### Fixed
 
+- OpenAI explicit prompt caching keeps stable markers across user turns and tool-output batches, including freeform tool results.
+- Codex sends `session-id` without legacy underscore headers and reads sticky routing metadata from both WebSocket event names; the gateway accepts both inbound header spellings.
+- Cancelled model requests stop before dispatch. OpenAI streaming distinguishes retryable in-band errors from HTTP responses on which transport retries already ran out.
+- Anthropic streaming preserves 429 rate-limit errors even after visible output and preserves 529 overload classification before output; standby tools stay deferred until enabled.
+- Cancelled OAuth refreshes no longer leave shared cooldowns. Broker refreshes preserve routing metadata; a recovered refresh clears only its own cooldown, and automatic selection cannot overwrite a newer explicit account pin.
 - Sent OpenAI Codex base instructions as a leading `developer` input item tagged `model.base_instructions` with a deterministic `msg_<uuidv5>` item id and omitted top-level `instructions` (matching `codex-rs` 0.162+), restoring GPT-6.2 prompt caching on Codex.
 - Sent GPT-6.2+ system prompts as leading `developer` input items on all OpenAI Responses hosts (including third-party proxies) via `compat.uncachedInstructions` so instructions are prompt-cached instead of billed uncached every turn.
 - Preserved explicit per-request proxy routing when host `globalThis.fetch` wrappers layer over `installProxyFetch()`.

@@ -380,6 +380,7 @@ export class ModelRegistry {
 	/** Waiter armed before the initial background refresh starts (CLI kicks it off after the session is built, #10048). */
 	#initialRefreshWaiters = new Set<() => void>();
 	#credentialScopedCacheHydration?: Promise<void>;
+	#cursorDiscoveryGeneration = 0;
 	#accountDiscoveryScopes = new Map<string, string>();
 	#accountCatalogRefreshes = new Map<string, Promise<void>>();
 	#accountPoolScopes = new Map<string, { generation: number; scope: string }>();
@@ -1983,6 +1984,8 @@ export class ModelRegistry {
 		strategy: ModelRefreshStrategy,
 		providerFilter?: ReadonlySet<string>,
 	): Promise<void> {
+		const cursorGeneration =
+			!providerFilter || providerFilter.has("cursor") ? ++this.#cursorDiscoveryGeneration : undefined;
 		await this.#pollAuthCredentials();
 		// One cache connection for the whole pass: every provider manager reads
 		// (and may write) its row, which would otherwise reopen the database each time.
@@ -2004,8 +2007,13 @@ export class ModelRegistry {
 					);
 		const [configuredDiscoveryResults, builtInDiscovery] = await Promise.all([
 			configuredDiscoveriesPromise,
-			this.#discoverBuiltInProviderModels(strategy, providerFilter),
+			this.#discoverBuiltInProviderModels(strategy, providerFilter, cursorGeneration),
 		]);
+		if (cursorGeneration !== undefined && cursorGeneration !== this.#cursorDiscoveryGeneration) {
+			builtInDiscovery.models = builtInDiscovery.models.filter(model => model.provider !== "cursor");
+			builtInDiscovery.authoritativeProviders.delete("cursor");
+			builtInDiscovery.replaceRuntimeProviders.delete("cursor");
+		}
 		this.#captureCatalogMetrics(builtInDiscovery.models, providerFilter === undefined);
 		const currentDiscoverableProviders = new Set(this.#discoverableProviders);
 		const currentConfiguredDiscoveryResults = configuredDiscoveryResults.filter(result =>
@@ -2342,6 +2350,7 @@ export class ModelRegistry {
 	async #discoverBuiltInProviderModels(
 		strategy: ModelRefreshStrategy,
 		providerFilter?: ReadonlySet<string>,
+		cursorGeneration?: number,
 	): Promise<BuiltInDiscoveryResult> {
 		// Skip providers already handled by configured discovery (e.g. user-configured ollama with discovery.type)
 		const configuredDiscoveryProviders = new Set(this.#discoverableProviders.map(p => p.provider));
@@ -2355,7 +2364,9 @@ export class ModelRegistry {
 		}
 		const writesBefore = getModelCacheWriteStats();
 		const discoveries = await Promise.all(
-			managerOptions.map(options => this.#discoverWithModelManager(options, strategy)),
+			managerOptions.map(options =>
+				this.#discoverWithModelManager(options, strategy, options.providerId === "cursor" ? cursorGeneration : undefined),
+			),
 		);
 		const writesAfter = getModelCacheWriteStats();
 		const rewrittenRows = writesAfter.payloadWrites - writesBefore.payloadWrites;
@@ -2373,6 +2384,15 @@ export class ModelRegistry {
 		const authoritativeProviders = new Set<string>();
 		const replaceRuntimeProviders = new Set<string>();
 		const models: Model<Api>[] = [];
+		if (
+			cursorGeneration !== undefined &&
+			cursorGeneration === this.#cursorDiscoveryGeneration &&
+			!configuredDiscoveryProviders.has("cursor") &&
+			!managerOptions.some(options => options.providerId === "cursor") &&
+			this.#runtimeDiscoveredModels.some(model => model.provider === "cursor")
+		) {
+			replaceRuntimeProviders.add("cursor");
+		}
 		for (const discovery of discoveries) {
 			models.push(...discovery.models);
 			for (const provider of discovery.authoritativeProviders) {
@@ -2657,12 +2677,16 @@ export class ModelRegistry {
 	async #discoverWithModelManager(
 		options: ModelManagerOptions<Api>,
 		strategy: ModelRefreshStrategy,
+		cursorGeneration?: number,
 	): Promise<BuiltInDiscoveryResult> {
 		try {
 			const manager = createModelManager({ ...options, cacheDbPath: this.#cacheDbPath });
 			const result = await withModelDiscoveryTimeout(RUNTIME_DYNAMIC_MODEL_FETCH_TIMEOUT_MS, signal =>
 				manager.refresh(strategy, signal),
 			);
+			if (cursorGeneration !== undefined && cursorGeneration !== this.#cursorDiscoveryGeneration) {
+				return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders: new Set() };
+			}
 			if (options.cacheScope !== undefined && strategy !== "offline") {
 				this.#accountDiscoveryScopes.set(options.providerId, options.cacheScope);
 			}
@@ -2693,11 +2717,16 @@ export class ModelRegistry {
 				authoritativeProviders.add(options.providerId);
 			}
 			const replaceRuntimeProviders = new Set<string>();
-			if (result.source === "provider") {
+			// Cursor's manager already falls back only within the selected account's cache.
+			// Replace its in-memory slice even when the new account has no live roster.
+			if (result.source === "provider" || cursorGeneration !== undefined) {
 				replaceRuntimeProviders.add(options.providerId);
 			}
 			return { models, authoritativeProviders, replaceRuntimeProviders };
 		} catch (error) {
+			if (cursorGeneration !== undefined && cursorGeneration !== this.#cursorDiscoveryGeneration) {
+				return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders: new Set() };
+			}
 			const message = error instanceof Error ? error.message : String(error);
 			const previous = this.#providerDiscoveryStates.get(options.providerId);
 			// Same auth-rejection surfacing as the configured-discovery path: a
@@ -2718,7 +2747,11 @@ export class ModelRegistry {
 				provider: options.providerId,
 				error: message,
 			});
-			return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders: new Set() };
+			return {
+				models: [],
+				authoritativeProviders: new Set(),
+				replaceRuntimeProviders: new Set(cursorGeneration === undefined ? [] : [options.providerId]),
+			};
 		}
 	}
 

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { PROVIDER_DESCRIPTORS, resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
 import { openaiCodexModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/special";
+import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
+import { runtime } from "@oh-my-pi/pi-utils/runtime";
 
 test("lightweight cache resolver matches every descriptor default", () => {
 	for (const descriptor of PROVIDER_DESCRIPTORS) {
@@ -106,13 +108,21 @@ test("Kimi Code cache scope survives access-token refresh for the same account",
 	expect(before).not.toContain("user-a");
 });
 
-test("Codex cache scope follows a gateway baseUrl but keeps the official namespace (#13830)", () => {
+test("Codex invalidates old official rosters without changing compatible gateway namespaces", () => {
+	const version = getCodexClientVersion();
 	const official = resolveModelCacheProviderId("openai-codex");
-	// Pre-existing official caches stay readable whether or not the registry passes the bundled baseUrl.
+	expect(official).not.toBe(`openai-codex:${version}`);
 	expect(resolveModelCacheProviderId("openai-codex", { baseUrl: "https://chatgpt.com/backend-api/" })).toBe(official);
-	const gateway = openaiCodexModelManagerOptions({ baseUrl: "https://codex-proxy.example/backend-api" });
+	const gatewayBaseUrl = "https://codex-proxy.example/backend-api";
+	const gateway = openaiCodexModelManagerOptions({ baseUrl: gatewayBaseUrl });
 	expect(gateway.cacheProviderId).toBe(
 		resolveModelCacheProviderId("openai-codex", { baseUrl: "https://codex-proxy.example/backend-api/" }),
 	);
-	expect(gateway.cacheProviderId).not.toBe(official);
+	const legacyHashed = (baseUrl: string) => `openai-codex:${version}:${runtime.hash(baseUrl).toString(36)}`;
+	expect(gateway.cacheProviderId).toBe(legacyHashed(gatewayBaseUrl));
+
+	const officialSubpath = "https://chatgpt.com/backend-api/codex";
+	expect(resolveModelCacheProviderId("openai-codex", { baseUrl: officialSubpath })).not.toBe(
+		legacyHashed(officialSubpath),
+	);
 });

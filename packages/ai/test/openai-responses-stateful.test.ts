@@ -230,6 +230,28 @@ describe("openai-responses stateful chaining", () => {
 		expect(replay).not.toContainEqual(expect.objectContaining({ role: "assistant", phase: "final_answer" }));
 	});
 
+	it("does not reopen a provider session retired during an empty completion", async () => {
+		const providerSessionState = new Map<string, ProviderSessionState>();
+		let requests = 0;
+		const result = await streamOpenAIResponses(model, { messages: [{ role: "user", content: "Hello", timestamp: 0 }] }, {
+			apiKey: "test-key",
+			sessionId: "retired-session",
+			providerSessionState,
+			providerRetryWait: async () => {},
+			fetch: async () => {
+				if (++requests > 1) return createStatefulSse("Retried", "resp_retry");
+				providerSessionState.clear();
+				return new Response(
+					'data: {"type":"response.completed","response":{"id":"resp_empty","status":"completed","output":[]}}\n\n',
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			},
+		}).result();
+		expect(result.content).toMatchObject([{ type: "text", text: "Retried" }]);
+		expect(requests).toBe(2);
+		expect(providerSessionState.size).toBe(0);
+	});
+
 	it("keeps the automatic explicit cache breakpoint stable across chained turns", async () => {
 		const sentRequests: Array<Record<string, unknown>> = [];
 		const fetchMock = createCapturingFetch(sentRequests);
@@ -261,11 +283,11 @@ describe("openai-responses stateful chaining", () => {
 		expect(sentRequests).toHaveLength(2);
 		expect(sentRequests[1]?.previous_response_id).toBe("resp_1");
 		expect(sentRequests[1]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Second question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Second question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 	});
 
-	it("chains no-system explicit-cache turns without retroactively marking user history", async () => {
+	it("chains no-system explicit-cache turns without moving the first user's marker", async () => {
 		const sentRequests: Array<Record<string, unknown>> = [];
 		const fetchMock = createCapturingFetch(sentRequests);
 		const providerSessionState = new Map<string, ProviderSessionState>();
@@ -293,10 +315,12 @@ describe("openai-responses stateful chaining", () => {
 
 		expect(secondResponse.stopReason).toBe("stop");
 		expect(sentRequests).toHaveLength(2);
-		expect(JSON.stringify(sentRequests[0]?.input)).not.toContain("prompt_cache_breakpoint");
+		expect(sentRequests[0]?.input).toEqual([
+			{ role: "user", content: [{ type: "input_text", text: "First question", prompt_cache_breakpoint: { mode: "explicit" } }] },
+		]);
 		expect(sentRequests[1]?.previous_response_id).toBe("resp_1");
 		expect(sentRequests[1]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Second question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Second question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 	});
 
@@ -336,7 +360,7 @@ describe("openai-responses stateful chaining", () => {
 		expect(JSON.stringify(sentRequests[1]?.input)).toContain("prompt_cache_breakpoint");
 		expect(sentRequests[2]?.previous_response_id).toBe("resp_2");
 		expect(sentRequests[2]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Third question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Third question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 	});
 
@@ -390,15 +414,15 @@ describe("openai-responses stateful chaining", () => {
 					},
 				],
 			},
-			{ role: "user", content: [{ type: "input_text", text: "First question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "First question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 		expect(sentRequests[1]?.previous_response_id).toBe("resp_1");
 		expect(sentRequests[1]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Second question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Second question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 		expect(sentRequests[2]?.previous_response_id).toBe("resp_2");
 		expect(sentRequests[2]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Third question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Third question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 	});
 
@@ -445,7 +469,7 @@ describe("openai-responses stateful chaining", () => {
 		expect(JSON.stringify(sentRequests[1]?.input)).toContain("prompt_cache_breakpoint");
 		expect(sentRequests[2]?.previous_response_id).toBe("resp_2");
 		expect(sentRequests[2]?.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "Third question" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Third question", prompt_cache_breakpoint: { mode: "explicit" } }] },
 		]);
 	});
 
@@ -488,7 +512,7 @@ describe("openai-responses stateful chaining", () => {
 		if (!Array.isArray(replayInput)) throw new Error("Expected a full Responses replay");
 		expect(replayInput[0]).toEqual({
 			role: "user",
-			content: [{ type: "input_text", text: "Edited oldest question" }],
+			content: [{ type: "input_text", text: "Edited oldest question", prompt_cache_breakpoint: { mode: "explicit" } }],
 		});
 		expect(replayInput[1]).toEqual({
 			role: "user",

@@ -10,6 +10,7 @@ import {
 	type StoredAuthCredential,
 } from "@oh-my-pi/pi-ai/auth-storage";
 import * as oauthUtils from "@oh-my-pi/pi-ai/registry/oauth";
+import { postmortem } from "@oh-my-pi/pi-utils";
 import { removeWithRetries } from "../../utils/src/temp";
 import { withEnv } from "./helpers";
 
@@ -931,6 +932,8 @@ describe("AuthStorage OAuth refresh race", () => {
 		await authStorage.credentials.set(provider, [
 			{ type: "oauth", access: "access-0", refresh: "refresh-0", expires: 0 },
 		]);
+		const credentialId = store.listAuthCredentials(provider)[0]?.id;
+		if (credentialId === undefined) throw new Error("missing stored credential");
 		const controller = new AbortController();
 		const acquire = store.tryAcquireCredentialRefreshLease?.bind(store);
 		if (!acquire) throw new Error("test store does not support refresh leases");
@@ -948,6 +951,7 @@ describe("AuthStorage OAuth refresh race", () => {
 			await expect(
 				authStorage.keys.get(provider, "cancelled-session", { signal: controller.signal }),
 			).resolves.toBeUndefined();
+			expect(authStorage.blocks.list([credentialId])).toEqual([]);
 			const turn = Promise.withResolvers<void>();
 			setImmediate(turn.resolve);
 			await turn.promise;
@@ -972,6 +976,95 @@ describe("AuthStorage OAuth refresh race", () => {
 		await expect(cancelled).rejects.toThrow("credential refresh aborted");
 		expect((await live).credential).toMatchObject({ type: "oauth", access: "access-1" });
 		expect(exchanges.exchanges()).toBe(1);
+	});
+
+	test("cancelling a key request that joined a refresh leaves no shared backoff", async () => {
+		if (!authStorage) throw new Error("test setup failed");
+		const provider = "unit-oauth-cancelled-joiner";
+		const credentialId = await seedLogin(provider);
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		vi.spyOn(oauthUtils, "refreshOAuthToken").mockImplementation(async () => {
+			started.resolve();
+			await release.promise;
+			return { access: "access-1", refresh: "refresh-1", expires: Date.now() + 3_600_000 };
+		});
+		const forced = authStorage.oauth.refresh(credentialId);
+		try {
+			await Promise.race([
+				started.promise,
+				forced.then(() => {
+					throw new Error("forced refresh finished before its exchange started");
+				}),
+			]);
+			const controller = new AbortController();
+			const joined = Promise.withResolvers<void>();
+			const addListener = controller.signal.addEventListener.bind(controller.signal);
+			vi.spyOn(controller.signal, "addEventListener").mockImplementation((type, listener, options) => {
+				addListener(type, listener, options);
+				if (type === "abort") joined.resolve();
+			});
+			const cancelled = authStorage.keys.getWithCredential(provider, "cancelled-joiner", { signal: controller.signal });
+			await Promise.race([
+				joined.promise,
+				cancelled.then(() => {
+					throw new Error("key selection finished without joining the refresh");
+				}),
+			]);
+			controller.abort();
+			expect(await cancelled).toBeUndefined();
+			// Check while the owner is still refreshing: its later success could clear an erroneous block.
+			expect(authStorage.blocks.list([credentialId])).toEqual([]);
+		} finally {
+			release.resolve();
+			expect((await forced).credential).toMatchObject({ type: "oauth", access: "access-1" });
+		}
+	});
+
+	test("shutdown refuses new exchanges without penalizing accounts and serves fresh tokens", async () => {
+		if (!authStorage || !store) throw new Error("test setup failed");
+		const fresh = "unit-oauth-shutdown-fresh";
+		const expired = "unit-oauth-shutdown-expired";
+		const draining = "unit-oauth-shutdown-draining";
+		await seedLogin(fresh);
+		const expiredId = await seedLogin(expired);
+		const drainingId = await seedLogin(draining);
+		const [stored] = store.listAuthCredentials(expired);
+		if (stored?.credential.type !== "oauth") throw new Error("expected stored OAuth credential");
+		store.updateAuthCredential(expiredId, { ...stored.credential, expires: 0 });
+		await authStorage.credentials.reload();
+
+		const shutdown = Promise.withResolvers<() => void | Promise<void>>();
+		const register = postmortem.register;
+		vi.spyOn(postmortem, "register").mockImplementation((id, callback, options) => {
+			if (id !== "oauth-refresh") return register(id, callback, options);
+			shutdown.resolve(() => callback(postmortem.Reason.EXIT));
+			return () => {};
+		});
+		const release = Promise.withResolvers<void>();
+		const exchange = vi.spyOn(oauthUtils, "refreshOAuthToken").mockImplementation(async () => {
+			await release.promise;
+			return { access: "drained-access", refresh: "drained-refresh", expires: Date.now() + 3_600_000 };
+		});
+		const forced = authStorage.oauth.refresh(drainingId);
+		let drain: void | Promise<void> = undefined;
+		try {
+			const beginShutdown = await Promise.race([
+				shutdown.promise,
+				forced.then(() => {
+					throw new Error("refresh finished without registering a shutdown drain");
+				}),
+			]);
+			drain = beginShutdown();
+			expect(await authStorage.keys.getWithCredential(expired, "shutdown")).toBeUndefined();
+			expect(await authStorage.keys.get(fresh, "shutdown")).toBe("access-0");
+			expect(authStorage.blocks.list([expiredId])).toEqual([]);
+		} finally {
+			release.resolve();
+			expect((await forced).credential).toMatchObject({ type: "oauth", access: "drained-access" });
+			await drain;
+		}
+		expect(exchange).toHaveBeenCalledTimes(1);
 	});
 
 	/** Provider whose refresh tokens are single-use, like Anthropic's; counts exchanges. */

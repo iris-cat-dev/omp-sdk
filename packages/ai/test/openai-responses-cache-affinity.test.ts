@@ -10,6 +10,7 @@ import {
 } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { stream as streamModel, streamSimple } from "@oh-my-pi/pi-ai/stream";
 import type { Context, FetchImpl, Model, ProviderSessionState, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
+import { emptyUsage } from "@oh-my-pi/pi-ai/images/shared";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
 import { classifyModel } from "@oh-my-pi/pi-catalog/compat/taxonomy";
@@ -348,7 +349,7 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 		expect(firstMessage.content[0]).not.toHaveProperty("prompt_cache_breakpoint");
 	});
 
-	it("marks one existing stable history block and leaves the current prompt unmodified", () => {
+	it("marks historical and current user messages without mutating the context", () => {
 		const params = buildParams(
 			openAI56ResponsesModel,
 			historicalContext,
@@ -369,7 +370,7 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 			throw new Error("Expected Responses input message content");
 		}
 		expect(historical.content[0]).toMatchObject({ prompt_cache_breakpoint: { mode: "explicit" } });
-		expect(current.content[0]).not.toHaveProperty("prompt_cache_breakpoint");
+		expect(current.content[0]).toMatchObject({ prompt_cache_breakpoint: { mode: "explicit" } });
 		expect(historicalContext.messages[0].content).toEqual([{ type: "text", text: "stable history" }]);
 	});
 
@@ -409,36 +410,6 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 		expect(params.prompt_cache_options).toEqual({ mode: "explicit", ttl: "30m" });
 	});
 
-	it("marks the latest eligible stable history block", () => {
-		const params = buildParams(
-			openAI56ResponsesModel,
-			{
-				messages: [
-					{ role: "user", content: [{ type: "text", text: "oldest stable history" }], timestamp: 0 },
-					{ role: "user", content: [{ type: "text", text: "newer stable history" }], timestamp: 1 },
-					{ role: "user", content: [{ type: "text", text: "current prompt" }], timestamp: 2 },
-				],
-			},
-			{ sessionId: "cache-key", promptCache: { mode: "explicit" } },
-			undefined,
-		).params;
-
-		expect(params.input).toEqual([
-			{ role: "user", content: [{ type: "input_text", text: "oldest stable history" }] },
-			{
-				role: "user",
-				content: [
-					{
-						type: "input_text",
-						text: "newer stable history",
-						prompt_cache_breakpoint: { mode: "explicit" },
-					},
-				],
-			},
-			{ role: "user", content: [{ type: "input_text", text: "current prompt" }] },
-		]);
-	});
-
 	it("marks an existing first-turn developer string without adding a message or changing its text", () => {
 		const firstTurnWithSystem: Context = {
 			systemPrompt: ["stable developer instruction"],
@@ -462,7 +433,46 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 					},
 				],
 			},
-			{ role: "user", content: [{ type: "input_text", text: "only prompt" }] },
+			{
+				role: "user",
+				content: [{ type: "input_text", text: "only prompt", prompt_cache_breakpoint: { mode: "explicit" } }],
+			},
+		]);
+	});
+
+	it("marks the final custom tool output in a mixed tool batch", () => {
+		const { input } = buildParams(openAI56ResponsesModel, {
+			messages: [
+				...historicalContext.messages,
+				{
+					role: "assistant",
+					api: openAI56ResponsesModel.api,
+					provider: openAI56ResponsesModel.provider,
+					model: openAI56ResponsesModel.id,
+					stopReason: "toolUse",
+					usage: emptyUsage(),
+					timestamp: 2,
+					content: [
+						{ type: "toolCall", id: "call_read", name: "read", arguments: {} },
+						{ type: "toolCall", id: "call_edit", name: "edit", customWireName: "apply_patch", arguments: { input: "edit" } },
+					],
+				},
+				{
+					role: "toolResult", toolCallId: "call_read", toolName: "read", isError: false, timestamp: 3,
+					content: [{ type: "text", text: "read result" }],
+				},
+				{
+					role: "toolResult", toolCallId: "call_edit", toolName: "edit", isError: false, timestamp: 4,
+					content: [{ type: "text", text: "edit result" }],
+				},
+			],
+		}, { promptCache: { mode: "explicit" } }, undefined).params;
+		expect(input?.slice(-2)).toMatchObject([
+			{ type: "function_call_output", output: "read result" },
+			{
+				type: "custom_tool_call_output",
+				output: [{ type: "input_text", text: "edit result", prompt_cache_breakpoint: { mode: "explicit" } }],
+			},
 		]);
 	});
 
@@ -482,16 +492,7 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 		});
 	});
 
-	it("does not manufacture a breakpoint on a first-turn prompt or when the caller opts out", () => {
-		const firstTurn: Context = {
-			messages: [{ role: "user", content: [{ type: "text", text: "only prompt" }], timestamp: 0 }],
-		};
-		const firstTurnParams = buildParams(
-			openAI56ResponsesModel,
-			firstTurn,
-			{ promptCache: { mode: "explicit" } },
-			undefined,
-		).params;
+	it("does not add markers when the caller opts out", () => {
 		const noBreakpointParams = buildParams(
 			openAI56ResponsesModel,
 			historicalContext,
@@ -499,14 +500,7 @@ describe("OpenAI Responses explicit prompt cache policy", () => {
 			undefined,
 		).params;
 
-		for (const params of [firstTurnParams, noBreakpointParams]) {
-			for (const item of params.input ?? []) {
-				if (!("content" in item) || !Array.isArray(item.content)) continue;
-				for (const block of item.content) {
-					expect(block).not.toHaveProperty("prompt_cache_breakpoint");
-				}
-			}
-		}
+		expect(JSON.stringify(noBreakpointParams.input)).not.toContain("prompt_cache_breakpoint");
 	});
 
 	it("rejects explicit policy through streamSimple before sending unsupported Responses requests", () => {

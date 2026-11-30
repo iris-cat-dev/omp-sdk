@@ -93,6 +93,96 @@ describe("AuthStorage OAuth account selection", () => {
 		);
 	});
 
+	test("a selection routing around a blocked account cannot overwrite a re-pin of that account", async () => {
+		if (!authStorage || !store) throw new Error("test setup failed");
+		const session = "repinned-during-fallback";
+		const providerKey = `${PROVIDER}:oauth`;
+		await authStorage.credentials.set(PROVIDER, [oauthCredential("a"), oauthCredential("b")]);
+		const pinned = authStorage.oauth.accounts(PROVIDER).find(account => account.accountId === "acc-b");
+		if (!pinned) throw new Error("expected account B");
+		expect(authStorage.sessions.pin(PROVIDER, session, pinned.credentialId)).toBe(true);
+		const stickyKey = `session:sticky:${PROVIDER}:${session}`;
+		const before = JSON.parse(store.getCache(stickyKey) ?? "{}") as { pinGeneration?: string };
+		authStorage.blocks.upsert({
+			credentialId: pinned.credentialId,
+			providerKey,
+			blockScope: "auth",
+			blockedUntilMs: Date.now() + 60_000,
+		});
+
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		vi.spyOn(oauthUtils, "getOAuthApiKey").mockImplementation(async (provider, credentials) => {
+			const credential = credentials[provider];
+			if (credential?.accountId === "acc-a") {
+				started.resolve();
+				await release.promise;
+			}
+			return credential ? { newCredentials: credential, apiKey: credential.access } : null;
+		});
+		// Start with the explicit pin restored from SQLite, not a sticky created by this instance.
+		const selecting = new AuthStorage(store);
+		await selecting.credentials.reload();
+		const pending = selecting.keys.get(PROVIDER, session);
+		try {
+			await Promise.race([
+				started.promise,
+				pending.then(key => {
+					throw new Error(`selection finished before account A's key was shaped: ${key}`);
+				}),
+			]);
+			expect(selecting.sessions.pin(PROVIDER, session, pinned.credentialId)).toBe(true);
+		} finally {
+			release.resolve();
+			expect(await pending).toBe("access-a");
+		}
+		const after = JSON.parse(store.getCache(stickyKey) ?? "{}") as { pinGeneration?: string };
+		expect(typeof after.pinGeneration).toBe("string");
+		expect(after.pinGeneration).not.toBe(before.pinGeneration);
+
+		selecting.blocks.delete(pinned.credentialId, providerKey, "auth");
+		const reopened = new AuthStorage(store);
+		await reopened.credentials.reload();
+		expect(await reopened.keys.get(PROVIDER, session)).toBe("access-b");
+		expect(await selecting.keys.get(PROVIDER, session)).toBe("access-b");
+	});
+
+	test("an in-flight API-key fallback cannot replace a newly selected OAuth pin", async () => {
+		if (!authStorage || !store) throw new Error("test setup failed");
+		const session = "pin-during-api-key-fallback";
+		await authStorage.credentials.set(PROVIDER, [oauthCredential("a"), { type: "api_key", key: "fallback-key" }]);
+		const [pinned] = authStorage.oauth.accounts(PROVIDER);
+		if (!pinned) throw new Error("expected an OAuth account");
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const shape = vi.spyOn(oauthUtils, "getOAuthApiKey").mockImplementation(async () => {
+			started.resolve();
+			await release.promise;
+			return null;
+		});
+
+		const pending = authStorage.keys.get(PROVIDER, session);
+		try {
+			await Promise.race([
+				started.promise,
+				pending.then(key => {
+					throw new Error(`selection finished before OAuth could fall back: ${key}`);
+				}),
+			]);
+			expect(authStorage.sessions.pin(PROVIDER, session, pinned.credentialId)).toBe(true);
+		} finally {
+			release.resolve();
+			expect(await pending).toBe("fallback-key");
+		}
+		shape.mockRestore();
+		expect(authStorage.oauth.accounts(PROVIDER, session).find(account => account.active)?.credentialId).toBe(
+			pinned.credentialId,
+		);
+		const reopened = new AuthStorage(store);
+		await reopened.credentials.reload();
+		expect(await reopened.keys.get(PROVIDER, session)).toBe("access-a");
+	});
+
 	test("inherited session affinity keeps usage rotation on the selected account", async () => {
 		const storage = authStorage;
 		if (!storage) throw new Error("test setup failed");

@@ -75,6 +75,16 @@ class "openai" {
 	revision ">=6.2 <10" {
 		uncached-instructions #true
 	}
+	// GPT-6.2 drops replayed reasoning items when earlier input changes
+	// (`input_transformations` with `prefix_mismatch`). Preserve already-sent
+	// tool results on Responses APIs only; other APIs may use this flag for
+	// Anthropic-specific thinking-binding controls.
+	// https://developers.openai.com/api/docs/guides/keep-prefix-unchanged
+	on-api "openai-responses" "openai-codex-responses" "azure-openai-responses" {
+		revision ">=6.2 <10" {
+			thinking-prefix-binding #true
+		}
+	}
 	// Codex SKUs: the advertised 400K figure includes the output budget; the
 	// true prompt window is 272K. Spark budgets are its own family's.
 	family "codex" {

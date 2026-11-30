@@ -195,6 +195,20 @@ describe("Anthropic controls derived from the transcript", () => {
 		expectCacheStableContinuation(main.payload, side.payload);
 	});
 
+	it("declares a standby tool deferred from the first request so activation preserves the cached prefix", async () => {
+		const turn0 = [user("start")];
+		const read = tool("read");
+		const goal = tool("goal");
+		const first = await capture(turn0, Effort.Low, { tools: [read], inactiveTools: [read, goal, goal] });
+		expect(first.payload.tools?.map(declared => declared.defer_loading)).toEqual([undefined, true]);
+
+		const turn1 = [...turn0, answering(reply("ready"), first), user("/goal ship it")];
+		const activated = await capture(turn1, Effort.Low, { tools: [read, goal] });
+		expect(withoutCacheControl(activated.payload.tools)).toEqual(withoutCacheControl(first.payload.tools));
+		expect(referencesTool(activated.payload, wireName(first, 1))).toBe(true);
+		expectCacheStableContinuation(first.payload, activated.payload);
+	});
+
 	it("drops a declared tool whose definition is no longer available", async () => {
 		const turn0 = [user("start")];
 		const first = await capture(turn0, Effort.High, { tools: [tool("read"), tool("grep")] });
@@ -209,7 +223,8 @@ describe("Anthropic controls derived from the transcript", () => {
 
 	it("loads the tools a tool-less conversation gains instead of deferring all of them", async () => {
 		const turn0 = [user("start")];
-		const first = await capture(turn0, Effort.Low, { tools: [] });
+		const first = await capture(turn0, Effort.Low, { tools: [], inactiveTools: [tool("goal")] });
+		expect(first.payload.tools).toEqual([]);
 		const turn1 = [...turn0, answering(reply("ready"), first), user("continue")];
 		const gained = await capture(turn1, Effort.Low, { tools: [tool("read"), tool("grep")] });
 

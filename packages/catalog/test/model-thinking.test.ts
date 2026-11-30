@@ -886,6 +886,21 @@ describe("model thinking derivation", () => {
 		expect(direct.compat.supportsTurnScopedSystem).toBe(true);
 	});
 
+	it("binds GPT-6.2 reasoning only on APIs that replay Responses reasoning items", () => {
+		const id = "gpt-6.2-sol";
+		const direct = createModel({ id, api: "openai-responses", provider: "openai" });
+		const azure = createModel({ id, api: "azure-openai-responses", provider: "azure" });
+		const bedrock = createModel({ id, api: "bedrock-converse-stream", provider: "amazon-bedrock" });
+		expect(direct.thinking?.prefixBinding).toBe(true);
+		expect(direct.compat.uncachedInstructions).toBe(true);
+		expect(azure.thinking?.prefixBinding).toBe(true);
+		expect(bedrock.thinking?.prefixBinding).not.toBe(true);
+		for (const olderId of ["gpt-6.1-sol", "gpt-52-codex"]) {
+			const earlier = createModel({ id: olderId, api: "openai-responses", provider: "openai" });
+			expect(earlier.thinking?.prefixBinding).not.toBe(true);
+		}
+	});
+
 	it("keeps Sonnet 5.5 binding controls and per-message effort off Vertex, which rejects both", () => {
 		const direct = createModel({ id: "claude-sonnet-5-5", api: "anthropic-messages", provider: "anthropic" });
 		const vertex = createModel({

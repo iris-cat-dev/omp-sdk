@@ -554,6 +554,52 @@ export function normalizeOpenRouterResponsesSessionId(sessionId: string | undefi
 	return normalizeOpenAIStableId(sessionId, 256, "session_");
 }
 
+export type OpenAIPromptCacheBoundary = "instructions" | "user" | "output";
+
+/** Repeated wire history retains the same markers, whether it is replayed or appended. */
+export function markOpenAIPromptCacheBoundaries<T>(
+	items: T[],
+	classify: (item: T) => OpenAIPromptCacheBoundary | undefined,
+	mark: (item: T) => T | undefined,
+): void {
+	let leading = true;
+	let start = 0;
+	while (start < items.length) {
+		const boundary = classify(items[start]!);
+		if (boundary !== "instructions") leading = false;
+		if (!boundary || (boundary === "instructions" && !leading)) {
+			start++;
+			continue;
+		}
+		let end = start + 1;
+		if (boundary !== "user") {
+			while (end < items.length && classify(items[end]!) === boundary) end++;
+		}
+		for (let i = end - 1; i >= start; i--) {
+			const marked = mark(items[i]!);
+			if (!marked) continue;
+			items[i] = marked;
+			break;
+		}
+		start = end;
+	}
+}
+
+/** Mark the last eligible content block without changing the original message. */
+export function withOpenAIPromptCacheBreakpoint<T extends object>(
+	blocks: readonly T[],
+	cacheable: (block: T) => boolean,
+): T[] | undefined {
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		const block = blocks[i]!;
+		if (!cacheable(block)) continue;
+		const marked = blocks.slice();
+		marked[i] = { ...block, prompt_cache_breakpoint: { mode: "explicit" } };
+		return marked;
+	}
+	return undefined;
+}
+
 /** Resolve a prompt-cache identity, falling back to the provider session unless caching is disabled. */
 export function getOpenAIPromptCacheKey(options: OpenAICacheOptions | undefined): string | undefined {
 	if (resolveCacheRetention(options?.cacheRetention) === "none") return undefined;

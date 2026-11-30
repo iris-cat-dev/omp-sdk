@@ -17,6 +17,7 @@ type TransportFetch = FetchImpl & { [TRANSPORT_FETCH]?: { model: Model<Api>; sou
  * per-provider proxy, and `PI_REQ_DEBUG` request/response recording — then
  * calls `fetchImpl` (or the model's default fetch) exactly once. Providers
  * never layer transport concerns themselves.
+ * An aborted request never reaches the transport, even if a host fetch ignores its signal.
  *
  * Idempotent: the built fetch is stamped and returned as-is on later passes.
  * `streamSimple` re-enters `stream`, and `streamSimpleRequest` re-enters itself
@@ -33,6 +34,8 @@ export function transportFetch(model: Model<Api>, fetchImpl: FetchImpl | undefin
 	), model.provider);
 
 	const fetch: TransportFetch = async (input, init) => {
+		const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
+		signal?.throwIfAborted();
 		if ((init?.method ?? (input instanceof Request ? input.method : "GET")) === "POST") {
 			recordDispatchOrigin(model, input);
 		}
@@ -41,6 +44,7 @@ export function transportFetch(model: Model<Api>, fetchImpl: FetchImpl | undefin
 		if (extraCa) init = withExtraCaInit(init, extraCa);
 		if (!isRequestDebugEnabled()) return base(input, init);
 		const session = await createFetchRequestDebugSession(input, init);
+		signal?.throwIfAborted();
 		return session.wrapResponse(await base(input, init));
 	};
 	if (base.preconnect) fetch.preconnect = base.preconnect;

@@ -3,7 +3,7 @@ import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { buildModel } from "./build";
 import { collapseBuiltVariants } from "./compat/collapse";
 import { applyCatalogMetrics, CatalogMetricsIndex } from "./identity/metrics";
-import { readModelCache, writeModelCache } from "./model-cache";
+import { readModelCache, retainModelCacheConnection, writeModelCacheAsync } from "./model-cache";
 import { type GeneratedProvider, getBundledModels } from "./models";
 import { isTimeBasedCost } from "./pricing";
 import {
@@ -250,12 +250,14 @@ function restoreCachedModelHeaders<TApi extends Api>(
  *
  * Later sources override earlier ones by model id. Cached rows participate only
  * when at least one configured remote source did not refresh successfully.
+ * A refresh aborted before its snapshot is stored leaves the cache unchanged.
  */
 export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPayload = unknown>(
 	options: ModelManagerOptions<TApi, TModelsDevPayload>,
 	strategy: ModelRefreshStrategy = "online-if-uncached",
 	signal?: AbortSignal,
 ): Promise<ModelResolutionResult<TApi>> {
+	throwIfAborted(signal);
 	if (options.alwaysRefetchDynamicModels && strategy === "online-if-uncached") {
 		strategy = "online";
 	}
@@ -263,6 +265,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const now = options.now ?? Date.now;
 	const ttlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
 	const dbPath = options.cacheDbPath;
+	using _connection = retainModelCacheConnection(dbPath);
 	const restorableHeaderFallback = options.restorableHeaderFallback;
 	const staticModels = options.staticModels
 		? materializeStaticModels<TApi>(options.staticModels)
@@ -355,6 +358,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const [fetchedModelsDevModels, fetchedDynamicModels] = shouldFetchFromNetwork
 		? await Promise.all([fetchModelsDev(options), dynamicFetcher ? fetchDynamicModels(dynamicFetcher, signal) : null])
 		: [null, null];
+	throwIfAborted(signal);
 	const modelsDevFetchSucceeded = fetchedModelsDevModels !== null;
 	const normalizedModelsDevModels = fetchedModelsDevModels?.models ?? [];
 	const modelsDevModels = modelsDevAdditiveStaticModelIds
@@ -420,9 +424,9 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	);
 	const resolutionAuthoritative = !hasRemoteFetcher || remoteResolutionComplete || shouldUseFreshCacheAsAuthoritative;
 	const remoteUpdatedAt = anyRemoteFetchSucceeded ? now() : undefined;
-	if (shouldFetchFromNetwork && !signal?.aborted) {
+	if (shouldFetchFromNetwork) {
 		if (anyRemoteFetchSucceeded) {
-			writeModelCache(
+			await writeModelCacheAsync(
 				cacheProviderId,
 				remoteUpdatedAt!,
 				models,
@@ -431,6 +435,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 				dbPath,
 				staticModels,
 				restorableHeaderFallback,
+				signal,
 			);
 		} else {
 			// Remote fetch failed. Re-persist any prior catalog as a
@@ -475,7 +480,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 					: mergedFallbackModels,
 			);
 			if (fallbackSnapshotModels.length > 0 || latestCache !== null || cache !== null) {
-				writeModelCache(
+				await writeModelCacheAsync(
 					cacheProviderId,
 					now(),
 					fallbackSnapshotModels,
@@ -484,9 +489,11 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 					dbPath,
 					staticModels,
 					restorableHeaderFallback,
+					signal,
 				);
 			}
 		}
+		throwIfAborted(signal);
 	}
 	const cacheContributed = cacheModels.length > 0;
 	const source: ModelResolutionSource = dynamicFetchSucceeded
@@ -506,6 +513,12 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 				? { updatedAt: cache.updatedAt }
 				: {}),
 	};
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+	if (signal?.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new DOMException("Model discovery aborted", "AbortError");
+	}
 }
 
 /** Materialized discovery rows plus kind provenance captured before policy can supply a KDL kind. */

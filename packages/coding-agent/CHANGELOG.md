@@ -46,6 +46,8 @@
 
 ### Fixed
 
+- Model switches retire the affected provider connections without closing an active turn. Empty-response retries stay on their original provider session.
+- An exhausted HTTP transport retry budget can advance a configured model fallback without replaying the failed route. Anthropic signed-content rejections surface without retry, credential rotation, fallback, or automatic compaction.
 - Fixed prompt authentication reporting retained OAuth credentials as missing when refresh fails, including network timeouts and region denial; preserve the original refresh cause and remove database-creation guidance from missing-key errors.
 - Fixed `bash` rewriting `git worktree add` to `host.mjs worktree add` under the Node SDK, which failed with `Unknown Node SDK worker selector: worktree`; Node SDK sessions now run `git worktree add` directly.
 - Fixed long Cursor tool runs continuing past the context budget without auto-compaction; overflow recovery keeps completed tool results and pauses if the context cannot be reduced.

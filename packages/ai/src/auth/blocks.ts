@@ -24,9 +24,11 @@ export function scopedBackoffKey(providerKey: string, blockScope: string | undef
 
 /** Authentication backoffs apply to every model and cannot be healed by quota evidence. */
 export const AUTH_BLOCK_SCOPE = "auth";
+/** Refresh failures block every model until the credential refreshes or the backoff expires. */
+export const OAUTH_REFRESH_FAILURE_BLOCK_SCOPE = "oauth-refresh-failure";
 /** Account-policy backoffs apply to every model and survive quota resets. */
 export const ACCOUNT_POLICY_BLOCK_SCOPE = "account-policy";
-const PROTECTED_BLOCK_SCOPES = [AUTH_BLOCK_SCOPE, ACCOUNT_POLICY_BLOCK_SCOPE] as const;
+const PROTECTED_BLOCK_SCOPES = [AUTH_BLOCK_SCOPE, OAUTH_REFRESH_FAILURE_BLOCK_SCOPE, ACCOUNT_POLICY_BLOCK_SCOPE] as const;
 
 const MODEL_ACCOUNT_POLICY_BLOCK_SCOPE_PREFIX = "model-policy:";
 const MODEL_ACCOUNT_POLICY_PROVIDERS: Readonly<Record<string, true>> = {
@@ -468,7 +470,7 @@ export class CredentialBlocks implements BlocksApi {
 		}
 	}
 
-	/** Clear exactly one quota scope, preserving unrelated account and model blocks. */
+	/** Clear exactly one block scope, preserving unrelated account and model blocks. */
 	clearScope(provider: string, credentialId: number, providerKey: string, blockScope: string | undefined): boolean {
 		// A damaged store neither holds nor reads persisted rows; memory is the whole block.
 		if (this.#deps.health.damaged) {
@@ -490,6 +492,14 @@ export class CredentialBlocks implements BlocksApi {
 		}
 	}
 
+	/** A successful exchange lifts refresh backoff, not provider rejection or quota blocks. */
+	clearOAuthRefreshFailure(provider: string, credentialId: number): void {
+		const providerKey = providerTypeKey(provider, "oauth");
+		if (this.#exactBlockedUntil(credentialId, providerKey, OAUTH_REFRESH_FAILURE_BLOCK_SCOPE) !== undefined) {
+			this.clearScope(provider, credentialId, providerKey, OAUTH_REFRESH_FAILURE_BLOCK_SCOPE);
+		}
+	}
+
 	/** Providers whose stale usage-limit blocks a healthy live report may clear. */
 	supportsHealing(provider: Provider): boolean {
 		return this.#deps.strategies(provider)?.healableBlockScopes !== undefined;
@@ -498,8 +508,8 @@ export class CredentialBlocks implements BlocksApi {
 	/**
 	 * Whether a fresh report could lift what currently blocks this credential.
 	 *
-	 * Claude reports can heal legacy account-wide quota blocks too. Explicit
-	 * auth/account-policy blocks never justify a usage probe.
+	 * Claude reports can heal legacy account-wide quota blocks too. Auth,
+	 * refresh failure, and account-policy blocks never justify a usage probe.
 	 */
 	canHeal(
 		provider: Provider,

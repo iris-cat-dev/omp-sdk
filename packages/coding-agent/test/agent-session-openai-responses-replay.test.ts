@@ -11,6 +11,7 @@ import type {
 	Usage,
 } from "@oh-my-pi/pi-ai/types";
 import { createOpenAIResponsesHistoryPayload } from "@oh-my-pi/pi-ai/utils";
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -319,6 +320,50 @@ describe("AgentSession OpenAI Responses replay boundaries", () => {
 				removeSyncWithRetries(tempDir);
 			}
 		}
+	});
+
+	it("keeps a streaming model's retired session open until its run ends", async () => {
+		const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `pi-model-switch-${Snowflake.next()}-`));
+		tempDirs.push(tempDir);
+		const { session } = await createSessionHarness(tempDir, SessionManager.inMemory());
+		sessions.push(session);
+		const key = `openai-responses:${openaiModel.provider}`;
+		const oldState = { close: vi.fn() } satisfies ProviderSessionState;
+		const newState = { close: vi.fn() } satisfies ProviderSessionState;
+		session.providerSessionState.set(key, oldState);
+		const stream = new AssistantMessageEventStream();
+		const started = Promise.withResolvers<void>();
+		session.agent.streamFn = () => {
+			started.resolve();
+			return stream;
+		};
+		const run = session.agent.prompt("Keep responding while the model changes");
+		try {
+			await started.promise;
+			await session.setModel(alternateOpenaiModel);
+			expect(session.providerSessionState.has(key)).toBe(false);
+			expect(oldState.close).not.toHaveBeenCalled();
+			session.providerSessionState.set(key, newState);
+		} finally {
+			stream.push({
+				type: "done",
+				reason: "stop",
+				message: {
+					role: "assistant",
+					api: openaiModel.api,
+					provider: openaiModel.provider,
+					model: openaiModel.id,
+					content: [{ type: "text", text: "Finished" }],
+					usage: createUsage(),
+					stopReason: "stop",
+					timestamp: Date.now(),
+				},
+			});
+			await run;
+		}
+		expect(oldState.close).toHaveBeenCalledTimes(1);
+		expect(session.providerSessionState.get(key)).toBe(newState);
+		expect(newState.close).not.toHaveBeenCalled();
 	});
 
 	it("sanitizes stale assistant replay metadata during startup resume while preserving user payloads", async () => {
