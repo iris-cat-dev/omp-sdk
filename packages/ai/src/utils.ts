@@ -1,15 +1,17 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { $env } from "@oh-my-pi/pi-utils/env";
+import { isRecord } from "@oh-my-pi/pi-utils";
 import type { ResponseInput, ResponseInputItem } from "./providers/openai-responses-wire";
 import { isMalformedToolCallName, redactSensitiveCredentials } from "./providers/transform-messages";
 export { normalizeToolCallId } from "./providers/transform-messages";
 import type { CacheRetention, OpenAIResponsesHistoryPayload, ProviderPayload } from "./types";
+import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "./utils/blob-ref";
 import { invalidToolCallArguments } from "./utils/tool-call-arguments";
 
 type OpenAIResponsesReplayItem = ResponseInput[number];
 const NON_WHITESPACE_RE = /\S/;
 
-export { isRecord } from "@oh-my-pi/pi-utils";
+export { isRecord };
 /**
  * Read a header value ignoring key casing. HTTP header names are
  * case-insensitive, but `Record<string, string>` header bags are not, so a
@@ -110,6 +112,82 @@ export function stripOpenAIResponsesOutputOnlyStatusesForReplay<TItem extends { 
 		sanitized.push(withoutStatus);
 	}
 	return sanitized ?? items;
+}
+
+/** Output metadata is not valid input. Shell result entries also carry `created_by`. */
+function stripOpenAIResponsesOutputMetadataForReplay(item: Record<string, unknown>): Record<string, unknown> {
+	const output: unknown[] | undefined =
+		item.type === "shell_call_output" && Array.isArray(item.output) ? item.output : undefined;
+	let entries: unknown[] | undefined;
+	if (output) {
+		for (let i = 0; i < output.length; i++) {
+			const entry = output[i];
+			if (!isRecord(entry) || !Object.hasOwn(entry, "created_by")) continue;
+			entries ??= output.slice();
+			const { created_by: _createdBy, ...content } = entry;
+			entries[i] = content;
+		}
+	}
+	if (
+		!entries &&
+		!Object.hasOwn(item, "created_by") &&
+		!Object.hasOwn(item, "internal_chat_message_metadata_passthrough")
+	) {
+		return item;
+	}
+	const { created_by: _createdBy, internal_chat_message_metadata_passthrough: _metadata, ...replay } = item;
+	if (entries) replay.output = entries;
+	return replay;
+}
+
+function unresolvedResponsesImagePart(part: unknown): Record<string, unknown> | undefined {
+	if (
+		!isRecord(part) ||
+		part.type !== "input_image" ||
+		typeof part.image_url !== "string" ||
+		!isUnresolvedBlobRef(part.image_url)
+	) {
+		return undefined;
+	}
+	return { type: "input_text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER };
+}
+
+function replaceUnresolvedResponsesImages(item: Record<string, unknown>): Record<string, unknown> {
+	const directPart = unresolvedResponsesImagePart(item);
+	if (directPart) return directPart;
+	// Only visit protocol content parts, never JSON carried as a tool's arguments.
+	let replay: Record<string, unknown> | undefined;
+	for (const key of ["content", "output"] as const) {
+		const parts: unknown[] | undefined = Array.isArray(item[key]) ? item[key] : undefined;
+		if (!parts) continue;
+		let content: unknown[] | undefined;
+		for (let i = 0; i < parts.length; i++) {
+			const part = unresolvedResponsesImagePart(parts[i]);
+			if (!part) continue;
+			content ??= parts.slice();
+			content[i] = part;
+		}
+		if (content) {
+			replay ??= { ...item };
+			replay[key] = content;
+		}
+	}
+	return replay ?? item;
+}
+
+/** Clean stored Responses wire items without dropping IDs or rewriting the saved transcript. */
+export function sanitizeOpenAIResponsesNativeReplay(
+	items: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+	let replay: Array<Record<string, unknown>> | undefined;
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i]!;
+		const sanitized = replaceUnresolvedResponsesImages(stripOpenAIResponsesOutputMetadataForReplay(item));
+		if (sanitized === item) continue;
+		replay ??= items.slice();
+		replay[i] = sanitized;
+	}
+	return replay ?? items;
 }
 
 /**
@@ -615,12 +693,12 @@ function sanitizeOpenAIResponsesHistoryItemForReplay(
 	if (item.type === "reasoning") {
 		return sanitizeOpenAIResponsesReasoningItemForReplay(item, preserveReasoningItemIds);
 	}
-	const { id: _id, ...sanitizedItem } = item;
+	const { id: _id, ...sanitizedItem } = stripOpenAIResponsesOutputMetadataForReplay(item);
 	if (item.type === "computer_call" && typeof item.id === "string") sanitizedItem.id = item.id;
 	if (item.type === "function_call") sanitizedItem.arguments = replayFunctionCallArguments(item);
 
 	return clampReplayItemImageDetail(
-		sanitizedItem,
+		replaceUnresolvedResponsesImages(sanitizedItem),
 		supportsImageDetailOriginal,
 	) as unknown as OpenAIResponsesReplayItem;
 }

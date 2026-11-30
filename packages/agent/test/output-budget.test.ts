@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage, Context, Message, Model } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Context, Message, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
@@ -242,6 +242,42 @@ describe("fitOutputTokensToContextWindow", () => {
 			tokenizer,
 		);
 		expect(hostPrompt + (cap ?? 0)).toBeLessThanOrEqual(262_144);
+	});
+
+	test("only unreported Cursor results spend output room, including message framing", () => {
+		const execCall = { type: "toolCall" as const, id: "exec", name: "bash", arguments: {} };
+		const clientCall = { ...execCall, id: "client" };
+		const contextTokens = 150_000;
+		const turn = reported(contextTokens, 1);
+		const anchor: AssistantMessage = {
+			...turn,
+			api: "cursor-agent",
+			provider: "cursor",
+			completedAt: 10,
+			content: [execCall, clientCall],
+			stopReason: "toolUse",
+			usage: { ...turn.usage, contextTokens },
+		};
+		const covered: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: execCall.id,
+			toolName: execCall.name,
+			content: [{ type: "text", text: "x".repeat(20_000 * 4) }],
+			isError: false,
+			timestamp: 5,
+		};
+		const ordinary: ToolResultMessage = {
+			...covered,
+			toolCallId: clientCall.id,
+			content: [{ type: "text", text: "x".repeat(2_000 * 4) }],
+			timestamp: 11,
+		};
+		const model = { ...deepseek, contextWindow: 183_000 };
+
+		expect(fitOutputTokensToContextWindow(model, { messages: [anchor, covered] }, 32_000, tokenizer)).toBe(32_000);
+		expect(fitOutputTokensToContextWindow(model, { messages: [anchor, covered, ordinary] }, 32_000, tokenizer)).toBe(
+			model.contextWindow - contextTokens - 2_200 - MESSAGE_FRAMING_TOKENS - OUTPUT_FIT_HEADWAY_TOKENS,
+		);
 	});
 
 	test("clamps when room lands between requested and requested + headway", () => {

@@ -115,6 +115,30 @@ describe("image url parts", () => {
 		expect(images[1].image_url).toBe(`data:image/png;base64,${PNG_B64}`);
 	});
 
+	it("replaces bare and wrapped unresolved images while preserving fetchable URL and file references", () => {
+		const ref = `blob:sha256:${"a".repeat(64)}`;
+		const image = { type: "image", mimeType: "image/png", data: ref } as const;
+		const converted = convertResponsesInputContent(
+			[
+				image,
+				{ ...image, data: `data:image/png;base64,${ref}` },
+				{ ...image, url: ref },
+				{ ...image, url: BLOB_URL },
+				{ ...image, providerFile: { provider: "openai", id: "file_available" } },
+			],
+			true,
+			true,
+		);
+		const missing = { type: "input_text", text: "[image omitted: unresolved blob reference]" } as const;
+		expect(converted).toEqual([
+			missing,
+			missing,
+			missing,
+			{ type: "input_image", detail: "auto", image_url: BLOB_URL },
+			{ type: "input_image", detail: "auto", file_id: "file_available" },
+		]);
+	});
+
 	it("google emits fileData for decorated blocks in user turns and tool results", () => {
 		const model = getBundledModel("google", "gemini-2.5-flash") as Model<"google-generative-ai">;
 		const toolCallMessage: Message = {

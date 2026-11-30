@@ -39,6 +39,7 @@ import { parseServiceTier, shouldSendServiceTier } from "../types";
 import { normalizeSystemPrompts, normalizeToolCallId, resolveCacheRetention } from "../utils";
 import { createAbortSourceTracker } from "../utils/abort";
 import { isDemotedThinking, kStreamingLastParseLen } from "../utils/block-symbols";
+import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { hasVisibleAssistantContent, withReplaySafeStreamRetry } from "../utils/empty-completion-retry";
 import { AssistantMessageEventStream } from "../utils/event-stream";
 import type { RawHttpRequestDump } from "../utils/http-inspector";
@@ -1994,12 +1995,8 @@ function isChatCompletionsPromptCacheableContentBlock(
 }
 
 function markChatCompletionsCacheBoundary(message: ChatCompletionMessageParam): ChatCompletionMessageParam | undefined {
-	if (
-		message.role !== "user" &&
-		message.role !== "system" &&
-		message.role !== "developer" &&
-		message.role !== "tool"
-	) return undefined;
+	if (message.role !== "user" && message.role !== "system" && message.role !== "developer" && message.role !== "tool")
+		return undefined;
 	if (typeof message.content === "string") {
 		if (!message.content) return undefined;
 		return {
@@ -2536,6 +2533,10 @@ export function convertMessages(
 							text,
 						} satisfies ChatCompletionContentPartText);
 					} else if (supportsImages) {
+						if (isUnresolvedBlobRef(item.url ?? item.data)) {
+							content.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
+							continue;
+						}
 						content.push({
 							type: "image_url",
 							image_url: {
@@ -2827,7 +2828,7 @@ export function convertMessages(
 			params.push(assistantMsg);
 		} else if (msg.role === "toolResult") {
 			// Batch consecutive tool results and collect all images
-			const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+			const imageBlocks: Array<ChatCompletionContentPartImage | ChatCompletionContentPartText> = [];
 			let j = i;
 
 			for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
@@ -2867,6 +2868,10 @@ export function convertMessages(
 				if (hasImages && supportsImages) {
 					for (const block of toolMsg.content) {
 						if (block.type === "image") {
+							if (isUnresolvedBlobRef(block.url ?? block.data)) {
+								imageBlocks.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
+								continue;
+							}
 							imageBlocks.push({
 								type: "image_url",
 								image_url: {

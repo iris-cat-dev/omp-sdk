@@ -6,7 +6,8 @@ import {
 	isTranscriptUsageAnchor,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core/types";
-import type { AssistantMessage, Usage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ToolCall, ToolResultMessage, Usage } from "@oh-my-pi/pi-ai";
+import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 
 const tokenizer = new Tokenizer();
 
@@ -123,5 +124,76 @@ describe("estimateTranscriptTokens", () => {
 		const messages = [assistant("stale usage"), user("y".repeat(400))];
 		const hidden = estimateTranscriptTokens(messages, tokenizer, { anchorFromIndex: messages.length });
 		expect(hidden).toBe(tokenizer.countMessages(messages));
+	});
+});
+
+describe("Cursor transcript usage tails", () => {
+	const contextTokens = 183_384;
+	const completedAt = 4_000;
+	const execCall = { type: "toolCall", id: "exec", name: "bash", arguments: {} } satisfies ToolCall;
+	const clientCall = { ...execCall, id: "client" };
+
+	function turn(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
+		return assistant("done", {
+			api: "cursor-agent",
+			provider: "cursor",
+			timestamp: 1_000,
+			completedAt,
+			usage: usage({ contextTokens }),
+			content: [execCall, clientCall, { type: "text", text: "done" }],
+			...overrides,
+		});
+	}
+
+	function result(toolCallId: string, timestamp: number): ToolResultMessage {
+		return {
+			role: "toolResult",
+			toolCallId,
+			toolName: "bash",
+			content: [{ type: "text", text: "result ".repeat(2_000) }],
+			isError: false,
+			timestamp,
+		};
+	}
+
+	test("rebuilt Cursor usage includes in-turn results but not client results or subsequent messages", () => {
+		const secondExecCall = { ...execCall, id: "exec-2" };
+		const anchor = turn({ content: [execCall, secondExecCall, clientCall] });
+		const tail = [result(clientCall.id, completedAt + 1), user("follow-up")];
+		const messages = [
+			user("go"),
+			anchor,
+			result(execCall.id, 2_000),
+			result(secondExecCall.id, completedAt),
+			...tail,
+		];
+		expect(estimateTranscriptTokens(messages, tokenizer)).toBe(contextTokens + tokenizer.countMessages(tail));
+	});
+
+	test("live Cursor uses the exec-resolved marker when no completion timestamp exists", () => {
+		const resolvedCall = { ...execCall, [kCursorExecResolved]: true as const };
+		const anchor = turn({ completedAt: undefined, content: [resolvedCall, clientCall] });
+		const ordinary = result(clientCall.id, 5_001);
+		const messages = [anchor, result(resolvedCall.id, 5_000), ordinary];
+		expect(estimateTranscriptTokens(messages, tokenizer)).toBe(contextTokens + tokenizer.countMessage(ordinary));
+	});
+
+	test("an unrelated result or intervening message ends the covered prefix", () => {
+		const covered = result(execCall.id, 2_000);
+		const displaced = result(clientCall.id, 3_000);
+		for (const boundary of [result("unrelated", 2_500), user("follow-up")]) {
+			const tail = [boundary, displaced];
+			expect(estimateTranscriptTokens([turn(), covered, ...tail], tokenizer)).toBe(
+				contextTokens + tokenizer.countMessages(tail),
+			);
+		}
+	});
+
+	test("other providers still count results immediately after the usage anchor", () => {
+		const anchor = turn({ api: "mock", provider: "mock" });
+		const ordinary = result(execCall.id, 2_000);
+		expect(estimateTranscriptTokens([anchor, ordinary], tokenizer)).toBe(
+			contextTokens + tokenizer.countMessage(ordinary),
+		);
 	});
 });

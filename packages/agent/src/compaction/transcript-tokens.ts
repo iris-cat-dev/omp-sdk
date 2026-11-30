@@ -5,8 +5,8 @@
  * conversation?" — and usually the wrong one, because the provider already
  * answered it. Every settled assistant turn carries `usage` covering the exact
  * prompt it was sent: the system prompt, the tool schemas, and every message up
- * to and including itself. The only genuinely unaccounted-for text is the tail
- * appended *after* that turn.
+ * to and including itself. Only content the provider hasn't accounted for
+ * needs a local count.
  *
  * These helpers locate the newest trustworthy usage report and tokenize only
  * that tail, so a long session pays counting proportional to one turn instead
@@ -18,7 +18,8 @@
  * - `hasContextTokenUsage(usage)`: the report must carry usable context numbers.
  */
 
-import type { AssistantMessage, Message } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Message, ToolCall } from "@oh-my-pi/pi-ai";
+import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import type { MessageCountOptions, Tokenizer } from "../tokenizer";
 import type { AgentMessage } from "../types";
 import { calculateContextTokens, hasContextTokenUsage } from "./compaction";
@@ -61,6 +62,37 @@ function newestPrunedAt(messages: readonly AgentMessage[]): number {
 		}
 	}
 	return rewriteAt;
+}
+
+/**
+ * First message after the anchor that needs to be counted locally.
+ *
+ * Cursor reports context that already includes the tools it ran within the
+ * turn, but the host appends their results after the assistant message. Skip
+ * only the contiguous prefix of results that answer the anchor's calls and
+ * are known to be in-turn: the live call has the exec-resolved marker, or the
+ * rebuilt result was recorded by the time the assistant finished streaming.
+ */
+export function usageTailStart(messages: readonly AgentMessage[], anchorIndex: number): number {
+	const anchor = messages[anchorIndex];
+	let index = anchorIndex + 1;
+	if (anchor?.role !== "assistant" || anchor.api !== "cursor-agent" || messages[index]?.role !== "toolResult") {
+		return index;
+	}
+
+	const calls = new Map<string, ToolCall>();
+	for (const block of anchor.content) {
+		if (block.type === "toolCall") calls.set(block.id, block);
+	}
+	const completedAt = anchor.completedAt;
+	for (; index < messages.length; index++) {
+		const message = messages[index];
+		if (message.role !== "toolResult") break;
+		const call = calls.get(message.toolCallId);
+		if (call === undefined) break;
+		if (!isCursorExecResolved(call) && !(completedAt !== undefined && message.timestamp <= completedAt)) break;
+	}
+	return index;
 }
 
 /** Options for {@link findTranscriptUsageAnchor}. */
@@ -165,7 +197,8 @@ export function estimateTranscriptTokens(
 		skipPrunedAnchors: options?.skipPrunedAnchors,
 	});
 	let total = anchor?.tokens ?? 0;
-	for (let index = anchor ? anchor.index + 1 : (options?.countFromIndex ?? 0); index < messages.length; index++) {
+	const tailStart = anchor ? usageTailStart(messages, anchor.index) : (options?.countFromIndex ?? 0);
+	for (let index = tailStart; index < messages.length; index++) {
 		total += tokenizer.countMessage(messages[index], estimateOptions);
 	}
 	return total;

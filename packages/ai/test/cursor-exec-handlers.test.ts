@@ -1154,6 +1154,18 @@ describe("Cursor history encoding", () => {
 		expect(JSON.stringify(history)).not.toContain("|");
 	});
 
+	it("replays a missing stored image as text in both Cursor history encodings", () => {
+		const ref = `blob:sha256:${"a".repeat(64)}`;
+		const history = buildCursorHistoryForTest([
+			{ role: "user", content: [{ type: "image", data: ref, mimeType: "image/png" }], timestamp: 1 },
+			{ role: "user", content: "continue", timestamp: 2 },
+		]);
+		const text = "[image omitted: unresolved blob reference]";
+		expect(history.rootPromptMessagesJson[0]).toEqual({ role: "user", content: [{ type: "text", text }] });
+		expect(history.turnUserMessagesJson[0]).toMatchObject({ text });
+		expect(history.turnUserMessagesJson[0]).not.toHaveProperty("selectedContext");
+	});
+
 	it("preserves image-only user turns in root prompt history and conversation turns", () => {
 		const imageData = "aW1hZ2U=";
 		const history = buildCursorHistoryForTest([

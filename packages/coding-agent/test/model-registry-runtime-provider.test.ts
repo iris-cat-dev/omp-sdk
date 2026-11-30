@@ -216,6 +216,43 @@ describe("ModelRegistry runtime provider registration", () => {
 		expect(registry.find("openai", modelId)?.supportsComputerUse).toBe(true);
 	});
 
+	test.each([
+		{ state: "lazy", materialized: false },
+		{ state: "materialized", materialized: true },
+	])("fixed runtime models keep provider transport across refresh ($state registry)", async ({ materialized }) => {
+		const provider = "runtime-gateway";
+		const modelId = "gateway-model";
+		const baseUrl = "http://127.0.0.1:4173/gateway";
+		const headers = { Authorization: "Bearer before" };
+		if (materialized) registry.getAll();
+		expect(registry.find(provider, modelId)).toBeUndefined();
+
+		registry.registerProvider(
+			provider,
+			{
+				baseUrl,
+				apiKey: "RUNTIME_KEY",
+				api: "openai-completions",
+				transport: "pi-native",
+				headers,
+				models: [{ ...baseModel, id: modelId }],
+			},
+			"ext://runtime",
+		);
+		headers.Authorization = "Bearer after";
+
+		const expectGatewayModel = async () => {
+			const model = registry.find(provider, modelId);
+			expect(model).toMatchObject({ baseUrl, transport: "pi-native" });
+			expect(model && (await registry.resolveModelHeaders(model))?.Authorization).toBe("Bearer after");
+		};
+		await expectGatewayModel();
+		await registry.refresh("offline");
+		await expectGatewayModel();
+		await registry.refreshProvider(provider, "offline");
+		await expectGatewayModel();
+	});
+
 	test("config.models re-registration rebuilds inferred capability after a saved transport override", () => {
 		const providerName = "openai";
 		const modelId = "gpt-5.4";

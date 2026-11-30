@@ -2688,6 +2688,11 @@ export class SessionMaintenance {
 		return savedCompactionEntry;
 	}
 
+	#compactionPayloadHook() {
+		const runner = this.#host.extensionRunner;
+		return runner?.hasHandlers("before_provider_request") ? runner.emitBeforeProviderRequest.bind(runner) : undefined;
+	}
+
 	/**
 	 * Local token estimate of the stored conversation (plus any pending messages),
 	 * independent of provider-reported usage. A `before_provider_request` hook
@@ -3784,6 +3789,7 @@ export class SessionMaintenance {
 						buildProviderContext: (summarized, retained, signal, model) =>
 							this.#host.buildLiveProviderContext(summarized, retained, signal, model),
 						isUserAuthored: isUserAuthoredMessage,
+						onPayload: this.#compactionPayloadHook(),
 						telemetry,
 						// Honor the user's /model thinking selection (incl. `off`) on
 						// the manual `/compact` path. Clamped per-model inside compact()
@@ -5708,6 +5714,7 @@ export class SessionMaintenance {
 									buildProviderContext: (summarized, retained, signal, model) =>
 										this.#host.buildLiveProviderContext(summarized, retained, signal, model),
 									isUserAuthored: isUserAuthoredMessage,
+									onPayload: this.#compactionPayloadHook(),
 									telemetry,
 									// Honor the user's /model thinking selection on the
 									// auto-compaction path — the most-fired compaction

@@ -224,3 +224,44 @@ describe("normalizeTools — union-shaped schemas", () => {
 		expect(params.required).toBeUndefined();
 	});
 });
+
+describe("normalizeTools — instance state", () => {
+	it.each([false, true])("projects only Tool fields (pruneDescriptions=%p)", pruneDescriptions => {
+		class SessionTool implements AgentTool<typeof toolSchema> {
+			readonly name = "demo";
+			readonly label = "Demo";
+			readonly description = "reads things";
+			readonly parameters = toolSchema;
+			readonly strict = false;
+			readonly deferLoading = true;
+			readonly customFormat = { syntax: "regex", definition: ".+" } as const;
+			readonly native = { type: "computer" } as const;
+			readonly examples = [{ call: { path: "sample" } }];
+
+			constructor(readonly session: { transcript: string }) {}
+
+			get customWireName() {
+				return "demo_wire";
+			}
+
+			async execute() {
+				return { content: [{ type: "text" as const, text: "ok" }] };
+			}
+		}
+
+		const tool = new SessionTool({ transcript: "x".repeat(10_000) });
+		const out = normalizeTools([tool], { injectIntent: false, pruneDescriptions })?.[0];
+		expect(out).not.toHaveProperty("execute");
+		expect(JSON.parse(JSON.stringify(out))).toEqual({
+			name: "demo",
+			description: pruneDescriptions ? "" : "reads things\n\n<examples>\n<example>\nsample\n</example>\n</examples>",
+			parameters: expect.any(Object),
+			strict: false,
+			deferLoading: true,
+			customFormat: { syntax: "regex", definition: ".+" },
+			customWireName: "demo_wire",
+			native: { type: "computer" },
+			examples: [{ call: { path: "sample" } }],
+		});
+	});
+});

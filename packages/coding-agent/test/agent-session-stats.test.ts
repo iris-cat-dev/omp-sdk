@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, Message, Model, Usage, UserMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Message, Model, ToolResultMessage, Usage, UserMessage } from "@oh-my-pi/pi-ai";
+import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -40,14 +41,18 @@ describe("AgentSession session stats", () => {
 			},
 			{ sessionId: manager.getSessionId(), parentId: manager.getLeafId() },
 		);
-	const createStatsSession = (manager: SessionManager, target: Model): AgentSession =>
+	const createStatsSession = (
+		manager: SessionManager,
+		target: Model,
+		messages = manager.buildSessionContext().messages,
+	): AgentSession =>
 		new AgentSession({
 			agent: new Agent({
 				initialState: {
 					model: target,
 					systemPrompt: ["Test"],
 					tools: [],
-					messages: manager.buildSessionContext().messages,
+					messages,
 				},
 			}),
 			sessionManager: manager,
@@ -598,5 +603,57 @@ describe("AgentSession session stats", () => {
 
 		expect(inlineTokens).toBeGreaterThanOrEqual(promptTokens);
 		expect(session.getContextUsage()?.tokens).toBe(inlineTokens - schemaTokens);
+	});
+
+	it.each(["rebuilt", "live"] as const)("only counts unreported tool results after a %s Cursor anchor", source => {
+		const live = source === "live";
+		const contextTokens = 183_384;
+		const execCall = {
+			type: "toolCall" as const,
+			id: "exec",
+			name: "bash",
+			arguments: {},
+			...(live ? { [kCursorExecResolved]: true as const } : {}),
+		};
+		const clientCall = { type: "toolCall" as const, id: "client", name: execCall.name, arguments: {} };
+		const anchor: AssistantMessage = {
+			role: "assistant",
+			api: "cursor-agent",
+			provider: "cursor",
+			model: "gemini-4-neon",
+			content: [execCall, clientCall],
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				contextTokens,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: 1_000,
+			completedAt: live ? undefined : 3_000,
+		};
+		const covered: ToolResultMessage = {
+			role: "toolResult",
+			toolCallId: execCall.id,
+			toolName: execCall.name,
+			content: [{ type: "text", text: "result ".repeat(2_000) }],
+			isError: false,
+			timestamp: 2_000,
+		};
+		const ordinary = { ...covered, toolCallId: clientCall.id, timestamp: 4_000 };
+		const messages: Message[] = [{ role: "user", content: "go", timestamp: 999 }, anchor, covered, ordinary];
+		const manager = SessionManager.inMemory();
+		if (!live) {
+			for (const message of messages) manager.appendMessage(message);
+		}
+		session = createStatsSession(manager, model(), live ? messages : undefined);
+
+		expect(session.getContextBreakdown()).toMatchObject({
+			anchored: true,
+			usedTokens: contextTokens + session.agent.tokenizer.countMessage(ordinary),
+		});
 	});
 });

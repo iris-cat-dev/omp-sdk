@@ -2365,7 +2365,11 @@ export class ModelRegistry {
 		const writesBefore = getModelCacheWriteStats();
 		const discoveries = await Promise.all(
 			managerOptions.map(options =>
-				this.#discoverWithModelManager(options, strategy, options.providerId === "cursor" ? cursorGeneration : undefined),
+				this.#discoverWithModelManager(
+					options,
+					strategy,
+					options.providerId === "cursor" ? cursorGeneration : undefined,
+				),
 			),
 		);
 		const writesAfter = getModelCacheWriteStats();
@@ -3761,6 +3765,19 @@ export class ModelRegistry {
 		this.#recordRuntimeCommandConfigs(providerName, config);
 
 		if (config.models && config.models.length > 0) {
+			// Persist routing before either fixed-model return. Keep the headers on
+			// the model overlays so their values are still read at request time.
+			if (config.transport !== undefined) {
+				const existingOverride = this.#runtimeProviderOverrides.get(providerName);
+				this.#runtimeProviderOverrides.set(
+					providerName,
+					this.#mergeProviderOverride(existingOverride, {
+						baseUrl: existingOverride?.baseUrl ?? config.baseUrl,
+						transport: config.transport,
+					}),
+				);
+			}
+
 			// Build model overlays that persist across refresh() cycles
 			const newOverlays: CustomModelOverlay[] = [];
 			for (const modelDef of config.models) {

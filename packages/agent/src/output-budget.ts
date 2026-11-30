@@ -1,7 +1,7 @@
 import type { Context, Model, Tool } from "@oh-my-pi/pi-ai";
 import { stopsOutputAtContextWindow } from "@oh-my-pi/pi-catalog/compat/output-limits";
 import { stringifyJson } from "@oh-my-pi/pi-utils";
-import { findRequestUsageAnchor } from "./compaction/transcript-tokens";
+import { findRequestUsageAnchor, usageTailStart } from "./compaction/transcript-tokens";
 import type { Tokenizer } from "./tokenizer";
 
 /** Smallest output cap {@link fitOutputTokensToContextWindow} will request. */
@@ -51,9 +51,9 @@ export const OUTPUT_FIT_HEADWAY_TOKENS = 64;
  *
  * The prompt size is the provider's own report from the newest trustworthy
  * assistant turn (see {@link findRequestUsageAnchor}) plus a local count of
- * only the messages appended after it; the whole context is counted locally
- * only when no turn can anchor (fresh or freshly rewritten context). Local
- * counts carry a proportional tokenizer margin plus
+ * only the messages the report doesn't already cover. The whole context is
+ * counted locally only when no turn can anchor (fresh or freshly rewritten
+ * context). Local counts carry a proportional tokenizer margin plus
  * {@link MESSAGE_FRAMING_TOKENS} per message.
  *
  * Returns `maxTokens` unchanged when the requested cap already fits, the
@@ -136,11 +136,12 @@ function countPromptTokens(context: Context, tokenizer: Tokenizer): number {
 	if (!anchor) {
 		return withMargin(countContextTokens(context, tokenizer)) + messages.length * MESSAGE_FRAMING_TOKENS;
 	}
+	const tailStart = usageTailStart(messages, anchor.index);
 	let tail = 0;
-	for (let index = anchor.index + 1; index < messages.length; index++) {
+	for (let index = tailStart; index < messages.length; index++) {
 		tail += tokenizer.countMessage(messages[index]);
 	}
-	return anchor.tokens + withMargin(tail) + (messages.length - anchor.index - 1) * MESSAGE_FRAMING_TOKENS;
+	return anchor.tokens + withMargin(tail) + (messages.length - tailStart) * MESSAGE_FRAMING_TOKENS;
 }
 
 function countContextTokens(context: Context, tokenizer: Tokenizer): number {

@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- OpenAI and Codex compaction replay ignores output-only metadata and replaces missing image references with text while preserving valid attachments.
+- Responses and Chat Completions compaction use configured request-time headers; custom summarizers do not receive model credentials.
+- Cursor tool results already counted by the provider no longer trigger premature compaction or reduce the output budget twice.
+- A new local or Anthropic compaction covers the whole previously retained tail when it starts before an older `/clear`.
 - Anthropic standby tool definitions are sent as deferred on the first request and restored after resuming a conversation that previously declared them.
 - Moved OpenAI Codex V1 (`/responses/compact`) and V2 streaming compaction instructions into a leading `model.base_instructions` developer input item while keeping non-Codex OpenAI Responses V2 compaction on standard top-level `instructions` without Codex passthrough metadata.
 - Queued messages wait for context maintenance when a Cursor tool batch yields for compaction.

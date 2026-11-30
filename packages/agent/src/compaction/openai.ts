@@ -16,6 +16,7 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
  *   with `{ summary, shortSummary? }`.
  */
 
+import { NO_AUTH_SENTINEL } from "@oh-my-pi/pi-ai/auth-retry";
 import { attach, create, Flag, ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import { getCodexAttestationHeader } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
 import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
@@ -27,6 +28,7 @@ import {
 	applyInferenceHeaders,
 	applySessionHeader,
 	resolveOpenCodeGoCacheAffinity,
+	setHeaderIfAbsent,
 } from "@oh-my-pi/pi-ai/providers/inference-headers";
 import {
 	encodeResponsesToolResultOutput,
@@ -43,15 +45,18 @@ import type {
 	Message,
 	Model,
 	ProviderSessionState,
+	SimpleStreamOptions,
 } from "@oh-my-pi/pi-ai/types";
 import {
 	dropMalformedOpenAIResponsesToolCalls,
 	getOpenAIResponsesHistoryItems,
 	getOpenAIResponsesHistoryPayload,
 	normalizeResponsesToolCallId,
+	sanitizeOpenAIResponsesNativeReplay,
 	stripOpenAIResponsesOutputOnlyStatusesForReplay,
 	truncateResponseItemId,
 } from "@oh-my-pi/pi-ai/utils";
+import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "@oh-my-pi/pi-ai/utils/blob-ref";
 import { captureOpenAIHttpError } from "@oh-my-pi/pi-ai/utils/openai-http";
 import { proxyFetch, wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
 import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
@@ -71,6 +76,7 @@ import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai
 import { prepareBedrockCompactionRequest } from "./bedrock";
 import { isOpenAiRemoteCompactionApi, remoteCompactionPolicyModel } from "./compaction-v2-streaming";
 import contextWindowTruncatedOutputPrompt from "./prompts/context-window-truncated-output.md" with { type: "text" };
+import { withResolvedHeaders } from "./request-headers";
 
 export * from "./compaction-v2-streaming";
 
@@ -651,10 +657,18 @@ export function buildOpenAiNativeHistory(
 						continue;
 					}
 					if (block.type === "image") {
+						if (block.providerFile?.provider === "openai" && block.providerFile.id) {
+							contentBlocks.push({ type: "input_image", detail: "auto", file_id: block.providerFile.id });
+							continue;
+						}
+						if (isUnresolvedBlobRef(block.url ?? block.data)) {
+							contentBlocks.push({ type: "input_text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
+							continue;
+						}
 						contentBlocks.push({
 							type: "input_image",
 							detail: "auto",
-							image_url: `data:${block.mimeType};base64,${block.data}`,
+							image_url: block.url ?? `data:${block.mimeType};base64,${block.data}`,
 						});
 					}
 				}
@@ -852,7 +866,9 @@ export function buildOpenAiNativeHistory(
 		msgIndex++;
 	}
 
-	return stripOpenAIResponsesOutputOnlyStatusesForReplay(hoistInterleavedResponsesToolBatchMessages(input));
+	return stripOpenAIResponsesOutputOnlyStatusesForReplay(
+		hoistInterleavedResponsesToolBatchMessages(sanitizeOpenAIResponsesNativeReplay(input)),
+	);
 }
 
 // ============================================================================
@@ -881,6 +897,7 @@ export async function requestOpenAiRemoteCompaction(
 		rewriteOutputs?: boolean;
 	},
 ): Promise<OpenAiRemoteCompactionResponse> {
+	model = await withResolvedHeaders(model, signal);
 	let fetchImpl: FetchImpl = transportFetch(model, opts?.fetch);
 	if (isBedrockOpenAIUrl(model.baseUrl)) {
 		({ model, apiKey, fetch: fetchImpl } = await prepareBedrockCompactionRequest(model, apiKey, opts?.fetch, signal));
@@ -924,17 +941,12 @@ export async function requestOpenAiRemoteCompaction(
 	const isAzureOpenAiResponses = (model.remoteCompaction?.api ?? model.api) === "azure-openai-responses";
 	const isCodexResponses =
 		model.provider === "openai-codex" || (model.remoteCompaction?.api ?? model.api) === "openai-codex-responses";
-	const headers: Record<string, string> = isAzureOpenAiResponses
-		? {
-				"content-type": "application/json",
-				"api-key": apiKey,
-				...model.headers,
-			}
-		: {
-				"content-type": "application/json",
-				Authorization: `Bearer ${apiKey}`,
-				...model.headers,
-			};
+	const headers: Record<string, string> = { "content-type": "application/json", ...model.headers };
+	if (isAzureOpenAiResponses) {
+		setHeaderIfAbsent(headers, "api-key", apiKey);
+	} else if (apiKey !== NO_AUTH_SENTINEL) {
+		setHeaderIfAbsent(headers, "Authorization", `Bearer ${apiKey}`);
+	}
 	// Same gate as the V2 request, against the request this compaction actually
 	// sends. Azure keeps its plain header shape (V2 skips the cascade there too).
 	// Only an EXPLICIT prompt-cache key feeds the affinity; the sessionId-derived
@@ -1062,16 +1074,21 @@ export async function requestOpenAiRemoteCompaction(
  * HTTP 400 `"'messages' is required"`, compaction silently fell back to
  * local summarization, and context grew unbounded.
  *
- * When `context.model` is provided the chat-completions body is tagged with
- * that model's wire id (llama.cpp requires the field) and `context.apiKey` is
- * forwarded as `Authorization: Bearer`. Callers wrap this in `withAuth` so
- * 401s force-refresh through the standard credential rotation policy.
+ * Chat Completions endpoints receive the model's wire ID and request headers.
+ * Other summarizers receive no model credentials. The payload hook can
+ * inspect or replace the body for either endpoint shape.
  */
 export async function requestRemoteCompaction(
 	endpoint: string,
 	request: RemoteCompactionRequest,
 	signal?: AbortSignal,
-	opts?: { fetch?: FetchImpl; timeoutMs?: number; model?: Model; apiKey?: string },
+	opts?: {
+		fetch?: FetchImpl;
+		timeoutMs?: number;
+		model?: Model;
+		apiKey?: string;
+		onPayload?: SimpleStreamOptions["onPayload"];
+	},
 ): Promise<RemoteCompactionResponse> {
 	let endpointPath = endpoint;
 	try {
@@ -1082,11 +1099,16 @@ export async function requestRemoteCompaction(
 	const isChatCompletions = /\/chat\/completions\/?$/.test(endpointPath);
 	const headers: Record<string, string> = { "content-type": "application/json" };
 	if (isChatCompletions) {
-		if (opts?.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
-		if (opts?.model?.headers) Object.assign(headers, opts.model.headers);
+		if (opts?.model) {
+			const model = await withResolvedHeaders(opts.model, signal);
+			Object.assign(headers, model.headers);
+		}
+		if (opts?.apiKey && opts.apiKey !== NO_AUTH_SENTINEL) {
+			setHeaderIfAbsent(headers, "Authorization", `Bearer ${opts.apiKey}`);
+		}
 	}
 
-	const body: Record<string, unknown> = isChatCompletions
+	const body = isChatCompletions
 		? {
 				model: opts?.model ? resolveOpenAiCompactModel(opts.model) : undefined,
 				messages: [
@@ -1097,12 +1119,16 @@ export async function requestRemoteCompaction(
 				max_tokens: request.maxTokens,
 			}
 		: { systemPrompt: request.systemPrompt, prompt: request.prompt, maxTokens: request.maxTokens };
+	const replacement = await opts?.onPayload?.(body, opts.model, signal);
+	signal?.throwIfAborted();
 
-	const fetchImpl = opts?.model ? transportFetch(opts.model, opts.fetch) : wrapFetchForProxy(opts?.fetch ?? proxyFetch());
+	const fetchImpl = opts?.model
+		? transportFetch(opts.model, opts.fetch)
+		: wrapFetchForProxy(opts?.fetch ?? proxyFetch());
 	const response = await fetchImpl(endpoint, {
 		method: "POST",
 		headers,
-		body: stringifyJson(body),
+		body: stringifyJson(replacement === undefined ? body : replacement),
 		signal: ptree.combineSignals(signal, opts?.timeoutMs ?? REMOTE_COMPACTION_TIMEOUT_MS),
 	});
 

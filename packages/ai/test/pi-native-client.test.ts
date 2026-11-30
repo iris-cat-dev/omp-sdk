@@ -12,6 +12,7 @@ import type {
 	Model,
 	ModelSpec,
 	ProviderResponseMetadata,
+	SimpleStreamOptions,
 } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 
@@ -276,10 +277,7 @@ describe("streamPiNative request shape", () => {
 		expect(body.options.headers).toEqual({ "user-agent": "from-caller" });
 	});
 
-	it("strips non-wire fields (signal, apiKey, fetch, callbacks) from `options`", async () => {
-		// `apiKey` must ride in the Authorization header, never the body — sending
-		// it twice would let a logged request leak the gateway bearer. The other
-		// fields are non-serializable function/runtime handles.
+	it("sends only pi-native wire options, keeping runtime and replay data local", async () => {
 		const captured: { init?: RequestInit } = {};
 		let responseMetadata: ProviderResponseMetadata | undefined;
 		const fetchImpl: FetchImpl = (async (_input, init) => {
@@ -294,6 +292,15 @@ describe("streamPiNative request shape", () => {
 		}) as FetchImpl;
 
 		const controller = new AbortController();
+		const wireOptions = {
+			maxTokens: 1024,
+			temperature: 0,
+			statefulResponses: false,
+			streamIdleTimeoutMs: 0,
+			anthropicPrefixMismatchBehavior: "error",
+			include: ["reasoning.encrypted_content"],
+			taskBudget: { type: "tokens", total: 2048 },
+		} satisfies SimpleStreamOptions;
 		const stream = streamPiNative(fakeModel(), baseContext, {
 			apiKey: "gw-bearer",
 			fetch: fetchImpl,
@@ -306,20 +313,24 @@ describe("streamPiNative request shape", () => {
 			},
 			onSseEvent: () => undefined,
 			providerSessionState: new Map(),
-			maxTokens: 1024,
+			providerOptions: { region: "eu" },
+			cwd: "/repo",
+			fallbackCreditRedemption: {
+				token: "local-credit",
+				params: {
+					model: "claude-fable-5-1",
+					messages: [{ role: "user", content: "prior request" }],
+					max_tokens: 1024,
+					stream: true,
+				},
+				expiresAt: 60_000,
+			},
+			...wireOptions,
 		});
 		await stream.result();
 
 		const body = JSON.parse(captured.init?.body as string);
-		expect("apiKey" in body.options).toBe(false);
-		expect("signal" in body.options).toBe(false);
-		expect("fetch" in body.options).toBe(false);
-		expect("onPayload" in body.options).toBe(false);
-		expect("onResponse" in body.options).toBe(false);
-		expect("onSseEvent" in body.options).toBe(false);
-		expect("providerSessionState" in body.options).toBe(false);
-		// And the legitimate options survive
-		expect(body.options.maxTokens).toBe(1024);
+		expect(body.options).toEqual(wireOptions);
 		expect(responseMetadata).toMatchObject({
 			status: 200,
 			requestId: "gateway-request-id",
@@ -344,19 +355,24 @@ describe("streamPiNative request shape", () => {
 		expect(captured.url).toBe("http://llm-gateway.internal:4000/v1/pi/stream");
 	});
 
-	it("forwards `model.headers` and lets a caller-supplied Authorization win", async () => {
-		const captured: { init?: RequestInit } = {};
-		const fetchImpl: FetchImpl = (async (_input, init) => {
+	it("posts to a custom endpoint base path and preserves model Authorization", async () => {
+		const captured: { url?: string; init?: RequestInit } = {};
+		const fetchImpl: FetchImpl = (async (input, init) => {
+			captured.url = String(input);
 			captured.init = init;
 			return fakeResponse([{ type: "done", reason: "stop", message: baseAssistant() }]);
 		}) as FetchImpl;
 
 		await streamPiNative(
-			fakeModel({ headers: { "x-omp-slot": "robomp-1", Authorization: "Bearer model-wins" } }),
+			fakeModel({
+				baseUrl: "http://127.0.0.1:4173/tenant/gateway/",
+				headers: { "x-omp-slot": "robomp-1", Authorization: "Bearer model-wins" },
+			}),
 			baseContext,
 			{ apiKey: "options-loses", fetch: fetchImpl },
 		).result();
 
+		expect(captured.url).toBe("http://127.0.0.1:4173/tenant/gateway/v1/pi/stream");
 		const headers = captured.init?.headers as Record<string, string>;
 		expect(headers["x-omp-slot"]).toBe("robomp-1");
 		expect(headers.Authorization).toBe("Bearer model-wins");

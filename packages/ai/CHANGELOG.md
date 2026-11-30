@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- Resumed Responses and Codex conversations no longer resend output-only metadata, and unavailable stored images no longer produce invalid OpenAI or Cursor requests.
+- Native gateway requests send only provider-facing tool specs and supported wire options, keeping tool instance state and host-only options local.
 - OpenAI explicit prompt caching keeps stable markers across user turns and tool-output batches, including freeform tool results.
 - Codex sends `session-id` without legacy underscore headers and reads sticky routing metadata from both WebSocket event names; the gateway accepts both inbound header spellings.
 - Cancelled model requests stop before dispatch. OpenAI streaming distinguishes retryable in-band errors from HTTP responses on which transport retries already ran out.

@@ -17,6 +17,7 @@ import {
 	seedApiKeyResolver,
 	streamSimple,
 	stripSchemaDescriptions,
+	type Tool,
 	type ToolCallProviderMetadata,
 	type ToolChoice,
 	type ToolResultMessage,
@@ -1057,28 +1058,38 @@ export function normalizeTools(tools: AgentContext["tools"], options: NormalizeT
 	const injectIntent = options.injectIntent && process.env.PI_NO_INTENT !== "1";
 	return tools?.map(t => {
 		const intentMode = resolveIntentMode(t.intent);
-		const doInjectIntent =
-			injectIntent && intentMode !== "omit" && !schemaDefinesProperty(toolWireSchema(t), INTENT_FIELD);
+		const wire = toolWireSchema(t);
+		const doInjectIntent = injectIntent && intentMode !== "omit" && !schemaDefinesProperty(wire, INTENT_FIELD);
 		// When the full catalog is rendered into the system prompt, ship the tool
 		// specs without their descriptions (top-level + nested schema annotations)
 		// so they are not duplicated on the wire. Strip the STABLE wire schema (the
 		// memoized `stripSchemaDescriptions` result is reused across requests), then
 		// re-inject `i` (without its hint, which `describeIntent: false` omits) so
 		// intent tracing keeps the field while no descriptions ride the wire.
-		if (pruneDescriptions) {
-			const stripped = stripSchemaDescriptions(toolWireSchema(t));
-			const parameters = (
-				doInjectIntent ? memoizedInjectIntentIntoSchema(stripped, intentMode, false) : stripped
-			) as TSchema;
-			return { ...t, parameters, description: "" };
+		const schema = pruneDescriptions ? stripSchemaDescriptions(wire) : wire;
+		const parameters = (
+			doInjectIntent ? memoizedInjectIntentIntoSchema(schema, intentMode, !pruneDescriptions) : schema
+		) as TSchema;
+		const spec = toolSpec(t, parameters, pruneDescriptions ? "" : (t.description ?? ""));
+		if (!pruneDescriptions) {
+			const examplesBlock = renderToolExamples(spec, doInjectIntent ? INTENT_FIELD : undefined);
+			if (examplesBlock) spec.description += `\n\n${examplesBlock}`;
 		}
-		const wire = toolWireSchema(t);
-		const parameters = (doInjectIntent ? memoizedInjectIntentIntoSchema(wire, intentMode, true) : wire) as TSchema;
-		const description = t.description ?? "";
-		const examplesBlock = renderToolExamples({ ...t, parameters }, doInjectIntent ? INTENT_FIELD : undefined);
-		const finalDescription = examplesBlock ? `${description}\n\n${examplesBlock}` : description;
-		return { ...t, parameters, description: finalDescription };
+		return spec;
 	});
+}
+
+/** Project only provider-visible fields; pi-native and proxy serialize the whole context. */
+function toolSpec(t: AgentTool, parameters: TSchema, description: string): Tool {
+	const { name, strict, deferLoading, customFormat, customWireName, native, examples } = t;
+	const spec: Tool = { name, description, parameters };
+	if (strict !== undefined) spec.strict = strict;
+	if (deferLoading !== undefined) spec.deferLoading = deferLoading;
+	if (customFormat !== undefined) spec.customFormat = customFormat;
+	if (customWireName !== undefined) spec.customWireName = customWireName;
+	if (native !== undefined) spec.native = native;
+	if (examples !== undefined) spec.examples = examples;
+	return spec;
 }
 
 function resolveIntentMode(intent: AgentTool["intent"]): "require" | "optional" | "omit" {

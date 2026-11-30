@@ -2497,6 +2497,109 @@ describe("requestOpenAiRemoteCompaction timeout", () => {
 	});
 });
 
+describe("Responses compaction replays stored history", () => {
+	test.each(["v1", "v2", "codex"] as const)("%s sends replayable history and fresh gateway headers", async route => {
+		const isV1 = route === "v1";
+		const isCodex = route === "codex";
+		const model: Model = {
+			...makeOpenAiModel({
+				baseUrl: isCodex ? "https://gateway.example.test/backend-api" : "https://gateway.example.test/v1",
+				remoteCompaction: { enabled: true, v2StreamingEnabled: !isV1 },
+				input: ["text", "image"],
+			}),
+			...(isCodex && { api: "openai-codex-responses" as const, provider: "openai-codex", preferWebsockets: false }),
+			resolveHeaders: async () => ({ authorization: "Bearer gateway-token", "x-gateway-token": "current" }),
+		};
+		const blob = `blob:sha256:${"a".repeat(64)}`;
+		const url = "https://public.example.test/available.png";
+		const compactionItem = { type: "compaction", encrypted_content: "prior-state", created_by: null };
+		const replacementHistory = [
+			{
+				type: "message",
+				role: "user",
+				content: [
+					{ type: "input_image", image_url: blob, detail: "auto" },
+					{ type: "input_image", image_url: url, detail: "auto" },
+				],
+			},
+			{
+				type: "shell_call_output",
+				call_id: "call_earlier",
+				created_by: "server",
+				output: [{ stdout: "kept output", stderr: "", outcome: { type: "exit", exit_code: 0 }, created_by: null }],
+			},
+			compactionItem,
+		];
+		const preparation: CompactionPreparation = {
+			firstKeptEntryId: "kept",
+			messagesToSummarize: [{ role: "user", content: "next question", timestamp: 1 }],
+			turnPrefixMessages: [],
+			recentMessages: [{ role: "user", content: "kept question", timestamp: 2 }],
+			isSplitTurn: false,
+			tokensBefore: 100_000,
+			fileOps: createFileOps(),
+			settings: { ...DEFAULT_COMPACTION_SETTINGS, remoteStreamingV2Enabled: !isV1 },
+			previousPreserveData: {
+				openaiRemoteCompaction: {
+					provider: model.provider,
+					replacementHistory,
+					...(isV1 ? { compactionItem } : { version: "v2", usedTokens: 1200 }),
+				},
+			},
+		};
+		const requests: Array<{
+			input: Array<Record<string, unknown>>;
+			authorization: string | null;
+			gatewayToken: string | null;
+			path: string;
+		}> = [];
+		const fetch: FetchImpl = async (input, init) => {
+			const body = JSON.parse(String(init?.body));
+			requests.push({
+				input: body.input,
+				authorization: new Headers(init?.headers).get("authorization"),
+				gatewayToken: new Headers(init?.headers).get("x-gateway-token"),
+				path: new URL(String(input)).pathname,
+			});
+			const item = { type: "compaction", encrypted_content: "new-state", created_by: null };
+			return isV1
+				? Response.json({ output: [item] })
+				: sseResponse([
+						{ type: "response.output_item.done", output_index: 0, item },
+						{
+							type: "response.completed",
+							response: { usage: { input_tokens: 100, output_tokens: 1, total_tokens: 101 } },
+						},
+					]);
+		};
+		const result = await compact(preparation, model, "test-key", undefined, undefined, { fetch });
+		expect(requests).toHaveLength(1);
+		const sent = requests[0]!;
+		expect(sent.path).toEndWith(isV1 ? "/responses/compact" : "/responses");
+		expect(sent.gatewayToken).toBe("current");
+		// Native Codex owns the OAuth bearer; generic OpenAI routes honor the explicit gateway bearer.
+		expect(sent.authorization).toBe(isCodex ? "Bearer test-key" : "Bearer gateway-token");
+		expect(sent.input.find(item => item.encrypted_content === "prior-state")).toEqual({
+			type: "compaction",
+			encrypted_content: "prior-state",
+		});
+		expect(sent.input.find(item => item.type === "shell_call_output")?.output).toEqual([
+			{ stdout: "kept output", stderr: "", outcome: { type: "exit", exit_code: 0 } },
+		]);
+		const wire = JSON.stringify(sent.input);
+		expect(wire).not.toContain("created_by");
+		expect(wire).not.toContain(blob);
+		expect(wire).toContain(url);
+		expect(wire).toContain("unresolved blob reference");
+		expect(compactionItem).toHaveProperty("created_by", null);
+		if (!isV1) {
+			const saved = JSON.stringify(getCompactionV2PreserveData(result.preserveData)?.replacementHistory);
+			expect(saved).toContain(url);
+			expect(saved).not.toContain(blob);
+		}
+	});
+});
+
 describe("requestRemoteCompaction wire formats", () => {
 	test("uses OpenAI chat completions format for /chat/completions endpoints", async () => {
 		const model = buildModel({

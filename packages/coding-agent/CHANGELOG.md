@@ -46,6 +46,9 @@
 
 ### Fixed
 
+- Fixed models registered by extensions now inherit the provider's configured transport, including after model registry refreshes.
+- Manual and automatic generic remote compaction honor the session's `before_provider_request` extension hook.
+- Cursor session context usage no longer double-counts tool results already included by the provider, including after reopening the session.
 - Model switches retire the affected provider connections without closing an active turn. Empty-response retries stay on their original provider session.
 - An exhausted HTTP transport retry budget can advance a configured model fallback without replaying the failed route. Anthropic signed-content rejections surface without retry, credential rotation, fallback, or automatic compaction.
 - Fixed prompt authentication reporting retained OAuth credentials as missing when refresh fails, including network timeouts and region denial; preserve the original refresh cause and remove database-creation guidance from missing-key errors.

@@ -4,6 +4,7 @@ import {
 	findTranscriptUsageAnchor,
 	isTranscriptUsageAnchor,
 	type SessionMessageEntry,
+	usageTailStart,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantMessage, Model, ProviderResponseMetadata, Usage } from "@oh-my-pi/pi-ai";
 import { isRecord } from "@oh-my-pi/pi-utils";
@@ -346,7 +347,7 @@ export class SessionStatsTracker {
 				correctedPromptTokens(anchorAssistant),
 				anchorAssistant.contextSnapshot ?? current,
 				current,
-				anchorIndex + 1,
+				usageTailStart(activeMessages, anchorIndex),
 				activeMessages,
 				pendingTokens,
 			);
@@ -369,7 +370,7 @@ export class SessionStatsTracker {
 					correctedPromptTokens(liveAnchor.message),
 					liveAnchor.message.contextSnapshot ?? current,
 					current,
-					liveAnchor.index + 1,
+					usageTailStart(activeMessages, liveAnchor.index),
 					activeMessages,
 					pendingTokens,
 				);

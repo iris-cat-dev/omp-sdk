@@ -40,6 +40,7 @@ import {
 import { $env, isUnexpectedSocketCloseMessage, logger, ptree, stringifyJson } from "@oh-my-pi/pi-utils";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";
 import { prepareBedrockCompactionRequest } from "./bedrock";
+import { withResolvedHeaders } from "./request-headers";
 
 // ============================================================================
 // Types & Configuration
@@ -284,6 +285,7 @@ export async function requestCompactionV2Streaming(
 		preferWebsockets?: boolean;
 	},
 ): Promise<CompactionV2Response> {
+	model = await withResolvedHeaders(model, signal);
 	let fetchImpl: FetchImpl = transportFetch(model, options?.fetch);
 	if (isBedrockOpenAIUrl(model.baseUrl)) {
 		({

@@ -185,6 +185,7 @@ import {
 import { classifyJsonPrefix } from "@oh-my-pi/pi-utils/json-parse";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import * as AIError from "../error";
+import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import type {
 	Api,
@@ -6540,11 +6541,7 @@ function extractUserMessageText(msg: Message): string {
 	if (msg.role !== "user" && msg.role !== "developer") return "";
 	const content = msg.content;
 	if (typeof content === "string") return content.trim();
-	const text = content
-		.filter((c): c is TextContent => c.type === "text")
-		.map(c => c.text)
-		.join("\n");
-	return text.trim();
+	return extractText(content).trim();
 }
 
 function hasUserMessageImages(msg: Message): boolean {
@@ -6569,6 +6566,8 @@ function buildCursorRootPromptContent(content: string | (TextContent | ImageCont
 			if (text) {
 				parts.push({ type: "text", text });
 			}
+		} else if (isUnresolvedBlobRef(item.data)) {
+			parts.push({ type: "text", text: UNRESOLVED_BLOB_IMAGE_PLACEHOLDER });
 		} else {
 			parts.push({ type: "image", image: `data:${item.mimeType};base64,${item.data}`, mediaType: item.mimeType });
 		}
@@ -7173,7 +7172,7 @@ function createCursorUserMessage(
 
 function extractImages(content: (TextContent | ImageContent)[]) {
 	return content
-		.filter((item): item is ImageContent => item.type === "image")
+		.filter((item): item is ImageContent => item.type === "image" && !isUnresolvedBlobRef(item.data))
 		.map(image =>
 			create(SelectedImageSchema, {
 				uuid: crypto.randomUUID(),
@@ -7593,8 +7592,11 @@ function hasImages(content: (TextContent | ImageContent)[]): boolean {
 	return content.some(item => item.type === "image");
 }
 function extractText(content: (TextContent | ImageContent)[]): string {
-	return content
-		.filter((c): c is TextContent => c.type === "text")
-		.map(c => c.text)
-		.join("\n");
+	let text = "";
+	for (const item of content) {
+		const part =
+			item.type === "text" ? item.text : isUnresolvedBlobRef(item.data) ? UNRESOLVED_BLOB_IMAGE_PLACEHOLDER : "";
+		if (part) text += text ? `\n${part}` : part;
+	}
+	return text;
 }

@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { convertCodexResponsesMessages } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import type { AssistantMessage, Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
@@ -87,4 +88,47 @@ it("replays frozen caller-owned function calls without mutating them", () => {
 	expect(input).toContainEqual(expect.objectContaining({ call_id: "call_ok", arguments: '{"a":1}' }));
 	const badCall = input.find(item => item.type === "function_call" && item.call_id === "call_bad");
 	expect(JSON.parse(String(badCall?.arguments))).toMatchObject({ __rawJson: '{"a":' });
+});
+
+it("resumes Responses and Codex chat without leaking output metadata or dropping user tool arguments", () => {
+	const codexModel: Model<"openai-codex-responses"> = {
+		...model,
+		api: "openai-codex-responses",
+		provider: "openai-codex",
+		remoteCompaction: undefined,
+	};
+	for (const target of [model, codexModel] as const) {
+		const shellEntry = Object.freeze({ stdout: "kept", stderr: "", created_by: null });
+		const history = {
+			role: "user" as const,
+			content: "stored summary",
+			timestamp: 1,
+			providerPayload: {
+				type: "openaiResponsesHistory" as const,
+				provider: target.provider,
+				items: [
+					{ type: "function_call", name: "find", call_id: "call_find", arguments: '{"created_by":"Alice"}' },
+					{ type: "function_call_output", call_id: "call_find", output: "found", created_by: "service" },
+					{ type: "shell_call_output", call_id: "call_shell", output: [shellEntry] },
+					{ type: "compaction", encrypted_content: "kept-state", created_by: null },
+				],
+			},
+		};
+		const context = { messages: [history, { role: "user" as const, content: "continue", timestamp: 2 }] };
+		const input =
+			target.api === "openai-codex-responses"
+				? convertCodexResponsesMessages(target, context)
+				: buildParams(target, context, undefined, undefined).params.input;
+		expect(Array.isArray(input) && input.find(item => item.type === "compaction")).toEqual({
+			type: "compaction",
+			encrypted_content: "kept-state",
+		});
+		expect(Array.isArray(input) && input.find(item => item.type === "shell_call_output")).toMatchObject({
+			output: [{ stdout: "kept", stderr: "" }],
+		});
+		const serialized = JSON.stringify(input);
+		expect(serialized).not.toContain('"created_by":');
+		expect(serialized).toContain('{\\"created_by\\":\\"Alice\\"}');
+		expect(shellEntry).toHaveProperty("created_by", null);
+	}
 });

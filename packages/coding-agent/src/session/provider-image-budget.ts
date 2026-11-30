@@ -14,6 +14,7 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import { reachesBudgetedHost } from "@oh-my-pi/pi-ai";
 import { decodeDataUri } from "@oh-my-pi/pi-ai/providers/openai-data-uri";
+import { isUnresolvedBlobRef } from "@oh-my-pi/pi-ai/utils/blob-ref";
 import { resolveFactoryDroidPolicy } from "@oh-my-pi/pi-catalog/compat/factory-droid";
 import { resolveInlineImageByteBudget, resolveRequestBodyByteLimit } from "@oh-my-pi/pi-catalog/compat/request-size";
 import { isRecord } from "@oh-my-pi/pi-utils";
@@ -21,13 +22,12 @@ import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { capFrameDataBytes, frameDataBytesBudget, providerImageBudget } from "@oh-my-pi/snapcompact";
 import { supportsRemoteImageUrls } from "../blob-broker/context-images";
 import { imageDecodeFailureReason } from "@oh-my-pi/pi-tui/chat/image-loading";
-import { parseBlobRef } from "./blob-store";
 
 const MISSING_IMAGE_TEXT = "[image unavailable: persisted attachment file is missing]";
 
 /** Hydration leaves missing refs intact for restoration; only the outbound view becomes text. */
 function missingImageRef(value: unknown): boolean {
-	return typeof value === "string" && parseBlobRef(value) !== null;
+	return typeof value === "string" && isUnresolvedBlobRef(value);
 }
 
 function replaceMissingNativePart(part: unknown): Record<string, unknown> | undefined {
@@ -77,7 +77,8 @@ export function replaceMissingPersistedImages(message: Message): Message {
 		let content: typeof message.content | undefined;
 		for (let index = 0; index < message.content.length; index++) {
 			const part = message.content[index];
-			if (part.type !== "image" || (!missingImageRef(part.data) && !missingImageRef(part.url))) continue;
+			if (part.type !== "image" || !missingImageRef(part.url ?? (part.providerFile ? undefined : part.data)))
+				continue;
 			content ??= message.content.slice();
 			content[index] = { type: "text", text: MISSING_IMAGE_TEXT };
 		}
@@ -431,6 +432,7 @@ const IMAGE_DECODE_CACHE_MAX_ENTRIES = 512;
 const imageDecodeFailures = new LRUCache<string, string | null>({ max: IMAGE_DECODE_CACHE_MAX_ENTRIES });
 
 async function unreadableImageReason(image: ImageContent): Promise<string | null> {
+	if (isUnresolvedBlobRef(image.data)) return "unresolved blob reference";
 	const key = `${image.mimeType}:${image.data.length}:${String(runtime.hash(image.data))}`;
 	const cached = imageDecodeFailures.get(key);
 	if (cached !== undefined) return cached;

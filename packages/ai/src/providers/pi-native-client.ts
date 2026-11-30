@@ -38,24 +38,58 @@ import {
 import { notifyProviderResponse } from "../utils/provider-response";
 
 /**
- * Fields that must not cross the wire — either non-serializable (functions,
- * `AbortSignal`, the provider-session `Map`) or server-controlled
- * (`apiKey`, which the gateway injects from its own credential store; the
- * client's `apiKey` is the gateway *bearer*, sent in the `Authorization`
- * header rather than the request body).
+ * Options accepted by the pi-native wire protocol, including caller controls
+ * understood by newer gateways and Desktop's custom endpoints. Keep this list
+ * client-side so the portable transport does not load the gateway server.
  */
-const NON_WIRE_KEYS = new Set<keyof SimpleStreamOptions>([
-	"signal",
-	"apiKey",
-	"fetch",
-	"onPayload",
-	"onResponse",
-	"onSseEvent",
-	"execHandlers",
-	"cursorExecHandlers",
-	"cursorOnToolResult",
-	"providerSessionState",
-]);
+const WIRE_OPTION_KEYS = {
+	temperature: true,
+	topP: true,
+	topK: true,
+	minP: true,
+	presencePenalty: true,
+	frequencyPenalty: true,
+	repetitionPenalty: true,
+	stopSequences: true,
+	maxTokens: true,
+	reasoning: true,
+	disableReasoning: true,
+	forceReasoningOff: true,
+	hideThinkingSummary: true,
+	thinkingBudgets: true,
+	toolChoice: true,
+	taskBudget: true,
+	include: true,
+	anthropicCompaction: true,
+	anthropicPrefixMismatchBehavior: true,
+	sessionId: true,
+	promptCacheKey: true,
+	promptCache: true,
+	statefulResponses: true,
+	acceptEmptyResponse: true,
+	loopGuard: true,
+	headers: true,
+	userProfileId: true,
+	initiatorOverride: true,
+	metadata: true,
+	requestMetadata: true,
+	serviceTier: true,
+	openrouterVariant: true,
+	cacheRetention: true,
+	storeResponses: true,
+	cachedContent: true,
+	guardrailIdentifier: true,
+	guardrailVersion: true,
+	guardrailTrace: true,
+	kimiApiFormat: true,
+	syntheticApiFormat: true,
+	preferWebsockets: true,
+	maxHttpAttempts: true,
+	maxRetryDelayMs: true,
+	streamFirstEventTimeoutMs: true,
+	streamIdleTimeoutMs: true,
+} satisfies Partial<Record<keyof SimpleStreamOptions, true>>;
+
 const PI_NATIVE_STREAM_IDLE_TIMEOUT_ERROR = "pi-native stream stalled while waiting for the next event";
 const PI_NATIVE_STREAM_FIRST_EVENT_TIMEOUT_ERROR = "pi-native stream timed out while waiting for the first event";
 
@@ -64,13 +98,14 @@ function isPiNativeProgressEvent(event: unknown): boolean {
 	return event.type !== "start";
 }
 
+// `apiKey` is the gateway bearer and belongs in Authorization, never in the body.
 function buildWireOptions(options: SimpleStreamOptions | undefined): Record<string, unknown> {
 	if (!options) return {};
 	const wire: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(options)) {
-		if (v === undefined) continue;
-		if (NON_WIRE_KEYS.has(k as keyof SimpleStreamOptions)) continue;
-		wire[k] = v;
+	for (const key in options) {
+		if (!Object.hasOwn(WIRE_OPTION_KEYS, key) || !Object.hasOwn(options, key)) continue;
+		const value: unknown = Reflect.get(options, key);
+		if (value !== undefined) wire[key] = value;
 	}
 	return wire;
 }
