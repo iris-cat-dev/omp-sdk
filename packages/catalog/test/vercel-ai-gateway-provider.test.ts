@@ -2,6 +2,23 @@ import { describe, expect, test } from "bun:test";
 import { vercelAiGatewayModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 
 describe("Vercel AI Gateway provider", () => {
+	test.each([401, 403])("only retries the public directory on a 401 (HTTP %d)", async status => {
+		const authorizations: Array<string | null> = [];
+		const options = vercelAiGatewayModelManagerOptions({
+			apiKey: "revoked",
+			fetch: async (_input, init) => {
+				const authorization = new Headers(init?.headers).get("Authorization");
+				authorizations.push(authorization);
+				return authorization
+					? new Response("rejected key", { status })
+					: Response.json({ data: [{ id: "google/gemini-4-neon", tags: ["tool-use"] }] });
+			},
+		});
+		const models = await options.fetchDynamicModels?.();
+		expect(models?.map(model => model.id) ?? null).toEqual(status === 401 ? ["google/gemini-4-neon"] : null);
+		expect(authorizations).toEqual(status === 401 ? ["Bearer revoked", null] : ["Bearer revoked"]);
+	});
+
 	test("caps meta/muse-spark-1.2-contributor output allowance to 131072 while preserving context window", async () => {
 		// Vercel currently reports both context_window and max_tokens as 1M for the
 		// contributor model, which makes Anthropic messages requests fail with 400

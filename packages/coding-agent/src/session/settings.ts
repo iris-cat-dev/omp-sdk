@@ -753,7 +753,7 @@ export const cfgRetryMaxDelayMs = register({
 		group: "Retry & Fallback",
 		label: "Max Retry Delay",
 		description:
-			"Maximum wait between retries, in ms. When the provider asks us to wait longer than this and no credential or model fallback succeeds, the request fails fast instead of sleeping (e.g. 3-hour Anthropic rate-limit windows). 0 disables the ceiling — to let the session auto-resume through provider-stated quota resets.",
+			"Maximum wait between attempts, in ms. The session can wait for a provider-stated reset within this limit. 0 disables the ceiling. Billing refusals with no reset surface immediately after fallback attempts.",
 	},
 });
 
@@ -766,7 +766,7 @@ export const cfgRetryWaitForUsageReset = register({
 		group: "Retry & Fallback",
 		label: "Wait For Usage Reset",
 		get description() {
-			return `When a provider reports usage-limit exhaustion with a reset time (5-hour or weekly quota windows on any provider), sleep until the reset instead of failing fast past retry.maxDelayMs. Waits are abortable (${formatKeyHint("escape")}) but also hold subagents, so leave off for unattended runs.`;
+			return `Let provider-stated quota resets exceed retry.maxDelayMs (e.g. 5-hour or weekly windows). Billing refusals still fail once fallbacks are exhausted. Waits are abortable (${formatKeyHint("escape")}) but also hold subagents, so leave off for unattended runs.`;
 		},
 	},
 });

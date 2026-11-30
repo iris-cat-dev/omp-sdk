@@ -374,6 +374,9 @@ type RetryPolicyOptions = {
 };
 
 type UsageLimitOutcome = {
+	provider: string;
+	modelId: string;
+	storeEpoch: string;
 	switchedCredential: boolean;
 	retryAfterMs: number;
 	retryAtMs: number | undefined;
@@ -830,34 +833,54 @@ export class TurnRecovery {
 		let recorded = this.#usageLimitOutcomes.get(message);
 		if (!recorded) {
 			const errorMessage = message.errorMessage || "Unknown error";
-			const parsedRetryAfterMs = this.#parseRetryAfterMsFromError(errorMessage);
+			// The selected model may have changed while this request was in flight.
+			const attributed =
+				message.provider === activeModel.provider && message.model === activeModel.id
+					? activeModel
+					: (this.#host.modelRegistry.find(message.provider, message.model) ?? activeModel);
+			const parsedRetryAfterMs = this.#parseRetryAfterMsFromError(errorMessage, attributed.provider);
 			const retryAfterMs = parsedRetryAfterMs ?? calculateRateLimitBackoffMs(parseRateLimitReason(errorMessage));
+			const auth = this.#host.modelRegistry.authStorage;
+			const storeEpoch = message.credentialStoreEpoch ?? auth.credentialStoreEpoch;
 			recorded = (async (): Promise<UsageLimitOutcome> => {
-				const outcome = await this.#host.modelRegistry.authStorage.limits.markReached(
-					activeModel.provider,
-					this.#host.sessionId(),
-					{
-						retryAfterMs,
-						// Provider-stated timing only when the error text parsed;
-						// the 30-minute fallback is a guess.
-						providerTimed: parsedRetryAfterMs !== undefined,
-						baseUrl: activeModel.baseUrl,
-						modelId: activeModel.id,
-					},
-				);
+				// A retired or foreign store can reuse row IDs. Never block a row
+				// in the current store (even by affinity) for that request.
+				const outcome =
+					storeEpoch === auth.credentialStoreEpoch
+						? await auth.limits.markReached(attributed.provider, this.#host.sessionId(), {
+								retryAfterMs,
+								providerTimed: parsedRetryAfterMs !== undefined,
+								baseUrl: attributed.baseUrl,
+								modelId: attributed.id,
+								credentialId: message.credentialId,
+							})
+						: undefined;
 				return {
-					switchedCredential: outcome.switched,
+					provider: attributed.provider,
+					modelId: attributed.id,
+					storeEpoch,
+					switchedCredential: outcome?.switched === true,
 					retryAfterMs,
-					retryAtMs: outcome.retryAtMs,
-					blockedUntilMs: outcome.blockedUntilMs,
-					priorBlockedUntilMs: outcome.priorBlockedUntilMs,
-					priorBlockedUntilTimed: outcome.priorBlockedUntilTimed,
-					reportResetAtMs: outcome.reportResetAtMs,
+					retryAtMs: outcome?.retryAtMs,
+					blockedUntilMs: outcome?.blockedUntilMs,
+					priorBlockedUntilMs: outcome?.priorBlockedUntilMs,
+					priorBlockedUntilTimed: outcome?.priorBlockedUntilTimed,
+					reportResetAtMs: outcome?.reportResetAtMs,
 				};
 			})();
 			this.#usageLimitOutcomes.set(message, recorded);
 		}
-		return (await recorded).switchedCredential;
+		const outcome = await recorded;
+		return outcome.switchedCredential && this.#usageLimitOutcomeApplies(outcome, this.#host.model());
+	}
+
+	#usageLimitOutcomeApplies(outcome: UsageLimitOutcome, model: Model | undefined): boolean {
+		const auth = this.#host.modelRegistry.authStorage;
+		return (
+			model?.provider === outcome.provider &&
+			outcome.storeEpoch === auth.credentialStoreEpoch &&
+			auth.usageLimitBlockCoversModel(outcome.provider, outcome.modelId, model.id)
+		);
 	}
 
 	/** Prompts after transient overlap with a prior agent run. `onClaimed` fires synchronously
@@ -2584,12 +2607,12 @@ export class TurnRecovery {
 		return true;
 	}
 
-	#parseRetryAfterMsFromError(errorMessage: string): number | undefined {
+	#parseRetryAfterMsFromError(errorMessage: string, provider = this.#host.model()?.provider): number | undefined {
 		// Single call into the provider-aware parser: it merges every supported
 		// form (account resets, retry-after-ms, legacy retry-after /
 		// x-ratelimit-reset text) by longest-wins, so a shorter reset phrase
 		// can never shadow a longer retry signal carried in the same message.
-		return extractProviderRetryHint(this.#host.model()?.provider, errorMessage);
+		return extractProviderRetryHint(provider, errorMessage);
 	}
 
 	/**
@@ -2672,11 +2695,18 @@ export class TurnRecovery {
 			(message.errorStatus === 429 || rateLimitReason === "RATE_LIMIT_EXCEEDED");
 		const staleOpenAIResponsesReplayError = AIError.is(id, AIError.Flag.StaleResponsesItem);
 		const accountPolicyDenial = AIError.is(id, AIError.Flag.AccountPolicy);
-		const recordedUsageLimitOutcome = await this.#usageLimitOutcomes.get(message);
-		const parsedRetryAfterMs = this.#parseRetryAfterMsFromError(errorMessage);
-		let delayMs = staleOpenAIResponsesReplayError
+		let recordedUsageLimitOutcome = await this.#usageLimitOutcomes.get(message);
+		let staleUsageLimitOutcome =
+			recordedUsageLimitOutcome !== undefined &&
+			!this.#usageLimitOutcomeApplies(recordedUsageLimitOutcome, this.#host.model());
+		if (staleUsageLimitOutcome) recordedUsageLimitOutcome = undefined;
+		let parsedRetryAfterMs = staleUsageLimitOutcome
+			? undefined
+			: this.#parseRetryAfterMsFromError(errorMessage, recordedUsageLimitOutcome?.provider);
+		const backoffMs = staleOpenAIResponsesReplayError
 			? 0
 			: calculateRetryBackoffDelayMs(retrySettings.baseDelayMs, this.#retryAttempt);
+		let delayMs = backoffMs;
 		// Transient rate/concurrency caps stay on the same credential, but must
 		// honor their reason-specific windows. The default exponential base
 		// (≈500ms, capped at 8s) otherwise re-hits the cap and burns the retry
@@ -2703,7 +2733,7 @@ export class TurnRecovery {
 		// Set when a usage-limit error pinned the wait to credential
 		// availability — suppresses the generic retry-after bump below.
 		let usageLimitWaitMs: number | undefined;
-		const siblingAvailabilityWaitMs =
+		let siblingAvailabilityWaitMs =
 			recordedUsageLimitOutcome?.retryAtMs === undefined
 				? undefined
 				: Math.max(0, recordedUsageLimitOutcome.retryAtMs - Date.now()) + SIBLING_UNBLOCK_BUFFER_MS;
@@ -2822,6 +2852,17 @@ export class TurnRecovery {
 
 		const allowModelFallback = options?.allowModelFallback !== false;
 		const currentModel = this.#host.model();
+		// Reset eligibility awaited network work. Its deadlines and rotation
+		// result belong to the earlier route if the model or store changed.
+		if (recordedUsageLimitOutcome && !this.#usageLimitOutcomeApplies(recordedUsageLimitOutcome, currentModel)) {
+			staleUsageLimitOutcome = true;
+			recordedUsageLimitOutcome = undefined;
+			parsedRetryAfterMs = undefined;
+			usageLimitWaitMs = undefined;
+			siblingAvailabilityWaitMs = undefined;
+			switchedCredential = false;
+			delayMs = backoffMs;
+		}
 		const currentSelector = currentModel
 			? formatRetryFallbackSelector(currentModel, this.#host.thinkingLevel())
 			: undefined;
@@ -2903,6 +2944,11 @@ export class TurnRecovery {
 		// by the stated wait so an unrelated large backoff cannot sneak
 		// through.
 		const maxDelayMs = retrySettings.maxDelayMs;
+		const billingCap =
+			AIError.is(id, AIError.Flag.UsageLimit) &&
+			!staleUsageLimitOutcome &&
+			!staleOpenAIResponsesReplayError &&
+			AIError.isBillingCapUsageLimit(message.errorStatus, errorMessage);
 		const exceedsDelayCap = (waitMs: number): boolean => {
 			const waitForUsageReset =
 				retrySettings.waitForUsageReset === true &&
@@ -2931,9 +2977,10 @@ export class TurnRecovery {
 				allowModelFallback &&
 				retrySettings.modelFallback &&
 				retryFallbackAdmits(retrySettings.fallbackOn, AIError.is(id, AIError.Flag.UsageLimit)) &&
+				!staleUsageLimitOutcome &&
 				!thinkingLoop &&
 				!sameModelSteerReplay &&
-				!waitForSiblingCredential &&
+				(!waitForSiblingCredential || billingCap) &&
 				!refusalWalkRepeats &&
 				!this.#isFirstAttemptMidStreamSocketDrop(message, id, retryBudgetExhausted)
 			) {
@@ -2970,6 +3017,7 @@ export class TurnRecovery {
 							(options?.fireworksFastFallback || options?.hardErrorFallback) &&
 							!this.isRetryableError(message)
 						) &&
+						!billingCap &&
 						!exceedsDelayCap(
 							usageLimitWaitMs === undefined && parsedRetryAfterMs && parsedRetryAfterMs > delayMs
 								? parsedRetryAfterMs
@@ -3049,14 +3097,16 @@ export class TurnRecovery {
 		}
 
 		// The fail-fast cap (`exceedsDelayCap`, defined above the chain consult).
-		if (exceedsDelayCap(delayMs) && !switchedCredential && !switchedModel) {
+		if (!switchedCredential && !switchedModel && (billingCap || exceedsDelayCap(delayMs))) {
 			const attempt = this.#retryAttempt;
 			this.#retryAttempt = 0;
 			await this.#closeRetrySaga(
 				{
 					success: false,
 					attempt,
-					finalError: `Provider requested ${Math.ceil(delayMs)}ms wait, exceeds retry.maxDelayMs (${maxDelayMs}ms). Original error: ${errorMessage}`,
+					finalError: billingCap
+						? errorMessage
+						: `${delayMs === parsedRetryAfterMs ? "Provider requested" : "Retry requires"} ${Math.ceil(delayMs)}ms wait, exceeds retry.maxDelayMs (${maxDelayMs}ms). Original error: ${errorMessage}`,
 				},
 				{ terminalTurn: message },
 			);

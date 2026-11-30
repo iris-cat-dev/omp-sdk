@@ -21,14 +21,18 @@ import {
 import type { ModelKind, ModelSpec, OpenAICompat } from "@oh-my-pi/pi-catalog/types";
 import { CODEX_CLIENT_VERSION } from "@oh-my-pi/pi-catalog/wire/codex";
 import {
+	DISCOVERY_DEFAULT_CONTEXT_WINDOW,
 	discoverLiteLLMModels,
+	discoverOllamaModels,
 	discoverOpenAIModelsList,
+	discoverProxyModels,
 	discoveryProbeTimeoutMs,
 } from "@oh-my-pi/pi-coding-agent/config/model-discovery";
 import { kNoAuth, ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resolveCliModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { ProviderDiscoverySchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema";
 import { resetSettingsForTest } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { resolveDialect } from "@oh-my-pi/pi-coding-agent/sdk";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
 
@@ -1476,6 +1480,46 @@ describe("ModelRegistry runtime discovery", () => {
 
 		const llama = registry.find("ollama", "llama3.2:3b");
 		expect(llama?.reasoning).toBe(false);
+	});
+
+	test("ollama /api/show tool capability selects native or text dialect and keeps legacy native mode", async () => {
+		const shows: Record<string, object> = {
+			"no-tools": { capabilities: ["completion"] },
+			"with-tools": { capabilities: ["completion", "TOOLS"] },
+			"record-no-tools": { capabilities: { completion: true, tools: false } },
+			"record-with-tools": { capabilities: { tools: true } },
+			"record-unreported-tools": { capabilities: { vision: true } },
+			legacy: { model_info: { "llama.context_length": 8192 } },
+		};
+		const baseUrl = "http://127.0.0.1:11434";
+		const models = await discoverOllamaModels(
+			{ provider: "ollama", api: "openai-responses", baseUrl, discovery: { type: "ollama" } },
+			{
+				fetch: async (input, init) => {
+					if (String(input) === `${baseUrl}/api/tags`) {
+						return Response.json({ models: Object.keys(shows).map(name => ({ name })) });
+					}
+					if (String(input) !== `${baseUrl}/api/show`) throw new Error(`Unexpected URL: ${input}`);
+					const { model } = JSON.parse(String(init?.body)) as { model: string };
+					return Response.json(shows[model]);
+				},
+				getBearerApiKeyResolver: async () => undefined,
+			},
+		);
+		const byId = new Map(models.map(model => [model.id, model]));
+		for (const [id, tools] of [
+			["no-tools", false],
+			["with-tools", true],
+			["record-no-tools", false],
+			["record-with-tools", true],
+			["record-unreported-tools", undefined],
+			["legacy", undefined],
+		] as const) {
+			const model = byId.get(id);
+			expect(model).toBeDefined();
+			expect(model?.supportsTools).toBe(tools);
+			expect(resolveDialect("auto", model) !== undefined).toBe(tools === false);
+		}
 	});
 
 	test("discovers ollama context window from show model_info", async () => {
@@ -3557,6 +3601,72 @@ describe("ModelRegistry runtime discovery", () => {
 		expect(zeroCtx?.contextWindow).toBe(128000);
 	});
 
+	test("proxy and generic discovery share validated input modalities and token budgets", async () => {
+		const data = [
+			{
+				id: "vision-row",
+				input_modalities: ["text", "image", 42],
+				context_length: 32_000,
+				limits: { max_input_tokens: 100_000, max_output_tokens: 70_000 },
+			},
+			{
+				id: "nested-window",
+				architecture: { input_modalities: ["text", "IMAGE", "pdf"] },
+				limits: { max_input_tokens: 200_000, max_output_tokens: 200_000 },
+			},
+			{
+				id: "incomplete",
+				input: ["text"],
+				limits: { max_input_tokens: 200_000, max_output_tokens: 0.5 },
+				max_output_tokens: "-8",
+				max_completion_tokens: 1.5,
+				top_provider: { max_completion_tokens: "48000" },
+				max_tokens: 72_000,
+			},
+			{
+				id: "overflow",
+				input_modalities: [null, 3],
+				limits: { max_input_tokens: Number.MAX_SAFE_INTEGER, max_output_tokens: 1 },
+			},
+			{ id: "default-budget", limits: { max_input_tokens: 200_000 } },
+			{ id: "legacy-output-cap", input: ["image"], max_tokens: 24_000 },
+			{ id: "gpt-4o", input: ["text"], context_length: 55_000, max_output_tokens: 2_000 },
+		];
+		const commonConfig = {
+			provider: "proxy-test",
+			api: "openai-completions",
+			baseUrl: "http://127.0.0.1:9998",
+		} as const;
+		const ctx = {
+			fetch: async (input: string | URL | Request) => {
+				expect(String(input)).toBe(`${commonConfig.baseUrl}/v1/models`);
+				return Response.json({ data });
+			},
+			getBearerApiKeyResolver: async () => undefined,
+		};
+		const metadata = (models: Model[]) =>
+			models.map(({ id, input, contextWindow, maxTokens }) => ({ id, input, contextWindow, maxTokens }));
+		const proxy = metadata(await discoverProxyModels({ ...commonConfig, discovery: { type: "proxy" } }, ctx));
+		const generic = metadata(
+			await discoverOpenAIModelsList({ ...commonConfig, discovery: { type: "openai-models-list" } }, ctx),
+		);
+		expect(proxy).toEqual(generic);
+		expect(proxy).toEqual([
+			{ id: "vision-row", input: ["text", "image"], contextWindow: 32_000, maxTokens: 32_000 },
+			{ id: "nested-window", input: ["text", "image"], contextWindow: 400_000, maxTokens: 200_000 },
+			{ id: "incomplete", input: ["text"], contextWindow: DISCOVERY_DEFAULT_CONTEXT_WINDOW, maxTokens: 48_000 },
+			{ id: "overflow", input: ["text"], contextWindow: DISCOVERY_DEFAULT_CONTEXT_WINDOW, maxTokens: 1 },
+			{ id: "default-budget", input: ["text"], contextWindow: DISCOVERY_DEFAULT_CONTEXT_WINDOW, maxTokens: 32_768 },
+			{
+				id: "legacy-output-cap",
+				input: ["text", "image"],
+				contextWindow: DISCOVERY_DEFAULT_CONTEXT_WINDOW,
+				maxTokens: 24_000,
+			},
+			{ id: "gpt-4o", input: ["text"], contextWindow: 55_000, maxTokens: 2_000 },
+		]);
+	});
+
 	test("proxy discovery uses proxy-reported name over bundled placeholder", async () => {
 		writeRawModelsJson({
 			"proxy-test": {
@@ -3620,6 +3730,7 @@ describe("ModelRegistry runtime discovery", () => {
 		await registry.refresh();
 		const model = registry.find("proxy-test", "gpt-5");
 		expect(model?.name).toBe("GPT-5");
+		expect(model?.input).toEqual(["text", "image"]);
 	});
 
 	test("proxy discovery adopts the ladder its /v1/models rows advertise and sends it as reasoning_effort", async () => {

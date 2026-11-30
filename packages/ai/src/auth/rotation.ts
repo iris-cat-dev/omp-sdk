@@ -184,42 +184,57 @@ export class RateLimits implements LimitsApi {
 					blockedUntil)
 				: blockedUntil;
 
-		const remainingCredentials = this.#deps.pool
-			.credentials(provider)
-			.map((credential, index) => ({ credential, index }))
-			.filter(
-				(entry): entry is { credential: AuthCredential; index: number } =>
-					entry.credential.type === credentialType &&
-					entry.index !== targetIndex &&
-					this.#deps.affinity.allows(provider, sessionId, entry.credential),
-			);
-
-		let retryAtMs: number | undefined;
-		for (const candidate of remainingCredentials) {
-			// Sibling availability must use the same scope set selection reads, or
-			// this reports a sibling as free that selection will then refuse.
-			const candidateBlockedUntil = this.#deps.blocks.blockedUntil(
-				provider,
-				routing.providerKey,
-				candidate.index,
-				routing.siblingBlockScopes,
-			);
-			if (candidateBlockedUntil === undefined)
-				return {
-					switched: true,
-					blockedUntilMs: mergedBlockedUntil,
-					priorBlockedUntilMs,
-					priorBlockedUntilTimed,
-				};
-			if (retryAtMs === undefined || candidateBlockedUntil < retryAtMs) retryAtMs = candidateBlockedUntil;
-		}
+		const retryAtMs = this.#siblingRetryAt(provider, sessionId, credentialType, targetId, routing);
 		return {
-			switched: false,
-			retryAtMs,
+			switched: retryAtMs === null,
+			retryAtMs: retryAtMs ?? undefined,
 			blockedUntilMs: mergedBlockedUntil,
 			priorBlockedUntilMs,
 			priorBlockedUntilTimed,
 		};
+	}
+
+	/** Null means a sibling is free; undefined means there are no eligible siblings. */
+	#siblingRetryAt(
+		provider: string,
+		sessionId: string | undefined,
+		credentialType: AuthCredential["type"],
+		failedId: number | undefined,
+		routing: CredentialBlockRouting,
+	): number | null | undefined {
+		let retryAtMs: number | undefined;
+		for (const [index, { id, credential }] of this.#deps.pool.entries(provider).entries()) {
+			if (id === failedId || credential.type !== credentialType) continue;
+			if (!this.#deps.affinity.allows(provider, sessionId, credential)) continue;
+			const blockedUntil = this.#deps.blocks.blockedUntil(
+				provider,
+				routing.providerKey,
+				index,
+				routing.siblingBlockScopes,
+			);
+			if (blockedUntil === undefined) return null;
+			if (retryAtMs === undefined || blockedUntil < retryAtMs) retryAtMs = blockedUntil;
+		}
+		return retryAtMs;
+	}
+
+	/** Probe only permitted OAuth siblings whose existing quota blocks can heal. */
+	#probeBlockedQuotaSiblings(
+		provider: string,
+		sessionId: string | undefined,
+		failedId: number,
+		routing: CredentialBlockRouting,
+		options?: MarkUsageLimitOptions,
+	): Promise<unknown> | undefined {
+		const probes: Promise<unknown>[] = [];
+		for (const [index, { id, credential }] of this.#deps.pool.entries(provider).entries()) {
+			if (id === failedId || credential.type !== "oauth") continue;
+			if (!this.#deps.affinity.allows(provider, sessionId, credential)) continue;
+			if (!this.#deps.blocks.canHeal(provider, routing.providerKey, index, routing.siblingBlockScopes)) continue;
+			probes.push(this.#deps.usage.report(provider, credential, options));
+		}
+		if (probes.length === 0) return undefined;
+		return raceSignal(Promise.all(probes), options?.signal, "usage fetch aborted");
 	}
 
 	/**
@@ -235,6 +250,7 @@ export class RateLimits implements LimitsApi {
 		options?: MarkUsageLimitOptions,
 	): Promise<UsageLimitMarkResult> {
 		await this.#deps.pool.adoptExternalChanges();
+		if (this.#deps.pool.closed) return { switched: false };
 		const sessionCredential = await this.#resolveCredentialTarget(provider, sessionId, {
 			credentialId: options?.credentialId,
 			apiKey: options?.apiKey,
@@ -287,6 +303,7 @@ export class RateLimits implements LimitsApi {
 			}
 		}
 		options?.signal?.throwIfAborted();
+		if (this.#deps.pool.closed) return { switched: false };
 
 		// Usage lookup may refresh, disable, or remove a row. Re-resolve its
 		// durable id before applying positional in-memory and persisted blocks.
@@ -302,6 +319,25 @@ export class RateLimits implements LimitsApi {
 			routing,
 			providerTimed,
 		);
+		// An older Fable/Mythos block may hide a usable same-model sibling. Use
+		// the same live quota evidence as selection before falling back.
+		if (
+			provider === "anthropic" &&
+			credentialType === "oauth" &&
+			routing.blockScope !== undefined &&
+			!rotation.switched &&
+			rotation.retryAtMs !== undefined
+		) {
+			const probing = this.#probeBlockedQuotaSiblings(provider, sessionId, targetCredentialId, routing, options);
+			if (probing) {
+				await probing;
+				if (this.#deps.pool.closed) return { switched: false };
+				// A probe may refresh and reorder the pool. Re-read it by durable row ID.
+				const retryAtMs = this.#siblingRetryAt(provider, sessionId, credentialType, targetCredentialId, routing);
+				rotation.switched = retryAtMs === null;
+				rotation.retryAtMs = retryAtMs ?? undefined;
+			}
+		}
 		return {
 			...rotation,
 			requestedBlockedUntilMs,

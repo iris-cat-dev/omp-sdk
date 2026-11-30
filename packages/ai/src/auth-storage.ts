@@ -20,7 +20,7 @@
  */
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import { SessionAffinity, type SessionRestrictions } from "./auth/affinity";
-import { BlockStoreHealth, CredentialBlocks } from "./auth/blocks";
+import { BlockStoreHealth, CredentialBlocks, credentialBlockScopesForRequest } from "./auth/blocks";
 import { KeyCascade, KeyOverrides } from "./auth/cascade";
 import { CredentialHealth } from "./auth/health";
 import { OAuthAccounts } from "./auth/oauth";
@@ -104,6 +104,22 @@ export class AuthStorage {
 	get credentials(): CredentialsApi {
 		return this.#modules.pool;
 	}
+	/** Opaque identity of the backing credential store; changes when the store is replaced. */
+	get credentialStoreEpoch(): string {
+		return this.#modules.pool.storeEpoch;
+	}
+
+	/** Whether a quota block written for one model would be read by another in the same provider. */
+	usageLimitBlockCoversModel(provider: string, writtenModelId: string, activeModelId: string): boolean {
+		const strategy = (this.#options.rankingStrategyResolver ?? defaultRankingStrategy)(provider);
+		const writtenScope = strategy?.blockScope?.({ modelId: writtenModelId });
+		if (!writtenScope) return true;
+		const context = { modelId: activeModelId };
+		return credentialBlockScopesForRequest(provider, strategy, context, strategy?.blockScope?.(context)).includes(
+			writtenScope,
+		);
+	}
+
 	/** Provider auth cascade and key overrides. */
 	get keys(): KeysApi {
 		return this.#modules.keys;

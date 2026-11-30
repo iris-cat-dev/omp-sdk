@@ -2141,7 +2141,7 @@ export class ModelRegistry {
 	 * `offline` strategy nothing else refetches them.
 	 */
 	advertisedReasoningCacheSuffix(providerConfig: DiscoveryProviderConfig): string {
-		return providerConfig.discovery.advertisedReasoning === false ? "advertised-off-context-v5" : "context-v5";
+		return providerConfig.discovery.advertisedReasoning === false ? "advertised-off-context-v6" : "context-v6";
 	}
 
 	#configuredDiscoveryCacheProviderId(providerConfig: DiscoveryProviderConfig): string {
@@ -2156,10 +2156,8 @@ export class ModelRegistry {
 			// `top_provider.max_completion_tokens` was read; warm v3 rows kept
 			// the bundled reference's larger output limit and the provider
 			// rejected every request.
-			// context-v5 invalidates rows cached before a row's advertised
-			// reasoning ladder outranked the bundled reference; warm v4 rows kept
-			// `reasoning: false` (ids absent from the catalog) or an inherited
-			// `omitReasoningEffort`, so no effort dial appeared until a refresh.
+			// context-v6 also refreshes token limits inferred from nested provider
+			// metadata. The suffix separates advertised reasoning modes.
 			// `injectV1: false` additionally splits off its own namespace: rows
 			// cached from the `/v1`-injected URL can hold a different (smaller)
 			// model set and must never satisfy a bare provider's cache read.
@@ -2168,11 +2166,7 @@ export class ModelRegistry {
 				: `${providerConfig.provider}:openai-models-list-${this.advertisedReasoningCacheSuffix(providerConfig)}`;
 		}
 		if (providerConfig.discovery.type === "proxy") {
-			// proxy-v2 invalidates rows cached before a proxy row's advertised
-			// reasoning ladder was read; warm v1 rows (stored under the bare
-			// provider id) pinned gateway ids at `reasoning: false`. The opt-out
-			// gets its own namespace for the same reason it does above: under the
-			// `offline` strategy nothing else would refetch the other mode's rows.
+			// Invalidate rows that omitted the proxy's published modalities and limits.
 			return `${providerConfig.provider}:proxy-v2-${this.advertisedReasoningCacheSuffix(providerConfig)}`;
 		}
 		if (providerConfig.discovery.type === "litellm") {
@@ -3380,9 +3374,11 @@ export class ModelRegistry {
 
 	/**
 	 * Whether an unresolved selector on `provider` may still be supplied by
-	 * discovery this process has not finished. Two states qualify:
-	 * - `idle`: a config-declared provider with a cold cache has no catalog yet
-	 *   (e.g. after `omp update` bumps the cache namespace, #10048).
+	 * discovery this process has not finished.
+	 * - `idle`: a discovery provider with a cold cache has no catalog yet
+	 *   (e.g. after `omp update` bumps the cache namespace, #10048). A
+	 *   credential-scoped descriptor may have no state until its own cache
+	 *   has been resolved asynchronously.
 	 * - `cached`/`unavailable` while the initial background refresh is in
 	 *   flight: startup replayed a cache row or fell back to the bundled
 	 *   catalog, and that refresh may still add ids (a cold namespace after an
@@ -3391,8 +3387,16 @@ export class ModelRegistry {
 	 *   final, so unresolved selectors warn immediately.
 	 */
 	isProviderDiscoveryPending(provider: string): boolean {
+		if (this.#isProviderDisabled(provider)) return false;
 		const status = this.#providerDiscoveryStates.get(provider)?.status;
 		if (status === "idle") return true;
+		if (status === undefined && !this.#initialRefreshSettled && isCredentialScopedModelCacheProvider(provider)) {
+			return PROVIDER_DESCRIPTORS.some(
+				descriptor =>
+					descriptor.providerId === provider &&
+					(descriptor.allowUnauthenticated || this.hasConcreteAuth(provider)),
+			);
+		}
 		if (status !== "cached" && status !== "unavailable") return false;
 		return this.#backgroundRefresh !== undefined && !this.#initialRefreshSettled;
 	}
@@ -4030,6 +4034,8 @@ export interface ProviderConfigInput {
 		supportsTools?: boolean;
 		cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 		contextWindow: number;
+		/** Optional larger window selected by the extended-context policy. */
+		maxContextWindow?: number;
 		maxTokens: number;
 		promptCache?: Model<Api>["promptCache"];
 		/** Whether Codex requests should prefer WebSocket transport. */

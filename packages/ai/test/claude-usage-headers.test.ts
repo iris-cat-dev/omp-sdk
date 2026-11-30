@@ -792,7 +792,7 @@ describe("claude ranking strategy", () => {
 		id: string;
 		windowId: "5h" | "7d";
 		usedFraction: number;
-		tier?: "fable";
+		tier?: "fable" | "mythos";
 		durationMs?: number;
 		resetsAt?: number;
 	}): UsageLimit {
@@ -947,6 +947,50 @@ describe("claude ranking strategy", () => {
 
 		expect(windows.secondary?.id).toBe("anthropic:7d:fable");
 		expect(windows.secondary?.amount.usedFraction).toBe(0.64);
+	});
+
+	it("ranks and checks reserve for Mythos on the Fable-labelled weekly cap", () => {
+		const report = usageReportWithWeeklyCaps({ sharedWeeklyUsed: 0.18, fableWeeklyUsed: 0.94 });
+		const context = { modelId: "claude-mythos-5-2" };
+		expect(claudeRankingStrategy.findWindowLimits(report, context).secondary?.id).toBe("anthropic:7d:fable");
+		expect(claudeRankingStrategy.scopeLimitsForReserve?.(report, context)?.map(limit => limit.id)).toEqual([
+			"anthropic:5h",
+			"anthropic:7d",
+			"anthropic:7d:fable",
+		]);
+		expect(claudeRankingStrategy.scopeLimits?.(report, context)?.map(limit => limit.id)).toEqual([
+			"anthropic:5h",
+			"anthropic:7d",
+		]);
+	});
+
+	it("hard-blocks both Fable and Mythos at confirmed exhaustion, without blocking Opus or Sonnet", () => {
+		const now = Date.now();
+		const report = usageReportWithWeeklyCaps({ sharedWeeklyUsed: 0.18, fableWeeklyUsed: 1 });
+		const capped = usageLimit({
+			id: "anthropic:7d:fable",
+			windowId: "7d",
+			tier: "fable",
+			usedFraction: 1,
+			resetsAt: now + 60 * 60_000,
+		});
+		capped.status = "exhausted";
+		report.limits[2] = capped;
+		const scoped = (modelId: string) =>
+			claudeRankingStrategy.scopeLimits?.(report, { modelId })?.map(limit => limit.id);
+		const shared = ["anthropic:5h", "anthropic:7d"];
+		expect(scoped("claude-fable-5")).toEqual([...shared, capped.id]);
+		expect(scoped("claude-mythos-5-2")).toEqual([...shared, capped.id]);
+		expect(scoped("claude-opus-4-8")).toEqual(shared);
+		expect(scoped("claude-sonnet-4-6")).toEqual(shared);
+
+		const mythos = usageLimit({ id: "anthropic:7d:mythos", windowId: "7d", tier: "mythos", usedFraction: 0.68 });
+		report.limits.push(mythos);
+		expect(scoped("claude-mythos-5-2")).toEqual(shared);
+		expect(claudeRankingStrategy.findWindowLimits(report, { modelId: "claude-mythos-5-2" }).secondary?.id).toBe(
+			mythos.id,
+		);
+		expect(scoped("claude-fable-5")).toEqual([...shared, capped.id]);
 	});
 
 	it("ranks the Fable weekly secondary by drain pressure instead of raw used fraction", () => {

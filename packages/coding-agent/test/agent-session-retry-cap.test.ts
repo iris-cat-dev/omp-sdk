@@ -20,6 +20,7 @@ import { kCursorExecResolved, kStreamingPartialJson } from "@oh-my-pi/pi-ai/util
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { opencodeGoUsageProvider } from "@oh-my-pi/pi-ai/usage/opencode-go";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -101,6 +102,7 @@ describe("AgentSession retry delay cap", () => {
 			"openrouter",
 			"github-copilot",
 			"zai",
+			"google",
 			"cursor",
 		]) {
 			authStorage.keys.removeRuntime(provider);
@@ -194,6 +196,75 @@ describe("AgentSession retry delay cap", () => {
 		expect(last.stopReason).toBe("error");
 		expect(last.errorMessage).toContain("rate_limit_error");
 		expect(session.isRetrying).toBe(false);
+	});
+
+	it.each([
+		{ reason: "RATE_LIMIT_EXCEEDED", maxDelayMs: 2_000_000, waitMs: 1_800_000 },
+		{ reason: "RATE_LIMIT_EXCEEDED", maxDelayMs: 1_500_000, waitMs: undefined },
+		{ reason: "INSUFFICIENT_G1_CREDITS_BALANCE", maxDelayMs: 2_000_000, waitMs: undefined },
+	])("handles Google $reason under a $maxDelayMs ms wait cap", async ({ reason, maxDelayMs, waitMs }) => {
+		const model = buildModel({
+			id: "gemini-2.5-flash",
+			name: "Gemini",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: "https://generativelanguage.googleapis.com",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 131_072,
+			maxTokens: 8_192,
+		});
+		const error = `Cloud Code Assist API error (429): ${JSON.stringify({
+			error: {
+				code: 429,
+				status: "RESOURCE_EXHAUSTED",
+				message: "Resets in 2s.",
+				details: [
+					{
+						"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+						reason,
+						metadata: { quotaResetDelay: "30m" },
+					},
+				],
+			},
+		})}`;
+		authStorage.keys.setRuntime(model.provider, "google-test-key");
+		const mock = createMockModel({
+			provider: model.provider,
+			id: model.id,
+			responses: [{ throw: error }, { content: ["Recovered"] }],
+		});
+		const agent = new Agent({
+			initialState: { model, systemPrompt: ["Test"] },
+			getApiKey: () => "test-key",
+			streamFn: mock.stream,
+		});
+		const settings = Settings.isolated({
+			"compaction.enabled": false,
+			"retry.maxDelayMs": maxDelayMs,
+			"retry.maxRetries": 1,
+			"retry.modelFallback": false,
+		});
+		session = new AgentSession({ agent, sessionManager: SessionManager.inMemory(), settings, modelRegistry });
+		mockSchedulerWaitWithClock();
+		const attempts: number[] = [];
+		const outcomes: AutoRetryEndEvent[] = [];
+		session.subscribe(event => {
+			if (event.type === "auto_retry_start") attempts.push(event.delayMs);
+			if (event.type === "auto_retry_end") outcomes.push(event);
+		});
+
+		await session.prompt("Trigger a structured quota error");
+		await session.waitForIdle();
+
+		expect(attempts).toEqual(waitMs === undefined ? [] : [waitMs]);
+		expect(outcomes.map(event => event.success)).toEqual([waitMs !== undefined]);
+		expect(lastAssistant(session).stopReason).toBe(waitMs === undefined ? "error" : "stop");
+		if (reason === "INSUFFICIENT_G1_CREDITS_BALANCE") expect(outcomes[0]?.finalError).toBe(error);
+		if (reason === "RATE_LIMIT_EXCEEDED" && waitMs === undefined) {
+			expect(outcomes[0]?.finalError).toContain("1800000ms wait");
+		}
 	});
 
 	it("waits past retry.maxDelayMs for a usage-limit reset when retry.waitForUsageReset is set", async () => {
@@ -530,8 +601,7 @@ describe("AgentSession retry delay cap", () => {
 		expect(retryStartEvents).toHaveLength(0);
 		expect(retryEndEvents).toHaveLength(1);
 		expect(retryEndEvents[0]).toMatchObject({ success: false });
-		expect(retryEndEvents[0].finalError).toContain("exceeds retry.maxDelayMs");
-		expect(retryEndEvents[0].finalError).toContain("Provider requested 1800000ms wait");
+		expect(retryEndEvents[0].finalError).toBe(balanceError);
 		for (const call of waitSpy.mock.calls) {
 			expect(call[0]).toBeLessThanOrEqual(100);
 		}

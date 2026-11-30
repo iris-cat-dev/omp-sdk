@@ -39,7 +39,7 @@ function getModel(): Model {
 }
 
 const messages: AgentMessage[] = [
-	{ role: "user", content: "start work", timestamp: 1 },
+	{ role: "user", content: "HISTORY_ONLY_CUE", timestamp: 1 },
 	createAssistantMessage("started"),
 ];
 
@@ -55,40 +55,67 @@ describe("compaction summary output budget", () => {
 		expect(spy.mock.calls[0]?.[2]?.maxTokens).toBe(MAX_SUMMARY_TOKENS);
 	});
 
-	test("forwards the cap to remote compaction", async () => {
+	test.each([
+		{ cap: undefined, expected: MAX_SUMMARY_TOKENS },
+		{ cap: 25_000, expected: 25_000 },
+	])("forwards the cap $cap to remote compaction", async ({ cap, expected }) => {
 		let requestBody: Record<string, unknown> | undefined;
 		await generateSummary(messages, getModel(), 150_000, "test-key", undefined, undefined, undefined, {
 			remoteEndpoint: "https://compaction.example.test/summarize",
+			summaryMaxTokens: cap,
 			fetch: async (_input, init) => {
 				requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
 				return new Response(JSON.stringify({ summary: "summary" }));
 			},
 		});
 
-		expect(requestBody?.maxTokens).toBe(MAX_SUMMARY_TOKENS);
+		expect(requestBody?.maxTokens).toBe(expected);
 	});
 
-	test("caps both summaries when compaction splits a turn", async () => {
+	test.each([
+		{ setting: undefined, option: undefined, expected: MAX_SUMMARY_TOKENS },
+		{ setting: 32_768, option: undefined, expected: 32_768 },
+		{ setting: undefined, option: 32_768, expected: 32_768 },
+		{ setting: 32_768, option: 24_576, expected: 24_576 },
+		{ setting: 32_768, option: 4_096, expected: 4_096 },
+	])(
+		"applies setting $setting and override $option only to the history summary",
+		async ({ setting, option, expected }) => {
+			const spy = vi.spyOn(ai, "completeSimple").mockResolvedValue(createAssistantMessage("summary"));
+			const preparation: CompactionPreparation = {
+				firstKeptEntryId: "kept",
+				messagesToSummarize: messages,
+				turnPrefixMessages: [{ role: "user", content: "PREFIX_ONLY_CUE", timestamp: 2 }],
+				recentMessages: [{ role: "user", content: "RECENT_ONLY_CUE", timestamp: 3 }],
+				isSplitTurn: true,
+				tokensBefore: 900_000,
+				fileOps: createFileOps(),
+				settings: {
+					...DEFAULT_COMPACTION_SETTINGS,
+					reserveTokens: 150_000,
+					summaryMaxTokens: setting,
+					remoteEnabled: false,
+				},
+			};
+
+			await compact(preparation, getModel(), "test-key", undefined, undefined, { summaryMaxTokens: option });
+
+			const budgetFor = (text: string) =>
+				spy.mock.calls.find(call => JSON.stringify(call[1].messages).includes(text))?.[2]?.maxTokens;
+			expect(spy.mock.calls).toHaveLength(3);
+			expect(budgetFor("HISTORY_ONLY_CUE")).toBe(expected);
+			expect(budgetFor("PREFIX_ONLY_CUE")).toBe(MAX_SUMMARY_TOKENS);
+			expect(budgetFor("RECENT_ONLY_CUE")).toBe(512);
+		},
+	);
+
+	test("honors the model's output limit when the conversation fits below the retry floor", async () => {
 		const spy = vi.spyOn(ai, "completeSimple").mockResolvedValue(createAssistantMessage("summary"));
-		const preparation: CompactionPreparation = {
-			firstKeptEntryId: "kept",
-			messagesToSummarize: messages,
-			turnPrefixMessages: [{ role: "user", content: "continue", timestamp: 2 }],
-			recentMessages: [{ role: "user", content: "recent", timestamp: 3 }],
-			isSplitTurn: true,
-			tokensBefore: 900_000,
-			fileOps: createFileOps(),
-			settings: {
-				...DEFAULT_COMPACTION_SETTINGS,
-				reserveTokens: 150_000,
-				remoteEnabled: false,
-			},
-		};
-
-		await compact(preparation, getModel(), "test-key");
-
-		const budgets = spy.mock.calls.map(call => call[2]?.maxTokens).sort((a, b) => (a ?? 0) - (b ?? 0));
-		expect(budgets).toEqual([512, MAX_SUMMARY_TOKENS, MAX_SUMMARY_TOKENS]);
+		const model = { ...getModel(), contextWindow: 32_000, maxTokens: 24_000 };
+		await generateSummary(messages, model, 16_384, "test-key", undefined, undefined, undefined, {
+			summaryMaxTokens: 100_000,
+		});
+		expect(spy.mock.calls[0]?.[2]?.maxTokens).toBe(24_000);
 	});
 
 	test("delivers extension context to every split-turn summary request", async () => {

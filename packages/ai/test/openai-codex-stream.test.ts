@@ -25,7 +25,12 @@ import type {
 	ModelSpec,
 	ProviderSessionState,
 } from "@oh-my-pi/pi-ai/types";
-import { getProxyPolicyController, ProxyPolicyController, setDefaultProxyPolicyController, withProxyPolicy } from "@oh-my-pi/pi-ai/utils/proxy";
+import {
+	getProxyPolicyController,
+	ProxyPolicyController,
+	setDefaultProxyPolicyController,
+	withProxyPolicy,
+} from "@oh-my-pi/pi-ai/utils/proxy";
 import { extractProviderRetryHint } from "@oh-my-pi/pi-ai/utils/retry-after";
 import { validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
@@ -73,21 +78,22 @@ afterEach(() => {
 });
 
 function createCodexTestToken(accountId = "acc_test"): string {
-	const payload = encodeBase64(Buffer.from(
-		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
-		"utf8",
-	));
+	const payload = encodeBase64(
+		Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }), "utf8"),
+	);
 	return `aaa.${payload}.bbb`;
 }
 
 /** Token of a region-pinned enterprise workspace (`chatgpt_data_residency`). */
 function createCodexResidencyToken(residency: string, accountId = "acc_test"): string {
-	const payload = encodeBase64(Buffer.from(
-		JSON.stringify({
-			"https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_data_residency: residency },
-		}),
-		"utf8",
-	));
+	const payload = encodeBase64(
+		Buffer.from(
+			JSON.stringify({
+				"https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_data_residency: residency },
+			}),
+			"utf8",
+		),
+	);
 	return `aaa.${payload}.bbb`;
 }
 
@@ -371,6 +377,115 @@ class MockWebSocket {
 }
 
 describe("openai-codex streaming", () => {
+	it.each([false, true])("notifies response observers before reading accepted SSE (rejecting: %s)", async fail => {
+		const model = { ...createCodexTestModel("https://chatgpt.com/backend-api"), preferWebsockets: false };
+		const order: string[] = [];
+		const onResponse = vi.fn(async () => {
+			await Promise.resolve();
+			order.push("observer");
+			if (fail) throw new Error("response observer failed");
+		});
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					order.push("body");
+					controller.enqueue(new TextEncoder().encode(createCompletedCodexSse("Hello")));
+					controller.close();
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const result = await streamOpenAICodexResponses(model, createCodexTestContext(), {
+			apiKey: createCodexTestToken(),
+			fetch: async () =>
+				new Response(body, {
+					headers: { "content-type": "text/event-stream", "x-request-id": "req_sse" },
+				}),
+			onResponse,
+		}).result();
+
+		expect(result.stopReason).toBe("stop");
+		expect(onResponse).toHaveBeenCalledTimes(1);
+		expect(onResponse).toHaveBeenCalledWith(
+			{
+				status: 200,
+				headers: { "content-type": "text/event-stream", "x-request-id": "req_sse" },
+				requestId: "req_sse",
+			},
+			model,
+			expect.any(AbortSignal),
+		);
+		expect(order).toEqual(["observer", "body"]);
+	});
+
+	it.each(["new", "prewarmed"])("notifies the observer once on a reused %s WebSocket", async opening => {
+		const order: string[] = [];
+		let upgrades = 0;
+		let requests = 0;
+		const server = Bun.serve<undefined>({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request, server) {
+				if (server.upgrade(request, { data: undefined, headers: { "x-request-id": "req_upgrade" } })) {
+					upgrades += 1;
+					return;
+				}
+				return new Response("Expected a WebSocket upgrade", { status: 400 });
+			},
+			websocket: {
+				message(socket) {
+					order.push("request");
+					const sse = createStatefulCodexSse("Hello", `resp_${++requests}`);
+					for (const frame of sse.trimEnd().split("\n\n")) socket.send(frame.slice("data: ".length));
+				},
+			},
+		});
+		const model = createCodexTestModel(server.url.href);
+		const onResponse = vi.fn(async () => {
+			await Promise.resolve();
+			order.push("observer");
+			if (opening === "new") throw new Error("response observer failed");
+		});
+		const providerSessionState = new Map<string, ProviderSessionState>();
+		try {
+			const context = createCodexTestContext();
+			const options = {
+				apiKey: createCodexTestToken(),
+				sessionId: "ws-response-observer",
+				providerSessionState,
+				onResponse,
+			};
+			if (opening === "prewarmed") {
+				await prewarmOpenAICodexResponses(model, { ...options, captureResponseHeaders: true });
+				expect(onResponse).not.toHaveBeenCalled();
+			}
+			const first = await streamOpenAICodexResponses(model, context, options).result();
+			expect(first.stopReason).toBe("stop");
+			const second = await streamOpenAICodexResponses(
+				model,
+				{ ...context, messages: [...context.messages, first, { role: "user", content: "Next", timestamp: 2 }] },
+				options,
+			).result();
+			expect(second.stopReason).toBe("stop");
+			expect(onResponse).toHaveBeenCalledTimes(1);
+			expect(onResponse).toHaveBeenCalledWith(
+				{
+					status: 101,
+					headers: expect.objectContaining({ "x-request-id": "req_upgrade" }),
+					requestId: "req_upgrade",
+					metadata: { transport: "websocket", phase: "handshake" },
+				},
+				model,
+				expect.any(AbortSignal),
+			);
+			expect(upgrades).toBe(1);
+			expect(order).toEqual(["observer", "request", "request"]);
+		} finally {
+			for (const state of providerSessionState.values()) state.close();
+			await server.stop(true);
+		}
+	});
+
 	it.each(["arguments.done", "output_item.done", "terminal"])(
 		"refuses truncated final JSON via %s",
 		async finalizer => {
@@ -1991,30 +2106,63 @@ describe("openai-codex streaming", () => {
 					started.resolve();
 					return;
 				}
-				this.emitCodexResponse({ messageId: `msg_${sockets.length}`, responseId: `resp_${sockets.length}`, text: "next" });
+				this.emitCodexResponse({
+					messageId: `msg_${sockets.length}`,
+					responseId: `resp_${sockets.length}`,
+					text: "next",
+				});
 			}
 		}
 		global.WebSocket = PolicySocket as unknown as typeof WebSocket;
 		const model = { ...createCodexTestModel("https://chatgpt.com/backend-api"), provider: "codex-proxy-test" };
-		const controller = new ProxyPolicyController({ enabled: true, providers: {
-			"codex-proxy-test": { mode: "proxy", url: "http://127.0.0.1:7890/" },
-		} });
+		const controller = new ProxyPolicyController({
+			enabled: true,
+			providers: {
+				"codex-proxy-test": { mode: "proxy", url: "http://127.0.0.1:7890/" },
+			},
+		});
 		const providerSessionState = new Map<string, ProviderSessionState>();
-		const options = { apiKey: createCodexTestToken(), sessionId: "ws-policy-session", providerSessionState, preferWebsockets: true };
+		const options = {
+			apiKey: createCodexTestToken(),
+			sessionId: "ws-policy-session",
+			providerSessionState,
+			preferWebsockets: true,
+		};
 		try {
-			const first = withProxyPolicy(controller, () => streamOpenAICodexResponses(model, createCodexTestContext(), options).result());
+			const first = withProxyPolicy(controller, () =>
+				streamOpenAICodexResponses(model, createCodexTestContext(), options).result(),
+			);
 			await started.promise;
-			controller.setPolicy({ enabled: true, providers: { "codex-proxy-test": { mode: "proxy", url: "http://127.0.0.1:7891/" } } });
+			controller.setPolicy({
+				enabled: true,
+				providers: { "codex-proxy-test": { mode: "proxy", url: "http://127.0.0.1:7891/" } },
+			});
 			await withProxyPolicy(controller, () => prewarmOpenAICodexResponses(model, options));
 			expect(sockets).toHaveLength(1);
 			expect(sockets[0].readyState).toBe(MockWebSocket.OPEN);
 			sockets[0].emitCodexResponse({ messageId: "msg_1", responseId: "resp_1", text: "active response" });
 			expect((await first).stopReason).not.toBe("error");
-			expect((await withProxyPolicy(controller, () => streamOpenAICodexResponses(model, createCodexTestContext(), options).result())).stopReason).not.toBe("error");
+			expect(
+				(
+					await withProxyPolicy(controller, () =>
+						streamOpenAICodexResponses(model, createCodexTestContext(), options).result(),
+					)
+				).stopReason,
+			).not.toBe("error");
 			expect(sockets[0].readyState).toBe(MockWebSocket.CLOSED);
 			controller.setPolicy({ ...controller.getPolicy(), enabled: false });
-			expect((await withProxyPolicy(controller, () => streamOpenAICodexResponses(model, createCodexTestContext(), options).result())).stopReason).not.toBe("error");
-			expect(sockets.map(socket => socket.options?.proxy)).toEqual(["http://127.0.0.1:7890/", "http://127.0.0.1:7891/", ""]);
+			expect(
+				(
+					await withProxyPolicy(controller, () =>
+						streamOpenAICodexResponses(model, createCodexTestContext(), options).result(),
+					)
+				).stopReason,
+			).not.toBe("error");
+			expect(sockets.map(socket => socket.options?.proxy)).toEqual([
+				"http://127.0.0.1:7890/",
+				"http://127.0.0.1:7891/",
+				"",
+			]);
 		} finally {
 			for (const state of providerSessionState.values()) state.close();
 		}
@@ -2032,12 +2180,20 @@ describe("openai-codex streaming", () => {
 		global.WebSocket = DirectPolicySocket as unknown as typeof WebSocket;
 		Bun.env.HTTPS_PROXY = "http://127.0.0.1:7899/";
 		Bun.env.ALL_PROXY = "http://127.0.0.1:7899/";
-		const controller = new ProxyPolicyController({ enabled: true, default: { mode: "proxy", url: "http://127.0.0.1:7890/" }, noProxy: ["chatgpt.com:443"] });
+		const controller = new ProxyPolicyController({
+			enabled: true,
+			default: { mode: "proxy", url: "http://127.0.0.1:7890/" },
+			noProxy: ["chatgpt.com:443"],
+		});
 		const providerSessionState = new Map<string, ProviderSessionState>();
 		try {
-			await withProxyPolicy(controller, () => prewarmOpenAICodexResponses(createCodexTestModel("https://chatgpt.com/backend-api"), {
-				apiKey: createCodexTestToken(), sessionId: "ws-bypass-policy", providerSessionState,
-			}));
+			await withProxyPolicy(controller, () =>
+				prewarmOpenAICodexResponses(createCodexTestModel("https://chatgpt.com/backend-api"), {
+					apiKey: createCodexTestToken(),
+					sessionId: "ws-bypass-policy",
+					providerSessionState,
+				}),
+			);
 			expect(proxies).toEqual([""]);
 		} finally {
 			for (const state of providerSessionState.values()) state.close();
@@ -2119,10 +2275,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const textSignature = JSON.stringify({ v: 1, id: "msg_1", phase: "commentary" });
@@ -2247,10 +2402,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		let capturedBody: Record<string, unknown> | undefined;
 		let capturedHeaders: Headers | undefined;
@@ -2306,10 +2460,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -2354,10 +2507,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -2523,10 +2675,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -2627,10 +2778,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		const sse = `${[
 			`data: ${JSON.stringify({ type: "response.output_item.added", item: { type: "message", id: "msg_1", role: "assistant", status: "in_progress", content: [] } })}`,
@@ -2674,10 +2824,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const fetchMock = vi.fn(async (input: string | URL) => {
@@ -2766,10 +2915,9 @@ describe("openai-codex streaming", () => {
 		setAgentDir(tempDir.path());
 		vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		let requestCount = 0;
 
@@ -3167,10 +3315,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -3428,10 +3575,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -3525,10 +3671,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -3572,7 +3717,9 @@ describe("openai-codex streaming", () => {
 			}
 			if (url === "https://chatgpt.com/backend-api/codex/responses") {
 				const headers = init?.headers instanceof Headers ? init.headers : undefined;
-				const body = JSON.parse(decodeCodexRequestBody(init?.body)) as { client_metadata?: { session_id?: string } };
+				const body = JSON.parse(decodeCodexRequestBody(init?.body)) as {
+					client_metadata?: { session_id?: string };
+				};
 				expect(body.client_metadata?.session_id).toMatch(/^[0-9a-f-]{36}$/i);
 				expect(headers?.get("session-id")).toBe(body.client_metadata?.session_id);
 				expect(headers?.has("session_id")).toBe(false);
@@ -3612,10 +3759,9 @@ describe("openai-codex streaming", () => {
 	it("falls back to SSE when websocket connect fails", async () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		const sse = `${[
 			`data: ${JSON.stringify({ type: "response.content_part.added", part: { type: "output_text", text: "" } })}`,
@@ -3793,10 +3939,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -3882,10 +4027,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -4217,10 +4361,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		const sentRequests: Array<Record<string, unknown>> = [];
 
@@ -4576,10 +4719,9 @@ describe("openai-codex streaming", () => {
 	it("records websocket delta request and usage diagnostics", async () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		const sentRequests: Array<Record<string, unknown>> = [];
 		const fetchMock = vi.fn(async () => {
@@ -5929,10 +6071,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const fetchMock = vi.fn(async () => {
@@ -6554,10 +6695,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 		const fetchMock = vi.fn(async () => {
 			throw new Error("SSE fallback should not be called");
@@ -6681,10 +6821,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sse = `${[
@@ -6759,10 +6898,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const sseTurnStates: Array<string | null> = [];
@@ -6866,10 +7004,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const fetchMock = vi.fn(async () => {
@@ -7150,10 +7287,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const requestTurnStates: Array<string | null> = [];
@@ -7609,10 +7745,9 @@ describe("openai-codex streaming", () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
 		setAgentDir(tempDir.path());
 
-		const payload = encodeBase64(Buffer.from(
-			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }),
-			"utf8",
-		));
+		const payload = encodeBase64(
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acc_test" } }), "utf8"),
+		);
 		const token = `aaa.${payload}.bbb`;
 
 		const fetchMock = vi.fn(async () => {

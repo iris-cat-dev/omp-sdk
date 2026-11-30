@@ -121,13 +121,19 @@ const CONTEXT_OVERFLOW_EVIDENCE_PATTERNS = [
 // Numeric limit pattern — also matches media budgets, so must never veto a payload flag (#9235).
 const GENERIC_LIMIT_OVERFLOW_PATTERN = /exceeds the limit of \d+/i;
 const OVERFLOW_PATTERNS = [...CONTEXT_OVERFLOW_EVIDENCE_PATTERNS, GENERIC_LIMIT_OVERFLOW_PATTERN];
+const CONTEXT_OVERFLOW_CODE_PATTERN =
+	/^(?:context_length_exceeded|context_window_exceeded|model_context_window_exceeded)$/;
+
+function isContextOverflowCode(code: unknown): boolean {
+	return typeof code === "string" && CONTEXT_OVERFLOW_CODE_PATTERN.test(code);
+}
 
 /** Token-context evidence only — excludes GENERIC_LIMIT_OVERFLOW_PATTERN which media budgets also match (#9235). */
 function hasTokenContextOverflowEvidence(text: string): boolean {
 	return CONTEXT_OVERFLOW_EVIDENCE_PATTERNS.some(p => p.test(text));
 }
 
-/** Checks every cause-chain link; a wrapper whose nested 413 names the token budget stays overflow-only (#9235). */
+/** Checks every cause-chain link's message and code before inferring a payload rejection from status alone. */
 function hasCauseTokenContextOverflowEvidence(error: unknown): boolean {
 	const seen = new Set<object>();
 	let link: unknown = error;
@@ -142,6 +148,7 @@ function hasCauseTokenContextOverflowEvidence(error: unknown): boolean {
 			const message: unknown = link.message;
 			if (typeof message === "string" && hasTokenContextOverflowEvidence(message)) return true;
 		}
+		if ("code" in link && isContextOverflowCode(link.code)) return true;
 		if ("cause" in link) {
 			link = link.cause;
 			continue;
@@ -560,18 +567,18 @@ function statusInternal(error: unknown, depth: number): number | undefined {
 			const nested = statusInternal(errObj.cause, depth + 1);
 			if (nested !== undefined) return nested;
 		}
+		if (typeof errObj.message === "string") return statusFromMessage(errObj.message);
 	}
+	return undefined;
+}
 
-	if (error instanceof Error || (typeof error === "object" && error !== null && "message" in error)) {
-		const message = (error as { message: string }).message;
-		if (typeof message === "string") {
-			for (const pattern of STATUS_MESSAGE_PATTERNS) {
-				const match = pattern.exec(message);
-				if (match) {
-					const code = parseInt(match[1], 10);
-					if (code >= 100 && code <= 599) return code;
-				}
-			}
+function statusFromMessage(message: string | undefined): number | undefined {
+	if (!message) return undefined;
+	for (const pattern of STATUS_MESSAGE_PATTERNS) {
+		const match = pattern.exec(message);
+		if (match) {
+			const code = parseInt(match[1], 10);
+			if (code >= 100 && code <= 599) return code;
 		}
 	}
 	return undefined;
@@ -661,14 +668,14 @@ function classifyText(
 	modelId?: string,
 ): number {
 	let kinds = 0;
+	const statusClean = errorStatus ?? statusFromMessage(errorMessage);
 	if (errorMessage) {
-		if (matchesOverflowText(errorMessage)) kinds |= Flag.ContextOverflow;
+		if (!isUsageLimitStatus(statusClean) && matchesOverflowText(errorMessage)) kinds |= Flag.ContextOverflow;
 		if (matchesPayloadRejectionText(errorMessage)) kinds |= Flag.PayloadRejected;
 		if (isMalformedFunctionCallText(errorMessage)) kinds |= Flag.MalformedFunctionCall;
 		if (isProviderFinishErrorText(errorMessage)) kinds |= Flag.ProviderFinishError;
 		if (EMPTY_RESPONSE_PATTERN.test(errorMessage)) kinds |= Flag.EmptyResponse | Flag.Transient;
 		if (isContentBlockedText(errorMessage)) kinds |= Flag.ContentBlocked;
-		const statusClean = errorStatus ? errorStatus : (status({ message: errorMessage }) ?? undefined);
 
 		if (
 			ACCOUNT_POLICY_PATTERN.test(errorMessage) ||
@@ -753,27 +760,29 @@ function classifyText(
 		if (matchesCacheControlRejection(cleanMessage, statusClean)) kinds |= Flag.CacheControlUnsupported;
 	}
 	// Status-only 413: infer PayloadRejected unless prior classification carries token-context evidence (#9235).
-	const statusEvidence = errorStatus ?? (errorMessage ? status({ message: errorMessage }) : undefined);
 	if (
-		statusEvidence === 413 &&
+		statusClean === 413 &&
 		!priorTokenOverflowEvidence &&
 		!(errorMessage && hasTokenContextOverflowEvidence(errorMessage))
 	) {
 		kinds |= Flag.PayloadRejected;
 	}
-	if (statusEvidence === 402 && (errorMessage === undefined || isOpaqueStatusBody(errorMessage))) {
+	if (statusClean === 402 && (errorMessage === undefined || isOpaqueStatusBody(errorMessage))) {
 		kinds |= Flag.UsageLimit;
 	}
 	if (kinds !== 0) return create(kinds);
-	const fallbackStatus = errorStatus ?? (errorMessage ? status({ message: errorMessage }) : undefined);
-	if (fallbackStatus === 401 || fallbackStatus === 403) return create(Flag.AuthFailed);
-	return fallbackStatus ?? 0;
+	if (statusClean === 401 || statusClean === 403) return create(Flag.AuthFailed);
+	return statusClean ?? 0;
 }
 
 export function classify(error: unknown, api?: Api): number {
 	let kinds = 0;
 	const seen = new Set<object>();
 	const causeTokenEvidence = hasCauseTokenContextOverflowEvidence(error);
+	const governingStatus = status(error);
+	// Captured 429/402 statuses live on the outer link in finalize(), including
+	// when the provider put its machine-readable code on a status-less cause.
+	const usageLimitStatus = isUsageLimitStatus(governingStatus);
 	let link: unknown = error;
 	// A terminal 4xx on an outer link governs its own cause diagnostics: a
 	// wrapped truncation or transport phrase is describing why the deterministic
@@ -782,6 +791,7 @@ export function classify(error: unknown, api?: Api): number {
 	// cause.
 	let governingTerminalStatus: number | undefined;
 	while (link !== undefined && link !== null) {
+		const linkStatus = link === error ? governingStatus : status(link);
 		if (typeof link === "object") {
 			if (seen.has(link)) break;
 			seen.add(link);
@@ -794,6 +804,9 @@ export function classify(error: unknown, api?: Api): number {
 					kinds |= Flag.AccountPolicy | Flag.ContentBlocked;
 				} else if (ANTHROPIC_ACCOUNT_POLICY_PATTERN.test(link.code)) {
 					kinds |= Flag.AccountPolicy;
+				}
+				if (isContextOverflowCode(link.code) && !isUsageLimitStatus(linkStatus ?? governingStatus)) {
+					kinds |= Flag.ContextOverflow;
 				}
 			}
 		}
@@ -867,15 +880,20 @@ export function classify(error: unknown, api?: Api): number {
 			}
 		}
 
-		const linkStatus = status(link);
-		const textId = classifyText(linkMessage, linkStatus ?? governingTerminalStatus, causeTokenEvidence, api);
+		const textId = classifyText(
+			linkMessage,
+			linkStatus ?? governingTerminalStatus ?? (usageLimitStatus ? governingStatus : undefined),
+			causeTokenEvidence,
+			api,
+		);
 		kinds |= textId & KIND_MASK;
 		if (isTerminalClientErrorStatus(linkStatus)) governingTerminalStatus = linkStatus;
 
 		link = typeof link === "object" && "cause" in link ? (link as { cause: unknown }).cause : undefined;
 	}
 
-	return kinds !== 0 ? create(kinds) : (status(error) ?? 0);
+	if (usageLimitStatus) kinds &= ~Flag.ContextOverflow;
+	return kinds !== 0 ? create(kinds) : (governingStatus ?? 0);
 }
 
 /**
@@ -1015,10 +1033,10 @@ export function classifyMessage(message: {
 	errorStatus?: number;
 }): number {
 	const existingId = message.errorId;
-	const currentStatus = message.errorStatus ?? statusFromId(existingId);
+	const classificationMessage = message.errorClassificationMessage ?? message.errorMessage;
+	const currentStatus = message.errorStatus ?? statusFromId(existingId) ?? statusFromMessage(classificationMessage);
 	const existingOverflowOnly =
 		existingId !== undefined && is(existingId, Flag.ContextOverflow) && !is(existingId, Flag.PayloadRejected);
-	const classificationMessage = message.errorClassificationMessage ?? message.errorMessage;
 	const textId = classifyText(
 		classificationMessage,
 		currentStatus,
@@ -1029,6 +1047,7 @@ export function classifyMessage(message: {
 	);
 
 	let kinds = ((existingId ?? 0) | textId) & KIND_MASK;
+	if (isUsageLimitStatus(currentStatus)) kinds &= ~Flag.ContextOverflow;
 	// Two-phase finalization: drop stale status-inferred payload bit when final text proves token overflow (#9235).
 	if (
 		currentStatus === 413 &&
@@ -1056,7 +1075,10 @@ export function attach<E extends object>(error: E, id: number): E {
 }
 
 /** Overflow-classification evidence, including errors received before token usage is available. */
-export interface ContextOverflowMessage extends Pick<AssistantMessage, "errorId" | "stopReason" | "errorMessage"> {
+export interface ContextOverflowMessage extends Pick<
+	AssistantMessage,
+	"errorId" | "errorStatus" | "stopReason" | "errorMessage"
+> {
 	readonly usage?: Pick<Usage, "input" | "cacheRead" | "cacheWrite" | "contextTokens">;
 }
 
@@ -1077,9 +1099,13 @@ export function isUsageBackedContextOverflow(message: ContextOverflowMessage, co
 
 /** Classify overflow from error flags, available token usage, or provider error text. */
 export function isContextOverflow(message: ContextOverflowMessage, contextWindow?: number): boolean {
-	if (is(message.errorId, Flag.ContextOverflow)) return true;
 	if (isUsageBackedContextOverflow(message, contextWindow)) return true;
-	return message.stopReason === "error" && !!message.errorMessage && matchesOverflowText(message.errorMessage);
+	const overflowFlag = is(message.errorId, Flag.ContextOverflow);
+	const { errorMessage } = message;
+	if (!overflowFlag && (message.stopReason !== "error" || !errorMessage)) return false;
+	const errorStatus = message.errorStatus ?? statusFromId(message.errorId) ?? statusFromMessage(errorMessage);
+	if (isUsageLimitStatus(errorStatus)) return false;
+	return overflowFlag || (!!errorMessage && matchesOverflowText(errorMessage));
 }
 
 /** HTTP 413 byte/media rejection (#9235); may co-occur with {@link isContextOverflow} for bare `413 (no body)`.

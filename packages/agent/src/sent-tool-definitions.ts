@@ -13,6 +13,10 @@ export class SentToolDefinitions {
 		for (const tool of tools) this.#byName.set(tool.name, tool);
 	}
 
+	snapshot(): Tool[] {
+		return [...this.#byName.values()];
+	}
+
 	/**
 	 * Attach inactive definitions in the latest declaration's order. Prefer the last definition
 	 * actually sent, falling back to standby definitions after a process restart. Before the

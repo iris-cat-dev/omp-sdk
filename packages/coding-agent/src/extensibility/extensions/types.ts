@@ -2236,6 +2236,8 @@ export interface ProviderModelConfig {
 	premiumMultiplier?: number;
 	/** Maximum context window size in tokens. */
 	contextWindow: number;
+	/** Optional larger window selected by the extended-context policy. */
+	maxContextWindow?: number;
 	/** Maximum output tokens. */
 	maxTokens: number;
 	/** Whether Codex requests should prefer WebSocket transport. */

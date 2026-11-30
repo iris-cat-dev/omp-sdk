@@ -809,7 +809,7 @@ function createOpenAICompletionsStreamError(chunk: unknown, provider: string): E
 		parseOpenAICompletionsErrorStatus(codeValue) ??
 		(type ? OPENAI_COMPLETIONS_ERROR_STATUS_BY_TYPE[type.toUpperCase()] : undefined);
 	if (status === undefined) {
-		return new AIError.ProviderResponseError(detail, { provider, kind: "runtime" });
+		return new AIError.ProviderResponseError(detail, { provider, kind: "runtime", code: parsed.code });
 	}
 	return new AIError.ProviderHttpError(`${status} ${detail}`, status, { code: parsed.code });
 }
@@ -2225,7 +2225,16 @@ function buildParams(
 		hasTools: Array.isArray(params.tools) && params.tools.length > 0,
 	});
 	const compat = finalPolicy.compat as ResolvedOpenAICompat;
-	const messages = convertMessages(model, context, compat);
+	const replayTools =
+		compat.extraBody && Object.hasOwn(compat.extraBody, "tools") ? compat.extraBody.tools : params.tools;
+	let declaredToolNames: Set<string> | null = null;
+	if (Array.isArray(replayTools)) {
+		for (const tool of replayTools) {
+			const name = tool?.type === "function" ? tool.function?.name : undefined;
+			if (typeof name === "string" && name.trim()) (declaredToolNames ??= new Set()).add(name);
+		}
+	}
+	const messages = convertMessages(model, context, compat, declaredToolNames);
 	maybeAddAnthropicCacheControl(compat, messages);
 	params.messages = messages;
 	const outputToken = resolveOpenAIOutputTokenParam({
@@ -2404,8 +2413,17 @@ export function convertMessages(
 	model: Model<"openai-completions">,
 	context: Context,
 	compat: ResolvedOpenAICompat,
+	declaredToolNames?: ReadonlySet<string> | null,
 ): ChatCompletionMessageParam[] {
 	const params: ChatCompletionMessageParam[] = [];
+	if (declaredToolNames === undefined && context.tools) {
+		// A standalone conversion has no built request; use its declared context tools.
+		let contextToolNames: Set<string> | undefined;
+		for (const tool of context.tools) {
+			if (typeof tool.name === "string" && tool.name.trim()) (contextToolNames ??= new Set()).add(tool.name);
+		}
+		declaredToolNames = contextToolNames;
+	}
 
 	const maxNormalizedToolCallIdLength = compat.requiresMistralToolIds
 		? 9
@@ -2440,6 +2458,8 @@ export function convertMessages(
 		maxNormalizedToolCallIdLength,
 		duplicateToolCallIdSuffixPrefix,
 		compat,
+		undefined,
+		declaredToolNames ?? undefined,
 	);
 
 	const remappedToolCallIds = new Map<string, string[]>();

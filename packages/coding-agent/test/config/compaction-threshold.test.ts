@@ -171,6 +171,19 @@ describe("compaction.modelThresholds", () => {
 		expect(resolveModelCompactionSettings(grandchild, deepseek)).toMatchObject({ baseWindowTokens: 120000 });
 	});
 
+	it("keeps the optional history output cap alongside per-model threshold settings", () => {
+		const model = { provider: "deepseek", id: "v4" };
+		expect(resolveModelCompactionSettings(Settings.isolated(), model).summaryMaxTokens).toBeUndefined();
+		const settings = Settings.isolated({
+			"compaction.summaryMaxTokens": 24_576,
+			"compaction.modelThresholds": { "deepseek/*": 90_000 },
+		});
+		expect(resolveModelCompactionSettings(settings, model)).toMatchObject({
+			baseWindowTokens: 90_000,
+			summaryMaxTokens: 24_576,
+		});
+	});
+
 	it("scales the configured policy from a token entry instead of triggering at it", () => {
 		const terra = { provider: "openai", id: "gpt-5.6-terra" };
 		const window = 1_050_000;

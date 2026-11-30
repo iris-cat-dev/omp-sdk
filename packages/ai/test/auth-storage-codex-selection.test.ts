@@ -1350,6 +1350,42 @@ describe("AuthStorage codex oauth ranking", () => {
 		expectExclusivePreference(counts, "api-acct-uncapped-pro", "api-acct-capped");
 	});
 
+	test.each([
+		["7d", WEEK_MS, 20, 57, "acct-a"],
+		["5h", FIVE_HOUR_MS, 1, 4, "acct-b"],
+	] as const)(
+		"ranks a %s quota in Codex's primary slot by its window length",
+		async (windowId, durationMs, near, far, preferred) => {
+			if (!authStorage) throw new Error("test setup failed");
+			await authStorage.credentials.set("openai-codex", [
+				{ type: "oauth", ...createCredential("acct-a", "a@example.com") },
+				{ type: "oauth", ...createCredential("acct-b", "b@example.com") },
+			]);
+			for (const [accountId, usedFraction, resetHours] of [
+				["acct-a", 0.85, near],
+				["acct-b", 0.8, far],
+			] as const) {
+				usageByAccount.set(accountId, {
+					provider: "openai-codex",
+					fetchedAt: Date.now(),
+					limits: [
+						createLimit({
+							key: "primary",
+							windowId,
+							windowLabel: windowId,
+							durationMs,
+							usedFraction,
+							resetInMs: resetHours * HOUR_MS,
+						}),
+					],
+					metadata: { accountId, planType: "prolite", allowed: true, limitReached: false },
+				});
+			}
+
+			expect(await authStorage.keys.get("openai-codex", `primary-slot-${windowId}`)).toBe(`api-${preferred}`);
+		},
+	);
+
 	test("does not boost incomplete or differently-scoped Codex usage over measured quota", async () => {
 		if (!authStorage) throw new Error("test setup failed");
 

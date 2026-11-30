@@ -30,7 +30,7 @@ export type ModelRefreshStrategy = "online" | "offline" | "online-if-uncached";
  */
 export interface ModelsDevFallback<TApi extends Api = Api, TPayload = unknown> {
 	/** Fetches raw fallback payload (for example from stencil.so). */
-	fetch(): Promise<TPayload>;
+	fetch(signal?: AbortSignal): Promise<TPayload>;
 	/** Maps payload into provider models. */
 	map(payload: TPayload, providerId: Provider): readonly ModelSpec<TApi>[];
 	/** When true, mapped rows can add model ids but cannot replace static metadata. */
@@ -356,7 +356,10 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	}
 
 	const [fetchedModelsDevModels, fetchedDynamicModels] = shouldFetchFromNetwork
-		? await Promise.all([fetchModelsDev(options), dynamicFetcher ? fetchDynamicModels(dynamicFetcher, signal) : null])
+		? await Promise.all([
+				fetchModelsDev(options, signal),
+				dynamicFetcher ? fetchDynamicModels(dynamicFetcher, signal) : null,
+			])
 		: [null, null];
 	throwIfAborted(signal);
 	const modelsDevFetchSucceeded = fetchedModelsDevModels !== null;
@@ -529,13 +532,15 @@ interface DiscoveredModelSet<TApi extends Api> {
 
 async function fetchModelsDev<TApi extends Api, TModelsDevPayload>(
 	options: ModelManagerOptions<TApi, TModelsDevPayload>,
+	signal?: AbortSignal,
 ): Promise<DiscoveredModelSet<TApi> | null> {
-	if (!options.modelsDev) {
+	if (!options.modelsDev || signal?.aborted) {
 		return null;
 	}
 
 	try {
-		const payload = await options.modelsDev.fetch();
+		const payload = await options.modelsDev.fetch(signal);
+		if (signal?.aborted) return null;
 		return buildDiscoveredModelSpecs<TApi>(options.modelsDev.map(payload, options.providerId));
 	} catch {
 		return null;
@@ -739,6 +744,9 @@ function mergeDynamicModel<TApi extends Api>(
 	return buildModel({
 		...existingModel,
 		...dynamicModel,
+		// Codex's account roster owns service tiers. JSON drops an omitted list,
+		// so explicitly replace any bundled list during both live and cache merges.
+		...(dynamicModel.api === "openai-codex-responses" ? { serviceTiers: dynamicModel.serviceTiers } : {}),
 		name:
 			authority.staticNames?.get(dynamicModel.id) ??
 			preferDiscoveryName(dynamicModel.name, existingModel.name, dynamicModel.id),

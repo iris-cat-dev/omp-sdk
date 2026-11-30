@@ -68,6 +68,7 @@ import type {
 	UsageReport,
 	UsageResetCreditDetail,
 } from "@oh-my-pi/pi-ai";
+import { matchesUsageAccount } from "@oh-my-pi/pi-ai/auth/usage-report";
 import type { ResetAutoRedeemMode } from "./settings";
 import { reportMatchesActiveAccount } from "../slash-commands/helpers/active-oauth-account";
 
@@ -377,7 +378,9 @@ export function planCodexResetRedemptions(input: CodexResetPlanInput): CodexRese
 		}
 		const accountKey = `openai-codex|${orgId?.trim().toLowerCase() ?? "-"}|${credentialId}`;
 		const isActive =
-			report.metadata?.resetCreditActive === true || reportMatchesActiveAccount(report, input.identity);
+			typeof report.metadata?.resetCreditActive === "boolean"
+				? report.metadata.resetCreditActive
+				: reportMatchesActiveAccount(report, input.identity);
 		if (nowMs - report.fetchedAt > REPORT_FRESHNESS_MS) {
 			skipped.push({ accountKey, rule: "account", reason: "stale-report" });
 			continue;
@@ -649,33 +652,42 @@ export function salvageAttemptKey(accountKey: string, creditExpiresAtMs: number)
  * `/wham/usage` credit counts can be stale or pre-feature, and the usage
  * provider only consults the live detail endpoint when the usage payload
  * already reports a POSITIVE count — a stale ZERO is never corrected there.
- * Live data replaces the report's credit block wholesale; accounts with no
- * live row get the block stripped. For blocked recovery, the active live row
- * may synthesize a minimal report carrying its durable credential id when
- * usage is missing/stale; the 429 supplies timing, never credit eligibility.
+ * Live data replaces the report's credit block wholesale; if its owner is
+ * absent or ambiguous, the credits are stripped. For blocked recovery the
+ * active row may supply a report when usage is missing or stale, but not
+ * when it is among the possible owners of an ambiguous report.
  */
 export function overlayLiveResetCredits(
 	reports: UsageReport[] | null,
 	statuses: readonly ResetCreditAccountStatus[],
 	options?: { synthesizeActive?: boolean; nowMs?: number },
 ): UsageReport[] | null {
+	const active = options?.synthesizeActive
+		? statuses.find(
+				status => status.provider === "openai-codex" && status.active && !status.error && status.availableCount > 0,
+			)
+		: undefined;
+	let ambiguousActive = false;
 	const merged = (reports ?? []).map(report => {
 		if (report.provider !== "openai-codex") return report;
-		const status = statuses.find(s => {
-			if (s.provider !== "openai-codex") return false;
-			const statusOrg = s.orgId?.trim().toLowerCase();
-			const reportOrg =
-				typeof report.metadata?.orgId === "string" ? report.metadata.orgId.trim().toLowerCase() : undefined;
-			if (statusOrg !== reportOrg) return false;
-			if (s.accountId && typeof report.metadata?.accountId === "string") {
-				return s.accountId === report.metadata.accountId;
+		let status: ResetCreditAccountStatus | undefined;
+		for (const candidate of statuses) {
+			if (!matchesUsageAccount(report, candidate)) continue;
+			if (status) {
+				// Do not attach live credits to a report several rows could own.
+				ambiguousActive ||= active !== undefined && matchesUsageAccount(report, active);
+				return { ...report, resetCredits: undefined };
 			}
-			return !!s.email && s.email === report.metadata?.email;
-		});
+			status = candidate;
+		}
 		if (!status || status.error) return { ...report, resetCredits: undefined };
 		return {
 			...report,
-			metadata: { ...report.metadata, resetCreditCredentialId: status.credentialId },
+			metadata: {
+				...report.metadata,
+				resetCreditCredentialId: status.credentialId,
+				resetCreditActive: status.active,
+			},
 			resetCredits: {
 				availableCount: status.availableCount,
 				credits: status.credits
@@ -689,20 +701,15 @@ export function overlayLiveResetCredits(
 			},
 		};
 	});
-	if (options?.synthesizeActive) {
-		const nowMs = options.nowMs ?? Date.now();
-		const active = statuses.find(
-			status => status.provider === "openai-codex" && status.active && !status.error && status.availableCount > 0,
+	if (active && !ambiguousActive) {
+		const nowMs = options?.nowMs ?? Date.now();
+		const hasFreshActive = merged.some(
+			report =>
+				report.provider === "openai-codex" &&
+				report.metadata?.resetCreditCredentialId === active.credentialId &&
+				nowMs - report.fetchedAt <= REPORT_FRESHNESS_MS,
 		);
-		const hasFreshActive =
-			active !== undefined &&
-			merged.some(
-				report =>
-					report.provider === "openai-codex" &&
-					report.metadata?.resetCreditCredentialId === active.credentialId &&
-					nowMs - report.fetchedAt <= REPORT_FRESHNESS_MS,
-			);
-		if (active && !hasFreshActive) {
+		if (!hasFreshActive) {
 			merged.push({
 				provider: "openai-codex",
 				fetchedAt: nowMs,

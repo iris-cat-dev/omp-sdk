@@ -420,6 +420,38 @@ describe("Shared models.dev catalog fallback", () => {
 		expect(secondFetches).toBe(1);
 	});
 
+	test("aborts a model manager waiting for its shared directory without canceling other readers", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-revalidation-abort-"));
+		const cacheDbPath = path.join(tempDir, "models.db");
+		const controller = new AbortController();
+		const started = Promise.withResolvers<AbortSignal>();
+		const directory = Promise.withResolvers<Response>();
+		const fetchImpl: FetchImpl = (_input, init) => {
+			if (!init?.signal) throw new Error("Expected a shared transport deadline");
+			started.resolve(init.signal);
+			return directory.promise;
+		};
+		try {
+			const refresh = resolveProviderModels(
+				{ providerId: "zai", cacheDbPath, modelsDev: modelsDevCatalogFallback("zai", fetchImpl) },
+				"online",
+				controller.signal,
+			);
+			const transportSignal = await started.promise;
+			const otherReader = fetchWellKnownModels(fetchImpl);
+			controller.abort(new Error("discovery canceled"));
+			await expect(refresh).rejects.toThrow("discovery canceled");
+			expect(readModelCache("zai", 60_000, Date.now, cacheDbPath)).toBeNull();
+			expect(transportSignal.aborted).toBe(false);
+
+			directory.resolve(Response.json({}));
+			expect(await otherReader).toEqual({});
+		} finally {
+			directory.resolve(Response.json({}));
+			await fs.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	test("reports a stale cache when conditional catalog revalidation fails", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-revalidation-fallback-"));
 		try {

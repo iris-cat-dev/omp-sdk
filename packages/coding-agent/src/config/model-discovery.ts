@@ -10,6 +10,8 @@ import { getAppleFoundationModelsAvailability } from "@oh-my-pi/pi-ai/providers/
 import type { Api, FetchImpl, Model, RemoteCompactionConfig } from "@oh-my-pi/pi-ai/types";
 import { buildDiscoveredModel, buildModel } from "@oh-my-pi/pi-catalog/build";
 import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
+import { parseOllamaCapabilities } from "@oh-my-pi/pi-catalog/discovery/ollama";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import {
 	getBundledModelReferenceIndex,
 	inheritReferenceThinking,
@@ -31,7 +33,6 @@ import {
 	type OpenAICompat,
 	runnerApiKind,
 } from "@oh-my-pi/pi-catalog/types";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { ProviderDiscovery } from "./models-config-schema";
 
@@ -219,6 +220,7 @@ export interface DiscoveryContext {
 
 type OllamaDiscoveredModelMetadata = {
 	reasoning: boolean;
+	supportsTools?: boolean;
 	input: ("text" | "image")[];
 	contextWindow?: number;
 };
@@ -519,29 +521,11 @@ async function discoverOllamaModelMetadata(
 			return null;
 		}
 		const contextWindow = extractOllamaContextWindow(payload);
-		const capabilities = payload.capabilities;
-		if (Array.isArray(capabilities)) {
-			const normalized = new Set(
-				capabilities.flatMap(capability => (typeof capability === "string" ? [capability.toLowerCase()] : [])),
-			);
-			const supportsVision = normalized.has("vision") || normalized.has("image");
-			return {
-				reasoning: normalized.has("thinking"),
-				input: supportsVision ? ["text", "image"] : ["text"],
-				contextWindow,
-			};
-		}
-		if (!isRecord(capabilities)) {
-			return {
-				reasoning: false,
-				input: ["text"],
-				contextWindow,
-			};
-		}
-		const supportsVision = capabilities.vision === true || capabilities.image === true;
+		const capabilities = parseOllamaCapabilities(payload.capabilities);
 		return {
-			reasoning: capabilities.thinking === true,
-			input: supportsVision ? ["text", "image"] : ["text"],
+			reasoning: capabilities?.reasoning ?? false,
+			supportsTools: capabilities?.supportsTools,
+			input: capabilities?.input ?? ["text"],
 			contextWindow,
 		};
 	} catch {
@@ -591,6 +575,7 @@ export async function discoverOllamaModels(
 			provider: providerConfig.provider,
 			baseUrl: `${endpoint}/v1`,
 			reasoning: metadata?.reasoning ?? false,
+			supportsTools: metadata?.supportsTools,
 			input: metadata?.input ?? ["text"],
 			imageInputDecoder: "stb",
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -839,6 +824,44 @@ export async function discoverLmStudioModelRuntimeMetadata(
 	}
 }
 
+/** Token and input metadata shared by generic and proxy `/v1/models` rows. */
+interface OpenAIModelsListMetadata extends Record<string, unknown> {
+	context_length?: unknown;
+	max_output_tokens?: unknown;
+	max_completion_tokens?: unknown;
+	max_tokens?: unknown;
+	limits?: unknown;
+	top_provider?: unknown;
+	input?: unknown;
+	input_modalities?: unknown;
+	architecture?: unknown;
+	metadata?: unknown;
+}
+
+function parseOpenAIModelsListTokenLimits(item: OpenAIModelsListMetadata): {
+	nestedContextWindow?: number;
+	maxTokens?: number;
+} {
+	const limits = isRecord(item.limits) ? item.limits : undefined;
+	const topProvider = isRecord(item.top_provider) ? item.top_provider : undefined;
+	const maxInputTokens = toTokenLimitOrUndefined(limits?.max_input_tokens);
+	const maxOutputTokens = toTokenLimitOrUndefined(limits?.max_output_tokens);
+	// A single half of the nested budget isn't a context window. The sum also
+	// has to fit in a safe integer, even when both advertised halves do.
+	const total = maxInputTokens !== undefined && maxOutputTokens !== undefined ? maxInputTokens + maxOutputTokens : 0;
+	return {
+		nestedContextWindow: total > 0 && Number.isSafeInteger(total) ? total : undefined,
+		// Validate each spelling separately so a malformed value cannot mask a
+		// usable sibling. Unlike llama.cpp, /v1/models advertises a cap here.
+		maxTokens:
+			maxOutputTokens ??
+			toTokenLimitOrUndefined(item.max_output_tokens) ??
+			toTokenLimitOrUndefined(item.max_completion_tokens) ??
+			toTokenLimitOrUndefined(topProvider?.max_completion_tokens) ??
+			toTokenLimitOrUndefined(item.max_tokens),
+	};
+}
+
 /** Lowercased modality names collected from every shape an OpenAI-compatible row may use. */
 function collectModalities(values: readonly unknown[]): Set<string> {
 	const modalities = new Set<string>();
@@ -857,12 +880,7 @@ function collectModalities(values: readonly unknown[]): Set<string> {
  * OpenRouter-style `architecture.input_modalities`; returns undefined when none
  * is present so the bundled reference (or the `["text"]` default) can take over.
  */
-function extractOpenAIModelsListInputCapabilities(item: {
-	input?: unknown;
-	input_modalities?: unknown;
-	architecture?: unknown;
-	metadata?: unknown;
-}): ("text" | "image")[] | undefined {
+function extractOpenAIModelsListInputCapabilities(item: OpenAIModelsListMetadata): ("text" | "image")[] | undefined {
 	const architecture = isRecord(item.architecture) ? item.architecture : undefined;
 	const metadata = isRecord(item.metadata) ? item.metadata : undefined;
 	const modalities = collectModalities([
@@ -1138,26 +1156,18 @@ export async function discoverOpenAIModelsList(
 					throw new DiscoveryHttpError(res.status, modelsUrl);
 				}
 				return (await res.json()) as {
-					data?: Array<{
-						id?: string;
-						max_model_len?: unknown;
-						context_length?: unknown;
-						max_output_tokens?: unknown;
-						max_completion_tokens?: unknown;
-						max_tokens?: unknown;
-						limits?: unknown;
-						top_provider?: unknown;
-						input?: unknown;
-						input_modalities?: unknown;
-						output?: unknown;
-						output_modalities?: unknown;
-						architecture?: unknown;
-						mode?: unknown;
-						metadata?: unknown;
-						supported_reasoning_levels?: unknown;
-						default_reasoning_level?: unknown;
-						reasoning?: unknown;
-					}>;
+					data?: Array<
+						OpenAIModelsListMetadata & {
+							id?: string;
+							max_model_len?: unknown;
+							output?: unknown;
+							output_modalities?: unknown;
+							mode?: unknown;
+							supported_reasoning_levels?: unknown;
+							default_reasoning_level?: unknown;
+							reasoning?: unknown;
+						}
+					>;
 				};
 			}),
 			nativeMetadataPromise,
@@ -1194,35 +1204,12 @@ export async function discoverOpenAIModelsList(
 		const input = nativeMetadataForModel?.input ??
 			extractOpenAIModelsListInputCapabilities(item) ??
 			reference?.input ?? ["text"];
-		const limits = isRecord(item.limits) ? item.limits : undefined;
-		const maxInputTokens = toTokenLimitOrUndefined(limits?.max_input_tokens);
-		const maxOutputTokens = toTokenLimitOrUndefined(limits?.max_output_tokens);
-		const reportedLimitsContextWindow =
-			maxInputTokens !== undefined &&
-			maxOutputTokens !== undefined &&
-			Number.isSafeInteger(maxInputTokens + maxOutputTokens)
-				? maxInputTokens + maxOutputTokens
-				: undefined;
-		// Gateways spell the output cap nested (`limits.max_output_tokens`),
-		// flat (`max_output_tokens`, OpenRouter-style `max_completion_tokens`,
-		// generic `max_tokens` (#13062)), or under OpenRouter's
-		// `top_provider.max_completion_tokens` (ModelRelay and other
-		// OpenRouter-shaped catalogs). Each spelling is validated on its own so a
-		// malformed one never masks a usable sibling. A `/v1/models` row declares
-		// what the endpoint accepts, so `max_tokens` here is a cap — unlike
-		// llama.cpp, whose positive `max_tokens` is only a per-request default.
-		const topProvider = isRecord(item.top_provider) ? item.top_provider : undefined;
-		const reportedMaxTokens =
-			maxOutputTokens ??
-			toTokenLimitOrUndefined(item.max_output_tokens) ??
-			toTokenLimitOrUndefined(item.max_completion_tokens) ??
-			toTokenLimitOrUndefined(topProvider?.max_completion_tokens) ??
-			toTokenLimitOrUndefined(item.max_tokens);
+		const limits = parseOpenAIModelsListTokenLimits(item);
 		const reportedContextWindow =
 			toPositiveNumberOrUndefined(item.max_model_len) ??
 			toPositiveNumberOrUndefined(item.context_length) ??
 			toPositiveNumberOrUndefined(metadata?.context_window) ??
-			reportedLimitsContextWindow ??
+			limits.nestedContextWindow ??
 			nativeMetadataForModel?.contextWindow ??
 			reference?.contextWindow ??
 			null;
@@ -1286,10 +1273,7 @@ export async function discoverOpenAIModelsList(
 			// Cap a provider-advertised output limit or the reference's output limit at
 			// the discovered context window so a larger limit can never request more
 			// tokens than the local runtime advertises.
-			maxTokens: Math.min(
-				reportedMaxTokens ?? reference?.maxTokens ?? discoveryDefaultMaxTokens(api),
-				contextWindow,
-			),
+			maxTokens: Math.min(limits.maxTokens ?? reference?.maxTokens ?? discoveryDefaultMaxTokens(api), contextWindow),
 			headers: baseHeaders,
 			compat: {
 				supportsStore: false,
@@ -1398,16 +1382,16 @@ export async function discoverProxyModels(
 				throw new DiscoveryHttpError(res.status, modelsUrl);
 			}
 			return (await res.json()) as {
-				data?: Array<{
-					id?: string;
-					name?: string;
-					supported_endpoint_types?: string[];
-					context_length?: number;
-					metadata?: unknown;
-					supported_reasoning_levels?: unknown;
-					default_reasoning_level?: unknown;
-					reasoning?: unknown;
-				}>;
+				data?: Array<
+					OpenAIModelsListMetadata & {
+						id?: string;
+						name?: string;
+						supported_endpoint_types?: string[];
+						supported_reasoning_levels?: unknown;
+						default_reasoning_level?: unknown;
+						reasoning?: unknown;
+					}
+				>;
 			};
 		});
 	const apiKey = await ctx.getBearerApiKeyResolver(providerConfig.provider);
@@ -1440,6 +1424,12 @@ export async function discoverProxyModels(
 			reference?.name ??
 			stripBracketedModelIdAffixes(id) ??
 			id;
+		const limits = parseOpenAIModelsListTokenLimits(item);
+		const contextWindow =
+			toPositiveNumberOrUndefined(item.context_length) ??
+			limits.nestedContextWindow ??
+			reference?.contextWindow ??
+			DISCOVERY_DEFAULT_CONTEXT_WINDOW;
 		const spec = {
 			id,
 			name: displayName,
@@ -1448,18 +1438,13 @@ export async function discoverProxyModels(
 			baseUrl,
 			reasoning: reference?.reasoning ?? false,
 			thinking: inheritReferenceThinking(undefined, reference, providerConfig.provider),
-			input: reference?.input ?? ["text"],
+			input: extractOpenAIModelsListInputCapabilities(item) ?? reference?.input ?? ["text"],
 			// Proxy pricing is provider-specific and usually does not match
 			// upstream bundled catalogs, so keep costs local-unknown even when
 			// we successfully recover the upstream model identity.
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			// Prefer the context_length the API reports for this model; fall
-			// back to the bundled reference, then a sane default.
-			contextWindow:
-				toPositiveNumberOrUndefined(item.context_length) ??
-				reference?.contextWindow ??
-				DISCOVERY_DEFAULT_CONTEXT_WINDOW,
-			maxTokens: reference?.maxTokens ?? discoveryDefaultMaxTokens(api),
+			contextWindow,
+			maxTokens: Math.min(limits.maxTokens ?? reference?.maxTokens ?? discoveryDefaultMaxTokens(api), contextWindow),
 			headers: baseHeaders,
 			// OpenAI-compat fields are no-ops on anthropic models; the
 			// Anthropic SDK ignores them. Provider-level disableStrictTools

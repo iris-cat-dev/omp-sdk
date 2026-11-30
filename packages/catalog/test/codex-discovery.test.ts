@@ -1170,9 +1170,9 @@ describe("Codex model discovery", () => {
 				resolveAccounts: async () => [{ accessToken: "test-token" }],
 				fetch: fetchFn,
 			});
-			await expect(resolveProviderModels({ ...options, cacheDbPath: dbPath }, "online", controller.signal)).rejects.toBe(
-				timeout,
-			);
+			await expect(
+				resolveProviderModels({ ...options, cacheDbPath: dbPath }, "online", controller.signal),
+			).rejects.toBe(timeout);
 			expect(sawSignalAborted).toBe(true);
 			const inspect = new Database(dbPath, { readonly: true });
 			try {
@@ -1181,6 +1181,40 @@ describe("Codex model discovery", () => {
 			} finally {
 				inspect.close();
 			}
+		} finally {
+			await fs.rm(tempDir, { recursive: true, force: true });
+		}
+	});
+
+	it("does not inherit bundled service tiers when the live or cached account roster omits them", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-codex-tiers-"));
+		const staticModel: ModelSpec<"openai-codex-responses"> = {
+			id: "gpt-6-astra",
+			name: "GPT-6 Astra",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://chatgpt.com/backend-api",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 272_000,
+			maxTokens: 128_000,
+			serviceTiers: ["priority", "ultrafast"],
+		};
+		const { serviceTiers: _bundledTiers, ...liveModel } = staticModel;
+		const options = {
+			providerId: "openai-codex" as const,
+			staticModels: [staticModel],
+			dynamicModelsAuthoritative: true,
+			cacheDbPath: path.join(tempDir, "models.db"),
+			fetchDynamicModels: async () => [liveModel],
+		};
+		try {
+			const live = await resolveProviderModels(options, "online");
+			expect(live.models[0]?.serviceTiers).toBeUndefined();
+			const cached = await resolveProviderModels({ ...options, cacheScope: "new-account-scope" }, "offline");
+			expect(cached.source).toBe("cache");
+			expect(cached.models[0]?.serviceTiers).toBeUndefined();
 		} finally {
 			await fs.rm(tempDir, { recursive: true, force: true });
 		}

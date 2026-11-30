@@ -198,6 +198,28 @@ describe("auth-broker wire surface", () => {
 		}
 	});
 
+	test("retires the connection that delivered a broker HTTP error without disabling future reuse", async () => {
+		const connectionHeaders: (string | null)[] = [];
+		const client = new AuthBrokerClient({
+			url: "http://broker.invalid",
+			token,
+			fetchImpl: Object.assign(
+				async (_input: string | URL | Request, init?: RequestInit) => {
+					connectionHeaders.push(new Headers(init?.headers).get("connection"));
+					return connectionHeaders.length === 1
+						? new Response("stale reverse proxy", { status: 503 })
+						: new Response(null, { status: 304, headers: { etag: '"1"' } });
+				},
+				{ preconnect: fetch.preconnect },
+			),
+		});
+
+		await expect(client.fetchSnapshot()).rejects.toMatchObject({ status: 503 });
+		await expect(client.fetchSnapshot({ ifGenerationGt: 1 })).resolves.toEqual({ status: 304, generation: 1 });
+		await expect(client.fetchSnapshot({ ifGenerationGt: 1 })).resolves.toEqual({ status: 304, generation: 1 });
+		expect(connectionHeaders).toEqual([null, "close", null]);
+	});
+
 	test("GET /v1/usage forwards an encoded provider filter and keeps aggregate requests unfiltered", async () => {
 		const reports = vi.spyOn(storage!.usage, "reports").mockResolvedValue([]);
 		const client = new AuthBrokerClient({ url: handle!.url, token });

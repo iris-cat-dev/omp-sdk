@@ -504,7 +504,8 @@ function buildAdditionalUsageLimit(args: {
 			provider: "openai-codex",
 			accountId: args.accountId,
 			tier: args.slug,
-			modelId: args.limitName,
+			// The feature codename still identifies a per-model meter.
+			modelId: args.limitName ?? args.meteredFeature,
 			windowId: usageWindow.id,
 			shared: true,
 		},
@@ -969,7 +970,12 @@ export const codexRankingStrategy: CredentialRankingStrategy = {
 			const windowId = key === "secondary" ? "7d" : "1h";
 			return limits.find(l => l.scope.windowId?.toLowerCase() === windowId);
 		};
-		return { primary: findLimit("primary"), secondary: findLimit("secondary") };
+		const primary = findLimit("primary");
+		// Codex can put the weekly meter in its primary slot. Only rank it as a long window.
+		return {
+			primary: primary?.scope.windowId?.toLowerCase() === "7d" ? undefined : primary,
+			secondary: findLimit("secondary"),
+		};
 	},
 	windowDefaults: { primaryMs: 60 * 60 * 1000, secondaryMs: 7 * 24 * 60 * 60 * 1000 },
 	hasPriorityBoost(primary, primaryUncapped = false, context) {

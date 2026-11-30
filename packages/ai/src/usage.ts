@@ -446,6 +446,15 @@ export interface CredentialRankingContext {
 /** Classify an account report as eligible, ineligible, or unknown for a model's plan gate. */
 export type PlanGate = (report: UsageReport | null) => boolean | undefined;
 
+/** Live quota evidence that can clear a provider's backoff scope. */
+export interface UsageBlockHealingScope {
+	blockScope: string;
+	limits: UsageLimit[];
+	healthy?: boolean;
+	/** Partial evidence must match a shared limit's reset to the stored block deadline. */
+	resetMatchRequired?: boolean;
+}
+
 /** Strategy for usage-based credential ranking. Providers implement this to opt into smart credential selection. */
 export interface CredentialRankingStrategy {
 	/**
@@ -507,7 +516,7 @@ export interface CredentialRankingStrategy {
 	 * false never heals; true heals even with empty limits; absent requires
 	 * non-empty limits with none exhausted.
 	 */
-	healableBlockScopes?(report: UsageReport): { blockScope: string; limits: UsageLimit[]; healthy?: boolean }[];
+	healableBlockScopes?(report: UsageReport): UsageBlockHealingScope[];
 	/** Whether fresh reports can heal legacy account-wide quota backoffs. */
 	healsGlobalBlocks?: boolean;
 	/** Fallback window durations (ms) when limits don't specify durationMs. */

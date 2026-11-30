@@ -389,8 +389,15 @@ function isMalformedToolCallId(id: string | undefined): boolean {
 	return !id || id.trim().length === 0;
 }
 
-function isMalformedToolCall(block: { id: string; name: string }, allowedName: RegExp, maxLength: number): boolean {
-	return isMalformedToolCallId(block.id) || isMalformedToolCallName(block.name, allowedName, maxLength);
+function isMalformedToolCall(
+	block: { id: string; name: string },
+	allowedName: RegExp,
+	maxLength: number,
+	declaredToolNames?: ReadonlySet<string>,
+): boolean {
+	if (isMalformedToolCallId(block.id)) return true;
+	if (!isMalformedToolCallName(block.name, allowedName, maxLength)) return false;
+	return !(declaredToolNames?.has(block.name) && block.name.trim());
 }
 
 /**
@@ -413,18 +420,25 @@ function isMalformedToolCall(block: { id: string; name: string }, allowedName: R
  * from GLM-5.3); OpenAI Responses rejects any replayed `input[N].name` over
  * 128 characters with `string_above_max_length`.
  *
+ * An exact outgoing declaration can permit a name outside the default charset,
+ * but never repairs a malformed id.
+ *
  * Run before any other transform so the rest of the pipeline never sees a
  * malformed call. Idempotent for the same target: a re-run on an already-sanitized
  * list returns the input untouched.
  */
-function sanitizeMalformedToolCalls(messages: Message[], model: Model): Message[] {
+function sanitizeMalformedToolCalls(
+	messages: Message[],
+	model: Model,
+	declaredToolNames?: ReadonlySet<string>,
+): Message[] {
 	const { allowedName, maxLength } = toolCallNameLimits(model);
 	// Fast path: skip the rewrite entirely when nothing is malformed.
 	let hasMalformed = false;
 	outer: for (const msg of messages) {
 		if (msg.role !== "assistant") continue;
 		for (const block of msg.content) {
-			if (block.type === "toolCall" && isMalformedToolCall(block, allowedName, maxLength)) {
+			if (block.type === "toolCall" && isMalformedToolCall(block, allowedName, maxLength, declaredToolNames)) {
 				hasMalformed = true;
 				break outer;
 			}
@@ -450,7 +464,7 @@ function sanitizeMalformedToolCalls(messages: Message[], model: Model): Message[
 			const filtered: AssistantMessage["content"] = [];
 			for (const block of msg.content) {
 				if (block.type === "toolCall") {
-					const malformed = isMalformedToolCall(block, allowedName, maxLength);
+					const malformed = isMalformedToolCall(block, allowedName, maxLength, declaredToolNames);
 					const queue = dropQueues.get(block.id);
 					if (queue) queue.push(malformed);
 					else dropQueues.set(block.id, [malformed]);
@@ -495,21 +509,29 @@ export function shouldDropTruncatedThinkingOnlyAssistant(msg: AssistantMessage):
  * is `!shouldDropTruncatedThinkingOnlyAssistant(msg)`. Pass the target `model`
  * to apply its tool-name limits; without one, any provider-declarable name survives.
  */
-export function isSurvivingAssistant(msg: AssistantMessage, model?: Model): boolean {
+export function isSurvivingAssistant(
+	msg: AssistantMessage,
+	model?: Model,
+	declaredToolNames?: ReadonlySet<string>,
+): boolean {
 	const isTruncatedStop = msg.stopReason === "length" || msg.stopReason === "error" || msg.stopReason === "aborted";
 	if (msg.content.length === 0) return !isTruncatedStop;
 	const { allowedName, maxLength } = toolCallNameLimits(model);
 	return msg.content.some(block =>
 		block.type === "toolCall"
-			? !isMalformedToolCall(block, allowedName, maxLength)
+			? !isMalformedToolCall(block, allowedName, maxLength, declaredToolNames)
 			: !isTruncatedStop || block.type === "text",
 	);
 }
 
-function getLatestSurvivingAssistantIndex(messages: readonly Message[], model: Model): number {
+function getLatestSurvivingAssistantIndex(
+	messages: readonly Message[],
+	model: Model,
+	declaredToolNames?: ReadonlySet<string>,
+): number {
 	for (let index = messages.length - 1; index >= 0; index -= 1) {
 		const msg = messages[index]!;
-		if (msg.role === "assistant" && isSurvivingAssistant(msg, model)) {
+		if (msg.role === "assistant" && isSurvivingAssistant(msg, model, declaredToolNames)) {
 			return index;
 		}
 	}
@@ -839,6 +861,7 @@ export function transformMessages<TApi extends Api>(
 	duplicateToolCallIdSuffixPrefix = "_dup",
 	targetCompat: Model<TApi>["compat"] = model.compat,
 	targetCredentialId?: number,
+	declaredToolNames?: ReadonlySet<string>,
 ): Message[] {
 	// Redact sensitive credential-like patterns from all outbound messages when
 	// the host opted in via `configureCredentialRedaction` — prevents security
@@ -848,7 +871,7 @@ export function transformMessages<TApi extends Api>(
 	// Drop assistant `toolCall` blocks whose id or name the target cannot replay
 	// (and their matched `toolResult` messages) before anything else looks at
 	// the history. Replaying them would 400 the target provider.
-	messages = sanitizeMalformedToolCalls(messages, model);
+	messages = sanitizeMalformedToolCalls(messages, model, declaredToolNames);
 
 	// Build a map of original tool call IDs to normalized IDs
 	const toolCallIdMap = new Map<string, string>();
@@ -859,7 +882,7 @@ export function transformMessages<TApi extends Api>(
 	// Completions ids pair by raw equality and must never be canonicalized).
 	const responsesCompositeIdMap = new Map<string, string>();
 
-	const latestSurvivingAssistantIndex = getLatestSurvivingAssistantIndex(messages, model);
+	const latestSurvivingAssistantIndex = getLatestSurvivingAssistantIndex(messages, model, declaredToolNames);
 	const invalidBoundThinkingAssistantIndexes = new Set<number>();
 	if (model.thinking?.prefixBinding) {
 		let latestRewriteAt: number | undefined;

@@ -414,6 +414,74 @@ describe("cache warmer lifecycle", () => {
 		expect(status.decision?.continuationProbability).toBe(0.15);
 	});
 
+	test.each([
+		{ elapsed: 600_000, requests: 0 },
+		{ elapsed: 290_001, requests: 0 },
+		{ elapsed: 290_000, requests: 1 },
+	])(
+		"makes $requests idle replays when the timer wakes $elapsed ms after the last cache hit",
+		async ({ elapsed, requests }) => {
+			const decide = vi.fn(async () => "warm" as const);
+			const h = harness({ decide });
+			start(h, { cacheRetention: "short" });
+			await advance(SHORT_DELAY_MS);
+			expect(h.replays).toHaveLength(1);
+			expect(h.warmer.cacheEntry?.touchedAt).toBe(Date.now());
+
+			h.warmer.onAgentSettled();
+			// Advance wall time independently of the pending timer, simulating suspend.
+			vi.spyOn(Date, "now").mockReturnValue(Date.now() + elapsed);
+			await advance(SHORT_DELAY_MS);
+			expect(decide).toHaveBeenCalledTimes(1 + requests);
+			expect(h.replays).toHaveLength(1 + requests);
+			expect(h.warmed).toHaveLength(1 + requests);
+			expect(h.refreshes).toHaveLength(2 * (1 + requests));
+			if (requests === 0) {
+				expect(h.warmer.status).toMatchObject({ state: "inactive", reason: "cache expiry safety margin reached" });
+			}
+		},
+	);
+
+	test("skips a refresh when an extension returns inside the expiry margin", async () => {
+		const decision = Promise.withResolvers<"warm">();
+		const decide = vi.fn(() => decision.promise);
+		const h = harness({ decide });
+		start(h, { cacheRetention: "short" });
+		await advance(SHORT_DELAY_MS);
+		expect(decide).toHaveBeenCalledTimes(1);
+
+		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 21_000);
+		decision.resolve("warm");
+		await drain();
+		expect(h.replays).toEqual([]);
+		expect(h.warmed).toEqual([]);
+		expect(h.refreshes).toEqual([]);
+		expect(h.warmer.status).toMatchObject({ state: "inactive", reason: "cache expiry safety margin reached" });
+	});
+
+	test("does not resume an idle decision past the fixed safety limit while the cache still has time", async () => {
+		const model = makeModel();
+		model.promptCache = { short: 660 };
+		const delay = 594_000;
+		const decision = Promise.withResolvers<"warm">();
+		const decide = vi.fn((): Promise<"warm"> => Promise.resolve("warm"));
+		const h = harness({ decide });
+		h.warmer.start({ model, context: { messages: [] }, options: { cacheRetention: "short" } }, () => h.current);
+		await advance(delay);
+		await advance(delay);
+		h.warmer.onAgentSettled();
+
+		decide.mockImplementationOnce(() => decision.promise);
+		await advance(delay);
+		expect(decide).toHaveBeenCalledTimes(3);
+		expect(h.replays).toHaveLength(2);
+		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 18_000);
+		decision.resolve("warm");
+		await drain();
+		expect(h.replays).toHaveLength(2);
+		expect(h.warmer.status).toMatchObject({ state: "inactive", reason: "30-minute idle safety limit reached" });
+	});
+
 	test("idle warming stops at the 30-minute safety limit", async () => {
 		const forced = harness({ decide: () => Promise.resolve("warm") });
 		start(forced);

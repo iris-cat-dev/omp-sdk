@@ -46,6 +46,7 @@ describe("ollama local provider discovery", () => {
 		expect(model?.api).toBe("openai-responses");
 		expect(model?.contextWindow).toBe(1048576);
 		expect(model?.reasoning).toBe(true);
+		expect(model?.supportsTools).toBe(true);
 		// The ladder is rule-owned and derived at build time: DeepSeek V4's
 		// wire-exact low/high/max lineage ladder (`classes/deepseek.kdl`)
 		// outranks the generic local-Ollama fallback (`providers/ollama.kdl`).
@@ -55,6 +56,34 @@ describe("ollama local provider discovery", () => {
 			efforts: [Effort.Low, Effort.High, Effort.Max],
 		});
 		expect(model?.input).toEqual(["text", "image"]);
+	});
+
+	test.each([true, false])("hydrates tool capability with OpenAI-compatible list = %s", async compatible => {
+		const fetch: FetchImpl = async (input, init) => {
+			const ids = ["tool-free", "with-tools", "legacy"];
+			const url = new URL(String(input));
+			switch (url.pathname) {
+				case "/v1/models":
+					return compatible
+						? Response.json({ data: ids.map(id => ({ id })) })
+						: new Response(null, { status: 404 });
+				case "/api/tags":
+					return Response.json({ models: ids.map(name => ({ name })) });
+				case "/api/show": {
+					const { model } = JSON.parse(String(init?.body)) as { model: string };
+					if (model === "legacy") return Response.json({});
+					return Response.json({ capabilities: { tools: model === "with-tools" } });
+				}
+				default:
+					throw new Error(`Unexpected URL: ${url}`);
+			}
+		};
+		const models = await ollamaModelManagerOptions({ fetch }).fetchDynamicModels?.();
+		expect(models?.map(model => [model.id, model.supportsTools])).toEqual([
+			["legacy", undefined],
+			["tool-free", false],
+			["with-tools", true],
+		]);
 	});
 
 	test("derives the rules ladder for thinking models and skips non-reasoning models", async () => {

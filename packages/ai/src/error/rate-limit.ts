@@ -422,6 +422,23 @@ export function is402BillingCapBody(message: string | undefined): boolean {
 	return isQuotaExhaustedReason(reason) || reason === "CONCURRENT_LIMIT";
 }
 
+/** A payment or balance refusal has no quota clock to wait out. */
+export function isBillingCapUsageLimit(status: number | undefined, message: string): boolean {
+	if (isDashScopeTokenLimitText(message)) return false;
+	const reason = parseRateLimitReason(message);
+	if (reason === "INSUFFICIENT_G1_CREDITS_BALANCE") return true;
+	if (reason === "CONCURRENT_LIMIT") return false;
+	return (
+		(status === 402 && is402BillingCapBody(message)) ||
+		/\bout of (?:credit|funds)|\badd (?:more )?credits?\b|\btop[- ]?up\b/i.test(message) ||
+		INSUFFICIENT_BALANCE_PATTERN.test(message) ||
+		CREDITS_EXHAUSTED_PATTERN.test(message) ||
+		ANTHROPIC_CREDITS_REQUIRED_PATTERN.test(message) ||
+		PREPAID_BALANCE_EXHAUSTED_PATTERN.test(message) ||
+		SPEND_LIMIT_PATTERN.test(message)
+	);
+}
+
 /**
  * Returns true for failures that should burn one credential and rotate to a
  * sibling account. Decision tree:

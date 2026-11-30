@@ -257,4 +257,29 @@ describe("Anthropic Copilot auth config", () => {
 		expect(requestedUrls[0]).toBe("https://copilot-api.ghe.example.com/v1/messages");
 		expect(requestedIntegrationIds[0]).toBe("copilot-developer-cli");
 	});
+
+	it("keeps a stable Copilot Anthropic session id and honors a case-insensitive caller override", async () => {
+		const sessionIds: Array<string | null> = [];
+		const fetchMock = async (input: string | URL | Request, init?: RequestInit) => {
+			sessionIds.push(getRequestHeader(input, init, "X-Client-Session-Id"));
+			return Response.json({ error: { type: "authentication_error", message: "Unauthorized" } }, { status: 401 });
+		};
+		const model = makeCopilotClaudeModel();
+		const options = {
+			apiKey: "ghu_test_copilot_token",
+			fetch: fetchMock,
+			sessionId: "stable-conversation",
+		};
+		await streamAnthropic(model, testContext, options).result();
+		await streamAnthropic(model, testContext, options).result();
+		await streamAnthropic(model, testContext, {
+			...options,
+			headers: { "x-CLIENT-session-id": "caller-conversation" },
+		}).result();
+		await streamAnthropic(makeOpenCodeGoQwen37Model(), testContext, {
+			...options,
+			apiKey: "opencode_test_key",
+		}).result();
+		expect(sessionIds).toEqual(["stable-conversation", "stable-conversation", "caller-conversation", null]);
+	});
 });

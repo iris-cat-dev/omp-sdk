@@ -104,6 +104,8 @@ export interface FetchOpenAICompatibleModelsOptions<TApi extends Api> {
 	baseUrl: string;
 	/** Optional bearer token for Authorization header. */
 	apiKey?: string;
+	/** Retry a rejected bearer without credentials against a public directory, on HTTP 401 only. */
+	retryWithoutApiKeyOnUnauthorized?: boolean;
 	/** Additional request headers. */
 	headers?: Record<string, string>;
 	/** Query parameters appended to the `/models` probe (e.g. OpenRouter's `output_modalities` roster filter). */
@@ -111,9 +113,9 @@ export interface FetchOpenAICompatibleModelsOptions<TApi extends Api> {
 	/** Optional AbortSignal for request cancellation; caller owns its lifecycle. */
 	signal?: AbortSignal;
 	/**
-	 * Optional cancellable request timeout used when `signal` is omitted.
-	 * Defaults to {@link DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS} so a
-	 * stalled endpoint can never hang discovery indefinitely.
+	 * Optional cancellable request timeout. With no `signal`, defaults to
+	 * {@link DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS}. A supplied
+	 * timeout also bounds a request with a caller-owned cancellation signal.
 	 */
 	timeoutMs?: number;
 	/** Optional fetch implementation override for testing/custom runtimes. */
@@ -158,19 +160,31 @@ export async function fetchOpenAICompatibleModels<TApi extends Api>(
 
 	const fetchImpl = discoveryFetch(options.fetch);
 	const query = options.query ? `?${new URLSearchParams(options.query)}` : "";
+	const modelsUrl = `${baseUrl}${MODELS_PATH}${query}`;
 	const fetchPayload = async (signal?: AbortSignal): Promise<unknown | null> => {
+		if (signal?.aborted) return null;
 		let response: Response;
 		try {
-			response = await fetchImpl(`${baseUrl}${MODELS_PATH}${query}`, {
+			response = await fetchImpl(modelsUrl, {
 				method: "GET",
 				headers: requestHeaders,
 				signal,
 			});
+			if (
+				response.status === 401 &&
+				options.apiKey &&
+				options.retryWithoutApiKeyOnUnauthorized &&
+				!signal?.aborted
+			) {
+				const anonymousHeaders = new Headers(requestHeaders);
+				anonymousHeaders.delete("Authorization");
+				response = await fetchImpl(modelsUrl, { method: "GET", headers: anonymousHeaders, signal });
+			}
 		} catch {
 			return null;
 		}
 
-		if (!response.ok) {
+		if (signal?.aborted || !response.ok) {
 			return null;
 		}
 
@@ -181,11 +195,11 @@ export async function fetchOpenAICompatibleModels<TApi extends Api>(
 		}
 	};
 	const payload =
-		options.signal !== undefined
+		options.signal !== undefined && options.timeoutMs === undefined
 			? await fetchPayload(options.signal)
 			: await withOpenAICompatibleDiscoveryTimeout(
 					options.timeoutMs ?? DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
-					fetchPayload,
+					signal => fetchPayload(options.signal ? AbortSignal.any([options.signal, signal]) : signal),
 				);
 	if (payload === null) {
 		return null;

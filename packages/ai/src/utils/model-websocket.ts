@@ -24,12 +24,14 @@ export interface ModelWebSocketOptions {
 	proxy?: string;
 	tls?: ConnectionOptions;
 	provider?: string;
+	/** Use the inspectable transport when Bun's native socket does not expose upgrade headers. */
+	captureResponseHeaders?: boolean;
 }
 
 const host = globalThis as unknown as { Bun?: unknown };
 export function createModelWebSocket(url: string, options: ModelWebSocketOptions = {}): ModelWebSocket {
 	const proxy = options.proxy ?? getProxyForUrl(options.provider, new URL(url)) ?? "";
-	if (host.Bun) {
+	if (host.Bun && !options.captureResponseHeaders) {
 		// Native Bun and ws share this transport surface, despite different declarations.
 		const NativeSocket = WebSocket as unknown as new (url: string, options: ModelWebSocketOptions) => ModelWebSocket;
 		return new NativeSocket(url, { ...options, proxy });

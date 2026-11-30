@@ -20,6 +20,7 @@ import {
 	streamSimple,
 	type TextContent,
 	type ThinkingBudgets,
+	type Tool,
 	type ToolChoice,
 	type ToolResultMessage,
 } from "@oh-my-pi/pi-ai";
@@ -178,6 +179,8 @@ export interface AgentOptions {
 	 * Shared provider state map for session-scoped transport/session caches.
 	 */
 	providerSessionState?: Map<string, ProviderSessionState>;
+	/** Last wire definitions to seed when replaying another agent's history. */
+	sentToolDefinitions?: readonly Tool[];
 
 	/**
 	 * Resolves an API key or resolver dynamically for each LLM call.
@@ -574,6 +577,7 @@ export class Agent {
 		this.#deadline = opts.deadline;
 		this.#promptCacheKey = opts.promptCacheKey;
 		this.#providerSessionState = opts.providerSessionState;
+		if (opts.sentToolDefinitions) this.#sentToolDefinitions.record(opts.sentToolDefinitions);
 		this.#thinkingBudgets = opts.thinkingBudgets;
 		this.#temperature = opts.temperature;
 		this.#topP = opts.topP;
@@ -646,6 +650,11 @@ export class Agent {
 	 */
 	set promptCacheKey(value: string | undefined) {
 		this.#promptCacheKey = value;
+	}
+
+	/** Snapshot withdrawn tool definitions without sharing mutable agent state. */
+	snapshotSentToolDefinitions(): Tool[] {
+		return this.#sentToolDefinitions.snapshot();
 	}
 
 	/**

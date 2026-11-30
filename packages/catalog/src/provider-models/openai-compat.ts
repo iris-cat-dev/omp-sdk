@@ -17,6 +17,7 @@ import { hasModelScopedEffortLadder, resolveModelPolicy } from "../compat/resolv
 import { compareRevision, parseRevision, revisionAtLeast } from "../compat/revision";
 import { providerEntries, seedModels } from "../compat/providers";
 import { billingVariantPlain, classifyModel, discoveryVocabulary } from "../compat/taxonomy";
+import { parseOllamaCapabilities } from "../discovery/ollama";
 import {
 	DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
 	fetchOpenAICompatibleModels,
@@ -189,17 +190,22 @@ const CATALOG_USER_AGENT = USER_AGENT;
 export function fetchWellKnownModels(fetchImpl?: FetchImpl, signal?: AbortSignal): Promise<unknown> {
 	const session = getCatalogSession(fetchImpl);
 	return fetchRevalidatedWellKnownModels(fetchImpl, signal).catch(error => {
-		if (session.hasPayload) return session.payload;
+		if (!signal?.aborted && session.hasPayload) return session.payload;
 		throw error;
 	});
 }
 
 function fetchRevalidatedWellKnownModels(fetchImpl?: FetchImpl, signal?: AbortSignal): Promise<unknown> {
+	if (signal?.aborted) return Promise.reject(signal.reason);
 	const session = getCatalogSession(fetchImpl);
 	if (!session.inflight) {
 		session.inflight = withOpenAICompatibleDiscoveryTimeout(
 			DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
-			transportSignal => fetchCatalogPayload(fetchImpl ?? discoveryFetch(), session, transportSignal),
+			transportSignal =>
+				waitForCatalogRequest(
+					fetchCatalogPayload(fetchImpl ?? discoveryFetch(), session, transportSignal),
+					transportSignal,
+				),
 		).finally(() => {
 			session.inflight = null;
 		});
@@ -210,8 +216,12 @@ function fetchRevalidatedWellKnownModels(fetchImpl?: FetchImpl, signal?: AbortSi
 function fetchRevalidatedWellKnownModelsWithTimeout(
 	fetchImpl?: FetchImpl,
 	timeoutMs = DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
+	signal?: AbortSignal,
 ): Promise<unknown> {
-	return withOpenAICompatibleDiscoveryTimeout(timeoutMs, signal => fetchRevalidatedWellKnownModels(fetchImpl, signal));
+	if (signal?.aborted) return Promise.reject(signal.reason);
+	return withOpenAICompatibleDiscoveryTimeout(timeoutMs, timeoutSignal =>
+		fetchRevalidatedWellKnownModels(fetchImpl, signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal),
+	);
 }
 
 async function fetchCatalogPayload(
@@ -227,6 +237,7 @@ async function fetchCatalogPayload(
 		headers["If-None-Match"] = session.etag;
 	}
 	const response = await fetchImpl(MODELS_DEV_URL, { method: "GET", headers, signal });
+	signal?.throwIfAborted();
 	if (response.status === 304 && session.hasPayload) {
 		return session.payload;
 	}
@@ -235,8 +246,9 @@ async function fetchCatalogPayload(
 	}
 	const bytes = new Uint8Array(await response.arrayBuffer());
 	const isZstd = bytes.length >= 4 && new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true) === ZSTD_MAGIC;
-	const text = new TextDecoder().decode(isZstd ? await runtime.zstdDecompress(bytes) : bytes);
-	const payload: unknown = JSON.parse(text);
+	const decoded = isZstd ? await runtime.zstdDecompress(bytes) : bytes;
+	signal?.throwIfAborted();
+	const payload: unknown = JSON.parse(new TextDecoder().decode(decoded));
 	session.payload = payload;
 	session.etag = response.headers.get("etag");
 	session.hasPayload = true;
@@ -335,8 +347,11 @@ interface IndexedCatalogPayload {
 	[kPublishedEffortLadders]?: PublishedEffortLadders;
 }
 
-async function loadPublishedEffortLadders(fetchImpl?: FetchImpl): Promise<PublishedEffortLadders> {
-	const payload = await fetchWellKnownModels(fetchImpl);
+async function loadPublishedEffortLadders(
+	fetchImpl?: FetchImpl,
+	signal?: AbortSignal,
+): Promise<PublishedEffortLadders> {
+	const payload = await fetchWellKnownModels(fetchImpl, signal);
 	if (!isRecord(payload)) return EMPTY_PUBLISHED_EFFORT_LADDERS;
 	const tagged = payload as IndexedCatalogPayload;
 	return (tagged[kPublishedEffortLadders] ??= indexPublishedEffortLadders(payload));
@@ -407,8 +422,9 @@ async function applyPublishedEffortLadders<TApi extends Api>(
 	models: readonly ModelSpec<TApi>[] | null,
 	providerId: string,
 	fetchImpl?: FetchImpl,
+	signal?: AbortSignal,
 ): Promise<readonly ModelSpec<TApi>[] | null> {
-	if (models === null) return null;
+	if (models === null || signal?.aborted) return null;
 	const guessed = new Set(
 		models
 			.filter(
@@ -419,7 +435,8 @@ async function applyPublishedEffortLadders<TApi extends Api>(
 	if (guessed.size === 0) return models;
 	// An unreachable catalog with no prior payload is not a discovery failure:
 	// the endpoint's own listing stands and the guess stays in place.
-	const ladders = await loadPublishedEffortLadders(fetchImpl).catch(() => EMPTY_PUBLISHED_EFFORT_LADDERS);
+	const ladders = await loadPublishedEffortLadders(fetchImpl, signal).catch(() => EMPTY_PUBLISHED_EFFORT_LADDERS);
+	if (signal?.aborted) return null;
 	if (ladders.byHost.size === 0) return models;
 	const providerKeys = catalogProviderKeys(providerId);
 	return models.map(model => {
@@ -648,6 +665,7 @@ async function fetchOllamaNativeModels(
 				provider: "ollama",
 				baseUrl,
 				reasoning: metadata.reasoning ?? false,
+				supportsTools: metadata.supportsTools,
 				input: metadata.input ?? ["text"],
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				contextWindow: metadata.contextWindow,
@@ -673,7 +691,7 @@ const OLLAMA_DEFAULT_MAX_TOKENS = 8192;
 interface OllamaResolvedMetadata {
 	contextWindow: number;
 	maxTokens: number;
-	capabilities?: string[];
+	supportsTools?: boolean;
 	reasoning?: boolean;
 	input?: ("text" | "image")[];
 }
@@ -681,7 +699,7 @@ interface OllamaResolvedMetadata {
 interface OllamaShowMetadata {
 	contextWindow?: number;
 	maxTokens?: number;
-	capabilities?: string[];
+	supportsTools?: boolean;
 	reasoning?: boolean;
 	input?: ("text" | "image")[];
 }
@@ -698,13 +716,6 @@ function getOllamaContextWindow(modelInfo: Record<string, unknown> | undefined):
 			return value;
 		}
 	}
-}
-
-function getOllamaCapabilities(value: unknown): string[] | undefined {
-	if (!Array.isArray(value)) {
-		return undefined;
-	}
-	return value.filter((item): item is string => typeof item === "string");
 }
 
 /**
@@ -727,18 +738,12 @@ async function fetchOllamaShowMetadata(
 			return undefined;
 		}
 		const payload = (await response.json()) as { capabilities?: unknown; model_info?: Record<string, unknown> };
-		const capabilities = getOllamaCapabilities(payload.capabilities);
+		const capabilities = parseOllamaCapabilities(payload.capabilities);
 		const contextWindow = getOllamaContextWindow(payload.model_info);
 		return {
 			contextWindow,
 			maxTokens: contextWindow ? OLLAMA_DEFAULT_MAX_TOKENS : undefined,
-			capabilities,
-			reasoning: capabilities ? capabilities.includes("thinking") : undefined,
-			input: capabilities
-				? capabilities.includes("vision")
-					? (["text", "image"] as Array<"text" | "image">)
-					: (["text"] as Array<"text">)
-				: undefined,
+			...capabilities,
 		};
 	} catch {
 		// fall through; caller decides on the fallback
@@ -864,13 +869,15 @@ function createOpenAICompatibleModelManagerOptions<TApi extends Api>(
 			dropCachedModelIdsOnStaticMismatch: options.dropCachedModelIdsOnStaticMismatch,
 		}),
 		...((!options.requireApiKey || apiKey) && {
-			fetchDynamicModels: async () =>
+			fetchDynamicModels: async signal =>
 				applyPublishedEffortLadders(
 					await fetchOpenAICompatibleModels({
 						api: options.api,
 						provider: options.providerId,
 						baseUrl,
 						apiKey,
+						signal,
+						timeoutMs: DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
 						...(options.headers && { headers: resolveSimpleProviderHeaders(options.headers) }),
 						...(filterModel && {
 							filterModel: (entry, model) => filterModel(entry, model, references),
@@ -881,6 +888,7 @@ function createOpenAICompatibleModelManagerOptions<TApi extends Api>(
 					}),
 					options.providerId,
 					options.config?.fetch,
+					signal,
 				),
 		}),
 	};
@@ -1134,7 +1142,7 @@ export function openaiModelManagerOptions(config?: OpenAIModelManagerConfig): Mo
 	if (!fetchDiscovered) return options;
 	return {
 		...options,
-		fetchDynamicModels: async () => appendUnbundledSeedModels("openai", await fetchDiscovered()),
+		fetchDynamicModels: async signal => appendUnbundledSeedModels("openai", await fetchDiscovered(signal)),
 	};
 }
 
@@ -2179,8 +2187,8 @@ export function xaiOAuthModelManagerOptions(config?: XaiOAuthModelManagerConfig)
 	return {
 		...base,
 		staticModels,
-		fetchDynamicModels: async () => {
-			const dynamic = await inner();
+		fetchDynamicModels: async signal => {
+			const dynamic = await inner(signal);
 			return dynamic == null ? dynamic : applyXAIOAuthCuration(dynamic);
 		},
 	};
@@ -2687,9 +2695,12 @@ function createModelsDevReferenceMap<TApi extends Api>(
 	return references;
 }
 
-async function loadModelsDevReferences<TApi extends Api>(fetchImpl?: FetchImpl): Promise<Map<string, ModelSpec<TApi>>> {
+async function loadModelsDevReferences<TApi extends Api>(
+	fetchImpl?: FetchImpl,
+	signal?: AbortSignal,
+): Promise<Map<string, ModelSpec<TApi>>> {
 	try {
-		const payload = await fetchWellKnownModels(fetchImpl);
+		const payload = await fetchWellKnownModels(fetchImpl, signal);
 		return createModelsDevReferenceMap<TApi>(
 			mapModelsDevToModels(payload as Record<string, unknown>, MODELS_DEV_PROVIDER_DESCRIPTORS),
 		);
@@ -3446,7 +3457,7 @@ function openCodeModelManagerOptions(
 			...(providerId === "opencode-zen" ? OPENCODE_ZEN_CACHE_MIGRATION_MODEL_IDS : []),
 		],
 		modelsDev: {
-			fetch: () => fetchRevalidatedWellKnownModelsWithTimeout(config?.fetch),
+			fetch: signal => fetchRevalidatedWellKnownModelsWithTimeout(config?.fetch, undefined, signal),
 			map: payload => {
 				if (!isRecord(payload)) return [];
 				return mapModelsDevToModels(payload, OPENCODE_MODELS_DEV_DESCRIPTORS)
@@ -3585,6 +3596,7 @@ export function ollamaModelManagerOptions(config?: OllamaModelManagerConfig): Mo
 							// derived at build time from the reasoning flag.
 							model.thinking = undefined;
 						}
+						if (metadata.supportsTools !== undefined) model.supportsTools = metadata.supportsTools;
 						if (metadata.input) {
 							model.input = metadata.input;
 						}
@@ -4054,12 +4066,15 @@ export function vercelAiGatewayModelManagerOptions(
 	const { baseUrl, catalogBaseUrl } = normalizeVercelAiGatewayBaseUrls(config?.baseUrl);
 	return {
 		providerId: "vercel-ai-gateway",
-		fetchDynamicModels: () =>
+		fetchDynamicModels: signal =>
 			fetchOpenAICompatibleModels({
 				api: "anthropic-messages",
 				provider: "vercel-ai-gateway",
 				baseUrl: catalogBaseUrl,
 				apiKey,
+				retryWithoutApiKeyOnUnauthorized: true,
+				signal,
+				timeoutMs: DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
 				filterModel: (entry: OpenAICompatibleModelRecord) => {
 					const tags = entry.tags;
 					return Array.isArray(tags) && tags.includes("tool-use");
@@ -6183,6 +6198,7 @@ async function fetchLiteLLMRichEndpoint<TApi extends Api>(
 	const fetchPage = async (
 		page?: number,
 	): Promise<{ payload: unknown; status: number } | { failure: LiteLLMRichEndpointFailure } | null> => {
+		if (signal?.aborted) return null;
 		let response: Response;
 		try {
 			response = await fetchImpl(`${managementBaseUrl}${endpoint}${page === undefined ? "" : `?page=${page}`}`, {
@@ -6324,6 +6340,7 @@ async function fetchLiteLLMRichModelsInternal<TApi extends Api>(
 		const excludedModelIds = new Set<string>();
 		let metadataFailure: LiteLLMRichEndpointFailure | undefined;
 		for (const endpoint of LITELLM_RICH_ENDPOINTS) {
+			if (signal?.aborted) return null;
 			const result = await fetchLiteLLMRichEndpoint(endpoint, options, managementBaseUrl, runtimeBaseUrl, signal);
 			if (!result) {
 				continue;
@@ -6396,12 +6413,10 @@ async function fetchLiteLLMRichModelsInternal<TApi extends Api>(
 			.map(entry => entry.model)
 			.sort((left, right) => left.id.localeCompare(right.id));
 	};
-	if (options.signal !== undefined) {
-		return fetchModels(options.signal);
-	}
-	return options.timeoutMs !== undefined
-		? withOpenAICompatibleDiscoveryTimeout(options.timeoutMs, fetchModels)
-		: fetchModels();
+	if (options.timeoutMs === undefined) return fetchModels(options.signal);
+	return withOpenAICompatibleDiscoveryTimeout(options.timeoutMs, timeoutSignal =>
+		fetchModels(options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal),
+	);
 }
 
 export async function fetchLiteLLMRichModels<TApi extends Api>(
@@ -6435,8 +6450,9 @@ export function litellmModelManagerOptions(config?: LiteLLMModelManagerConfig): 
 		// would leak the machine's localhost catalog). Prefer the proxy's richer
 		// management metadata, then enrich ids against models.dev with the bundled
 		// catalog as a fallback before using /v1/models.
-		fetchDynamicModels: async () => {
-			const modelsDevReferences = await loadModelsDevReferences<Api>(config?.fetch);
+		fetchDynamicModels: async signal => {
+			const modelsDevReferences = await loadModelsDevReferences<Api>(config?.fetch, signal);
+			if (signal?.aborted) return null;
 			const resolveReference = createReferenceResolver(modelsDevReferences);
 			const richModels = await fetchLiteLLMRichModels<Api>({
 				api: "openai-completions",
@@ -6446,8 +6462,10 @@ export function litellmModelManagerOptions(config?: LiteLLMModelManagerConfig): 
 				fetch: config?.fetch,
 				referenceResolver: resolveReference,
 				resolveApi: resolveLiteLLMApi,
+				signal,
 				timeoutMs: 10_000,
 			});
+			if (signal?.aborted) return null;
 			const models =
 				richModels ??
 				(await fetchOpenAICompatibleModels<Api>({
@@ -6455,6 +6473,8 @@ export function litellmModelManagerOptions(config?: LiteLLMModelManagerConfig): 
 					provider: "litellm",
 					baseUrl,
 					apiKey,
+					signal,
+					timeoutMs: DEFAULT_OPENAI_COMPATIBLE_DISCOVERY_TIMEOUT_MS,
 					mapModel: (entry, defaults) =>
 						mapLiteLLMOpenAICompatibleModel(entry, defaults, resolveReference(defaults.id)),
 					fetch: config?.fetch,
@@ -7012,7 +7032,7 @@ export function anthropicModelManagerOptions(
 	return {
 		providerId: "anthropic",
 		modelsDev: {
-			fetch: () => fetchRevalidatedWellKnownModelsWithTimeout(config?.fetch),
+			fetch: signal => fetchRevalidatedWellKnownModelsWithTimeout(config?.fetch, undefined, signal),
 			map: payload => mapAnthropicModelsDev(payload, baseUrl),
 		},
 		...(apiKey && {
@@ -7849,7 +7869,7 @@ export function modelsDevCatalogFallback(
 	if (!descriptors) return undefined;
 	return {
 		additiveOnly: true,
-		fetch: () => fetchRevalidatedWellKnownModelsWithTimeout(fetchImpl, timeoutMs),
+		fetch: signal => fetchRevalidatedWellKnownModelsWithTimeout(fetchImpl, timeoutMs, signal),
 		map: payload => (isRecord(payload) ? filterModelsDevCatalogRows(mapModelsDevToModels(payload, descriptors)) : []),
 	};
 }

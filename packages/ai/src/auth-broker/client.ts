@@ -125,6 +125,9 @@ export class AuthBrokerClient {
 	readonly #timeoutMs: number;
 	readonly #maxRetries: number;
 	readonly #fetch: FetchImpl;
+	// A keep-alive socket can outlive the stale DNS route that sent it to a proxy.
+	// Let the next request drain and close it so later requests can reconnect.
+	#dropConnection = false;
 
 	constructor(opts: AuthBrokerClientOptions) {
 		this.#baseUrl = opts.url.replace(/\/+$/, "");
@@ -199,9 +202,14 @@ export class AuthBrokerClient {
 		}
 		// No timeout: this connection is intentionally long-lived. Caller's signal
 		// is the only cancel path.
-		const response = await this.#fetch(url, { method: "GET", headers, signal: opts.signal });
+		const response = await this.#fetch(url, {
+			method: "GET",
+			headers: this.#requestHeaders(headers),
+			signal: opts.signal,
+		});
+		if (!response.ok) this.#dropConnection = true;
 		if (response.status === 404) {
-			// Drain the body so the socket can be reused; tiny payload.
+			// Drain the tiny error body before the caller falls back to polling.
 			await response.text().catch(() => {});
 			throw new AuthBrokerStreamUnsupportedError();
 		}
@@ -332,11 +340,15 @@ export class AuthBrokerClient {
 	): Promise<CredentialRefreshResponse> {
 		const suffix = reason === "auth-recovery" ? "?reason=auth-recovery" : "";
 		const body: CredentialRefreshRequest = { proxyPolicy: getProxyPolicyController().getPolicy() };
-		return this.#request<CredentialRefreshResponse>("POST", `/v1/credential/${id}/refresh-with-proxy-policy${suffix}`, {
-			schema: "credentialRefreshResponseSchema",
-			signal,
-			body,
-		});
+		return this.#request<CredentialRefreshResponse>(
+			"POST",
+			`/v1/credential/${id}/refresh-with-proxy-policy${suffix}`,
+			{
+				schema: "credentialRefreshResponseSchema",
+				signal,
+				body,
+			},
+		);
 	}
 
 	async disableCredential(id: number, cause: string, signal?: AbortSignal): Promise<CredentialDisableResponse> {
@@ -438,6 +450,12 @@ export class AuthBrokerClient {
 		return validated as t;
 	}
 
+	#requestHeaders(headers: Record<string, string>): Record<string, string> {
+		if (!this.#dropConnection) return headers;
+		this.#dropConnection = false;
+		return { ...headers, Connection: "close" };
+	}
+
 	#parseJson(text: string, status: number): unknown {
 		try {
 			return text.length === 0 ? null : JSON.parse(text);
@@ -484,11 +502,12 @@ export class AuthBrokerClient {
 			try {
 				const response = await this.#fetch(url, {
 					method,
-					headers,
+					headers: this.#requestHeaders(headers),
 					body: payload,
 					signal,
 				});
 				if (!response.ok && response.status !== 304) {
+					this.#dropConnection = true;
 					let text = "";
 					try {
 						text = await response.text();

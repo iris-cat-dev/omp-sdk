@@ -324,6 +324,40 @@ describe("native_finish_reason", () => {
 });
 
 describe("in-band SSE error envelope", () => {
+	it("preserves a provider overflow code from an SSE error without an HTTP error status", async () => {
+		const result = await streamOpenAICompletions(completionsModel, baseContext(), {
+			apiKey: "test-key",
+			fetch: createSseFetch([{ error: { message: "Upstream request rejected", code: "context_window_exceeded" } }]),
+			maxHttpAttempts: 1,
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(result.errorStatus).toBeUndefined();
+		expect(result.errorMessage).toBe("Upstream request rejected");
+		expect(AIError.isContextOverflow(result)).toBe(true);
+	});
+
+	it.each([
+		{ status: 400, overflow: true },
+		{ status: 413, overflow: true },
+		{ status: 429, overflow: false },
+		{ status: 402, overflow: false },
+	])("classifies a structured HTTP $status error after capture and finalization", async ({ status, overflow }) => {
+		const result = await streamOpenAICompletions(completionsModel, baseContext(), {
+			apiKey: "test-key",
+			fetch: async () =>
+				Response.json(
+					{ error: { message: "Upstream request rejected", code: "context_window_exceeded" } },
+					{ status },
+				),
+			maxHttpAttempts: 1,
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorStatus).toBe(status);
+		expect(AIError.isContextOverflow(result)).toBe(overflow);
+		expect(AIError.isPayloadRejection(result)).toBe(false);
+	});
+
 	it("surfaces a queue-full error carried inside a successful HTTP stream", async () => {
 		const fetchMock = createSseFetch([
 			{

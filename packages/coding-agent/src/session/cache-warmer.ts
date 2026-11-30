@@ -69,11 +69,13 @@ const CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS = 0.05;
 const IDLE_CONTINUATION_PROBABILITY = 0.15;
 /** Extension decide calls must answer inside the ten-second expiry margin. */
 const CACHE_WARMING_DECIDE_TIMEOUT_MS = 2_000;
+/** Minimum time that must remain before sending a cache refresh. */
+const CACHE_WARMING_EXPIRY_MARGIN_MS = 10_000;
 
 /** Refresh at 90% of the TTL while preserving at least ten seconds of margin. */
 export function getCacheWarmingDelayMs(ttlMs: number): number | undefined {
-	if (ttlMs <= 10_000) return undefined;
-	return Math.max(1, Math.floor(Math.min(ttlMs * 0.9, ttlMs - 10_000)));
+	if (ttlMs <= CACHE_WARMING_EXPIRY_MARGIN_MS) return undefined;
+	return Math.max(1, Math.floor(Math.min(ttlMs * 0.9, ttlMs - CACHE_WARMING_EXPIRY_MARGIN_MS)));
 }
 
 /**
@@ -506,7 +508,7 @@ export class CacheWarmer {
 
 	#schedule(run: ActiveRun): void {
 		run.extensionOverride = false;
-		run.nextWarmAt = Date.now() + run.delayMs;
+		run.nextWarmAt = run.entry.touchedAt + run.delayMs;
 		const reason =
 			run.phase === "idle"
 				? this.#idleStopReason(run)
@@ -675,7 +677,16 @@ export class CacheWarmer {
 
 	#validateRun(run: ActiveRun): boolean {
 		if (this.#run !== run) return false;
-		const reason = this.#getModeStopReason(run) ?? (!run.isCurrent() ? "conversation context changed" : undefined);
+		let reason = this.#getModeStopReason(run) ?? (!run.isCurrent() ? "conversation context changed" : undefined);
+		if (!reason) {
+			const ttlSeconds = run.model.promptCache?.[run.tier];
+			const now = Date.now();
+			if (ttlSeconds === undefined) reason = "cache lifetime unavailable";
+			else if (now > run.entry.touchedAt + ttlSeconds * 1000 - CACHE_WARMING_EXPIRY_MARGIN_MS) {
+				reason = "cache expiry safety margin reached";
+			} else if (run.phase === "idle") reason = this.#idleStopReason(run);
+			else if (now > run.startedAt + MAX_WARMING_AGE_MS) reason = "one-hour safety limit reached";
+		}
 		if (!reason) return true;
 		this.#stop(reason);
 		return false;

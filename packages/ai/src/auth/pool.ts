@@ -110,6 +110,9 @@ export class CredentialPool implements CredentialsApi {
 	#store: AuthCredentialStore;
 	#options: CredentialPoolOptions;
 
+	/** Request attribution must not reuse row IDs across independently opened stores. */
+	readonly storeEpoch = crypto.randomUUID();
+
 	constructor(store: AuthCredentialStore, options: CredentialPoolOptions) {
 		this.#store = store;
 		this.#options = options;

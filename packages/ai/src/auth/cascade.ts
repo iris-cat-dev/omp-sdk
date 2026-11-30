@@ -342,6 +342,7 @@ export class KeyCascade implements KeysApi {
 		return {
 			apiKey,
 			credentialId,
+			...(credentialId !== undefined ? { credentialStoreEpoch: this.#deps.pool.storeEpoch } : {}),
 			...(oauthAccess ? { oauthAccess } : {}),
 			...(oauthIdentity ? { oauthIdentity } : {}),
 		};
@@ -441,7 +442,13 @@ export class KeyCascade implements KeysApi {
 		);
 		if (loginApiKeySelection) {
 			if (options?.recordAffinity !== false) {
-				this.#deps.affinity.recordSelection(provider, sessionId, "api_key", loginApiKeySelection.index, sessionBasis);
+				this.#deps.affinity.recordSelection(
+					provider,
+					sessionId,
+					"api_key",
+					loginApiKeySelection.index,
+					sessionBasis,
+				);
 			}
 			const credentialId = onCredentialId
 				? this.#deps.pool.entries(provider)[loginApiKeySelection.index]?.id

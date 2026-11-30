@@ -272,6 +272,38 @@ describe("LiteLLM provider discovery", () => {
 		expect(models?.find(model => model.id === "openai/gpt-6.1-sol")?.name).toBe("GPT-6.1 Sol Deployment");
 	});
 
+	test("discovers a LiteLLM roster after a cold reference directory ignores cancellation", async () => {
+		vi.useFakeTimers();
+		const directorySignals: AbortSignal[] = [];
+		const options = litellmModelManagerOptions({
+			baseUrl: "http://primary:4000/v1",
+			fetch: async (input, init) => {
+				const url = inputUrl(input);
+				if (url === MODELS_DEV_URL) {
+					if (!init?.signal) throw new Error("Missing directory deadline");
+					directorySignals.push(init.signal);
+					return directorySignals.length === 1 ? Promise.withResolvers<Response>().promise : Response.json({});
+				}
+				if (url === "http://primary:4000/model_group/info") {
+					return Response.json({
+						data: [{ model_group: "local-model", max_input_tokens: 20_000, max_output_tokens: 4_000 }],
+					});
+				}
+				return new Response(null, { status: 404 });
+			},
+		});
+		try {
+			const pending = options.fetchDynamicModels?.();
+			vi.advanceTimersByTime(10_000);
+			expect(await pending).toEqual([expect.objectContaining({ id: "local-model", maxTokens: 4_000 })]);
+			expect(directorySignals[0]?.aborted).toBe(true);
+			expect(await options.fetchDynamicModels?.()).toHaveLength(1);
+			expect(directorySignals).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test.each(["rich", "models"] as const)(
 		"keeps bare-reference routing and pricing out of %s proxy discovery",
 		async endpoint => {

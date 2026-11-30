@@ -16,6 +16,7 @@ import {
 	isClaudeCloakingUserId,
 	streamAnthropic,
 	stripClaudeToolPrefix,
+	usesUmansGatewayWebSearch,
 } from "@oh-my-pi/pi-ai/providers/anthropic";
 import { buildAnthropicHeaders, mapStainlessArch, mapStainlessOs } from "@oh-my-pi/pi-ai/providers/anthropic-headers";
 import type { MessageCreateParams } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
@@ -1130,6 +1131,9 @@ describe("Anthropic request fingerprint alignment", () => {
 			});
 
 			expect(options.defaultHeaders["X-Umans-Websearch-Provider"]).toBe("exa");
+			expect(usesUmansGatewayWebSearch(UMANS_ANTHROPIC_MODEL)).toBe(true);
+			expect(usesUmansGatewayWebSearch(UMANS_ANTHROPIC_MODEL, { "x-UMANS-websearch-provider": "off" })).toBe(false);
+			expect(usesUmansGatewayWebSearch(buildModel(ANTHROPIC_MODEL_SPEC))).toBe(false);
 		});
 	});
 

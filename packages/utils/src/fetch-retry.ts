@@ -1,7 +1,9 @@
 import { scheduler } from "node:timers/promises";
 
-// "reset after 1h2m3s" / "10m15s" / "39s"
-const QUOTA_RESET_PATTERN = /reset after (?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i;
+// Google quota metadata uses Go durations, including forms without seconds such as "30m".
+const GOOGLE_RPC_RESET_DELAY_PATTERN =
+	/"quotaResetDelay"\s*:\s*"((?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)(ms|s))?)"/i;
+const QUOTA_RESET_PATTERN = /(?:reset after|resets?\s+in)\s*(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b/i;
 // "Please retry in 250ms" / "Please retry in 12s"
 const PLEASE_RETRY_PATTERN = /Please retry in ([0-9.]+)(ms|s)/i;
 // JSON field: "retryDelay": "34.074824224s"
@@ -146,15 +148,26 @@ export function extractRetryHint(
 		else retryNow = true;
 	};
 
-	const quotaMatch = QUOTA_RESET_PATTERN.exec(body);
+	const structured = GOOGLE_RPC_RESET_DELAY_PATTERN.exec(body);
+	const structuredResetMs = structured?.[1]
+		? Math.floor(
+				Number(structured[2] ?? 0) * 3_600_000 +
+					Number(structured[3] ?? 0) * 60_000 +
+					Number(structured[4] ?? 0) * (structured[5]?.toLowerCase() === "ms" ? 1 : 1_000),
+			)
+		: undefined;
+	// Prefer structured quota timing over display text. Independent headers,
+	// RetryInfo and timestamps still participate in the wait calculation.
+	const hasStructuredReset = structuredResetMs !== undefined && Number.isFinite(structuredResetMs);
+	if (hasStructuredReset) considerClamped(structuredResetMs);
+
+	const quotaMatch = hasStructuredReset ? null : QUOTA_RESET_PATTERN.exec(body);
 	if (quotaMatch) {
 		const hours = quotaMatch[1] ? Number.parseInt(quotaMatch[1], 10) : 0;
 		const minutes = quotaMatch[2] ? Number.parseInt(quotaMatch[2], 10) : 0;
-		const seconds = Number.parseFloat(quotaMatch[3]!);
-		if (!Number.isNaN(seconds)) {
-			const totalMs = ((hours * 60 + minutes) * 60 + seconds) * 1000;
-			consider(totalMs > 0 ? totalMs : undefined);
-		}
+		const amount = Number.parseFloat(quotaMatch[3]!);
+		const totalMs = (hours * 60 + minutes) * 60_000 + amount * (quotaMatch[4]?.toLowerCase() === "ms" ? 1 : 1_000);
+		if (Number.isFinite(totalMs)) consider(totalMs);
 	}
 	for (const pattern of RESET_AT_PATTERNS) {
 		const match = pattern.exec(body);
@@ -174,7 +187,7 @@ export function extractRetryHint(
 	}
 	// OpenCode Go compound remainder ("Resets in 2hr 15min"): the generic
 	// pattern only captures the leading "2hr", so add the trailing minutes.
-	const compoundResetMatch = RESET_IN_HR_MIN_PATTERN.exec(body);
+	const compoundResetMatch = hasStructuredReset ? null : RESET_IN_HR_MIN_PATTERN.exec(body);
 	if (compoundResetMatch?.[1] && compoundResetMatch[2]) {
 		const hours = Number.parseFloat(compoundResetMatch[1]);
 		const minutes = Number.parseFloat(compoundResetMatch[2]);
@@ -182,7 +195,7 @@ export function extractRetryHint(
 			consider(hours * 60 * 60_000 + minutes * 60_000);
 		}
 	}
-	const accountResetMatch = WILL_RESET_IN_PATTERN.exec(body);
+	const accountResetMatch = hasStructuredReset ? null : WILL_RESET_IN_PATTERN.exec(body);
 	if (accountResetMatch?.[1]) {
 		const value = Number.parseFloat(accountResetMatch[1]);
 		if (Number.isFinite(value) && value > 0) {

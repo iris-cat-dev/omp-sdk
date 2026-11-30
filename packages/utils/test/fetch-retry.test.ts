@@ -177,6 +177,13 @@ describe("extractRetryHint", () => {
 	it("parses 'will reset in 2h' phrasing", () => {
 		expect(extractRetryHint(undefined, "will reset in 2h")).toBe(2 * 60 * 60_000);
 	});
+
+	it("uses the structured Google quota window instead of a rounded display hint", () => {
+		const body = 'Quota resets in 1h. {"quotaResetDelay":"30m","retryDelay":"2s"}';
+		expect(extractRetryHint(undefined, body)).toBe(1_800_000);
+		expect(extractRetryHint(undefined, `${body} retry-after-ms=2100000`)).toBe(2_100_000);
+		expect(extractRetryHint(undefined, '{"quotaResetDelay":"1m0.5s"}')).toBe(60_500);
+	});
 	// OpenCode Go quota errors use "Resets in …" with day units and compound
 	// remainders (upstream `formatRetryTime`: "2hr 15min", "3 days", "45min").
 	// Without these the exhausted credential falls back to the 60s heuristic

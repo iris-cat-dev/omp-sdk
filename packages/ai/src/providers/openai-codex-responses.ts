@@ -36,6 +36,7 @@ import type {
 	Context,
 	FetchImpl,
 	Model,
+	ProviderResponseMetadata,
 	ProviderSessionState,
 	RawSseEvent,
 	ServiceTier,
@@ -73,6 +74,7 @@ import {
 	getOpenAIStreamIdleTimeoutMs,
 	iterateWithIdleTimeout,
 } from "../utils/idle-iterator";
+import { normalizeProviderResponse } from "../utils/provider-response";
 import { getProxyForUrl, getProxyPolicyController, type ProxyPolicyController } from "../utils/proxy";
 import { wrapFetchForRequestCompression } from "../utils/request-compression";
 import { createRequestDebugSession, isRequestDebugEnabled, type RequestDebugResponseLog } from "../utils/request-debug";
@@ -1787,6 +1789,20 @@ async function* drainCodexCompactionEvents(
 		yield event;
 	}
 }
+
+async function notifyCodexResponse(
+	onResponse: NonNullable<StreamOptions["onResponse"]>,
+	response: ProviderResponseMetadata,
+	model: Model<"openai-codex-responses">,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	try {
+		await onResponse(response, model, signal);
+	} catch (error) {
+		logger.debug("[codex] response observer failed", { error });
+	}
+}
+
 async function openCodexWebSocketTransport(
 	model: Model<"openai-codex-responses">,
 	options: OpenAICodexResponsesOptions | undefined,
@@ -1828,6 +1844,11 @@ async function openCodexWebSocketTransport(
 	const onOwned = () => {
 		if (websocketState.acceptedSteering === steered) websocketState.acceptedSteering = undefined;
 	};
+	const onResponse = options?.onResponse;
+	const onHandshake = onResponse
+		? (response: ProviderResponseMetadata) =>
+				notifyCodexResponse(onResponse, response, model, requestSetup.requestSignal)
+		: undefined;
 	let websocketConnection = await getOrCreateCodexWebSocketConnection(
 		websocketState,
 		requestContext.turnState,
@@ -1835,6 +1856,7 @@ async function openCodexWebSocketTransport(
 		websocketHeaders,
 		model.provider,
 		requestSetup.requestSignal,
+		onHandshake !== undefined,
 	);
 	const timeouts: CodexWebSocketRequestTimeouts = {
 		idleTimeoutMs: requestSetup.websocketIdleTimeoutMs,
@@ -1859,6 +1881,7 @@ async function openCodexWebSocketTransport(
 					requestSetup.requestSignal,
 					onSseEvent,
 					onOwned,
+					onHandshake,
 				),
 				requestBodyForState: cloneJsonTree(requestContext.transformedBody),
 				transport: "websocket",
@@ -1880,6 +1903,7 @@ async function openCodexWebSocketTransport(
 				websocketHeaders,
 				model.provider,
 				requestSetup.requestSignal,
+				onHandshake !== undefined,
 			);
 		}
 	}
@@ -1938,6 +1962,7 @@ async function openCodexWebSocketTransport(
 		requestSetup.requestSignal,
 		onSseEvent,
 		onOwned,
+		onHandshake,
 	);
 	return {
 		eventStream,
@@ -1983,6 +2008,7 @@ async function openCodexSseTransport(
 	requestBodyForState: RequestBody;
 	transport: CodexTransport;
 }> {
+	const onResponse = options?.onResponse;
 	const open = async (wireBody: RequestBody) => {
 		// Keep the 400 dump honest: record the body actually sent on the wire.
 		requestContext.rawRequestDump.body = wireBody;
@@ -2004,6 +2030,15 @@ async function openCodexSseTransport(
 				options?.codexSseMaxAttempts,
 				event => options?.onSseEvent?.(event, model),
 				wrapFetchForRequestCompression(options?.fetch ?? fetch, model),
+				onResponse
+					? response =>
+							notifyCodexResponse(
+								onResponse,
+								normalizeProviderResponse(response, response.headers.get("x-request-id")),
+								model,
+								requestSetup.requestSignal,
+							)
+					: undefined,
 			),
 		);
 	};
@@ -3391,7 +3426,10 @@ export async function prewarmOpenAICodexResponses(
 		| "providerSessionState"
 		| "responsesLite"
 		| "serviceTier"
-	>,
+	> & {
+		/** Retain upgrade headers for the first turn's response observer. */
+		captureResponseHeaders?: boolean;
+	},
 ): Promise<void> {
 	const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
 	if (!apiKey) return;
@@ -3444,6 +3482,7 @@ export async function prewarmOpenAICodexResponses(
 		headers,
 		model.provider,
 		options?.signal,
+		options?.captureResponseHeaders,
 	);
 	state.prewarmed = true;
 }
@@ -3826,6 +3865,7 @@ interface CodexSteerWaiter {
 }
 
 interface CodexWebSocketConnectionOptions {
+	captureResponseHeaders?: boolean;
 	onHandshakeHeaders?: (headers: Headers) => void;
 	proxy?: string;
 	controller: ProxyPolicyController;
@@ -3838,6 +3878,7 @@ class CodexWebSocketConnection {
 	#proxy?: string;
 	#controller: ProxyPolicyController;
 	#policyRevision: number;
+	#captureResponseHeaders?: boolean;
 	#onHandshakeHeaders?: (headers: Headers) => void;
 	#socket: ModelWebSocket | null = null;
 	#queue: Array<Record<string, unknown> | Error | null> = [];
@@ -3848,6 +3889,7 @@ class CodexWebSocketConnection {
 	#heartbeatInterval: NodeJS.Timeout | undefined;
 	#removePongListener?: () => void;
 	#handshakeHeaders?: Headers;
+	#handshakeObserved = false;
 	#debugResponseLog?: RequestDebugResponseLog;
 	/**
 	 * Wall-clock of the most recent inbound activity on this socket — any
@@ -3879,6 +3921,7 @@ class CodexWebSocketConnection {
 		this.#proxy = options.proxy;
 		this.#controller = options.controller;
 		this.#policyRevision = options.revision;
+		this.#captureResponseHeaders = options.captureResponseHeaders;
 		this.#onHandshakeHeaders = options.onHandshakeHeaders;
 	}
 
@@ -3958,7 +4001,13 @@ class CodexWebSocketConnection {
 		}
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
 		this.#connectPromise = promise;
-		const socket = createModelWebSocket(this.#url, { headers: this.#headers, proxy: this.#proxy });
+		this.#handshakeObserved = false;
+		this.#handshakeHeaders = undefined;
+		const socket = createModelWebSocket(this.#url, {
+			headers: this.#headers,
+			proxy: this.#proxy,
+			captureResponseHeaders: this.#captureResponseHeaders,
+		});
 		socket.binaryType = "nodebuffer";
 		this.#socket = socket;
 		let settled = false;
@@ -4086,6 +4135,7 @@ class CodexWebSocketConnection {
 		signal?: AbortSignal,
 		onSseEvent?: (event: RawSseEvent) => void,
 		onOwned?: () => void,
+		onHandshake?: (response: ProviderResponseMetadata) => Promise<void>,
 	): AsyncGenerator<Record<string, unknown>> {
 		if (!this.#socket || this.#socket.readyState !== WebSocket.OPEN) {
 			throw new CodexWebSocketTransportError(`websocket connection is unavailable`);
@@ -4124,6 +4174,17 @@ class CodexWebSocketConnection {
 		if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
 		try {
+			// Observe once per physical upgrade, after taking ownership and before sending.
+			if (onHandshake && !this.#handshakeObserved) {
+				this.#handshakeObserved = true;
+				const headers = this.#handshakeHeaders;
+				await onHandshake({
+					status: 101,
+					headers: headers ? headersToRecord(headers) : {},
+					requestId: headers?.get("x-request-id"),
+					metadata: { transport: "websocket", phase: "handshake" },
+				});
+			}
 			if ("send" in exchange) {
 				const request = exchange.send;
 				const debugSession = isRequestDebugEnabled()
@@ -4576,6 +4637,7 @@ async function getOrCreateCodexWebSocketConnection(
 	headers: Headers,
 	provider: string,
 	signal?: AbortSignal,
+	captureResponseHeaders?: boolean,
 ): Promise<CodexWebSocketConnection> {
 	const controller = getProxyPolicyController();
 	const revision = controller.revision;
@@ -4624,6 +4686,7 @@ async function getOrCreateCodexWebSocketConnection(
 	resetCodexWebSocketAppendState(state);
 	logger.time("codexWs:newSocket");
 	state.connection = new CodexWebSocketConnection(url, headerRecord, {
+		captureResponseHeaders,
 		onHandshakeHeaders: handshakeHeaders => {
 			updateCodexSessionMetadataFromHeaders(turnState, state, handshakeHeaders);
 		},
@@ -4652,6 +4715,7 @@ async function openCodexSseEventStream(
 	codexSseMaxAttempts: number | undefined,
 	onSseEvent?: OpenAICodexResponsesOptions["onSseEvent"],
 	fetchOverride?: FetchImpl,
+	onResponse?: (response: Response) => Promise<void>,
 ): Promise<AsyncGenerator<Record<string, unknown>>> {
 	const headers = createCodexHeaders(
 		requestHeaders,
@@ -4749,6 +4813,7 @@ async function openCodexSseEventStream(
 	if (!response.body) {
 		throw new CodexProviderStreamError("No response body", false);
 	}
+	if (onResponse) await onResponse(response);
 	// Attach the observer only when a diagnostic listener exists: any observer
 	// turns on per-line raw capture in `readSseJson`.
 	return readSseJson<Record<string, unknown>>(

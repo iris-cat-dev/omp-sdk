@@ -29,6 +29,7 @@ import type {
 import { resolveApiKeyOnce } from "@oh-my-pi/pi-ai/auth-retry";
 import type { DiscoverAuthStorageOptions } from "@oh-my-pi/pi-ai/auth-broker/discover";
 import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
+import { usesUmansGatewayWebSearch } from "@oh-my-pi/pi-ai/providers/anthropic";
 import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-prewarm";
 import { isOpenAICodexWebSocketPreferred } from "@oh-my-pi/pi-ai/providers/openai-codex-transport";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
@@ -1673,12 +1674,36 @@ function buildMCPPromptCommands(manager: MCPManager): LoadedCustomCommand[] {
 	return commands;
 }
 
+/** Keep the tool declaration byte-stable while stripping every primary-agent execution callback. */
+function refusedAutoLearnTool(tool: AgentTool): AgentTool {
+	return {
+		name: tool.name,
+		label: tool.label,
+		description: tool.description,
+		parameters: tool.parameters,
+		strict: tool.strict,
+		deferLoading: tool.deferLoading,
+		customFormat: tool.customFormat,
+		customWireName: tool.customWireName,
+		native: tool.native,
+		examples: tool.examples,
+		hidden: tool.hidden,
+		intent: typeof tool.intent === "function" ? "omit" : tool.intent,
+		execute: async () => ({
+			content: [{ type: "text", text: "Auto-learn can only use its learning tools." }],
+			isError: true,
+		}),
+	};
+}
+
 /** Dependencies used to construct an isolated auto-learn capture agent. */
 export interface AutoLearnCaptureRunnerOptions {
 	sourceAgent: Agent;
 	/** Resolves the capture tools per run, so live `autolearn.enabled` / backend changes apply. */
 	captureTools: () => AgentTool[];
 	createAgent: (options: AgentOptions) => Agent;
+	/** The primary request's effective cache key, including a model-gated Task key if configured. */
+	primaryPromptCacheKey?: (model: Model) => string | undefined;
 	onPayload?: SimpleStreamOptions["onPayload"];
 	onResponse?: SimpleStreamOptions["onResponse"];
 	createSessionId?: () => string;
@@ -1691,15 +1716,47 @@ export function createAutoLearnCaptureRunner(
 	return async (content, signal) => {
 		const captureTools = options.captureTools();
 		if (captureTools.length === 0 || signal?.aborted) return;
-		const captureModel = options.sourceAgent.state.model;
-		if (!captureModel) return;
+		const { model, messages, tools, systemPrompt, thinkingLevel, disableReasoning } = options.sourceAgent.state;
+		if (!model) return;
+
+		const sourceMessages = messages.slice();
+		const sourceTools = tools.slice();
+		const sourcePrompt = systemPrompt.slice();
+		const sourceDefinitions = options.sourceAgent.snapshotSentToolDefinitions();
+		const promptCacheKey =
+			options.primaryPromptCacheKey?.(model) ?? options.sourceAgent.promptCacheKey ?? options.sourceAgent.sessionId;
+		const resolveHeaders = model.resolveHeaders;
+		let captureModel = model;
+		if (resolveHeaders) {
+			try {
+				const headers = await untilAborted(signal, () => resolveHeaders(signal));
+				if (signal?.aborted) return;
+				captureModel = { ...model, resolveHeaders: undefined, headers: headers ? { ...headers } : undefined };
+			} catch (error) {
+				if (signal?.aborted) return;
+				throw error;
+			}
+		}
+		// This tool runs on the gateway; a client-side refusal would never see the call.
+		const gatewaySearch =
+			captureModel.api === "anthropic-messages" &&
+			usesUmansGatewayWebSearch(captureModel as Model<"anthropic-messages">);
+		const canAdvertise = (name: string) => !gatewaySearch || name.toLowerCase() !== "web_search";
+		const allowed = new Map(captureTools.filter(tool => canAdvertise(tool.name)).map(tool => [tool.name, tool]));
+		const advertised: AgentTool[] = [];
+		for (const tool of sourceTools) {
+			if (!canAdvertise(tool.name)) continue;
+			advertised.push(allowed.get(tool.name) ?? refusedAutoLearnTool(tool));
+			allowed.delete(tool.name);
+		}
+		for (const tool of allowed.values()) advertised.push(tool);
 
 		const captureSessionId = options.createSessionId?.() ?? runtime.randomUUIDv7();
 		const captureProviderSessionState = new Map<string, ProviderSessionState>();
 		const stripInheritedReasoning =
 			captureModel.api === "openai-responses" ||
 			(captureModel.api === "openrouter" && $env.PI_OPENROUTER_RESPONSES !== "0");
-		const captureMessages = options.sourceAgent.state.messages.map((message): AgentMessage => {
+		const captureMessages = sourceMessages.map((message): AgentMessage => {
 			if (message.role === "assistant") {
 				let content = message.content;
 				if (
@@ -1726,15 +1783,18 @@ export function createAutoLearnCaptureRunner(
 		});
 		const captureAgent = options.createAgent({
 			initialState: {
-				systemPrompt: [...options.sourceAgent.state.systemPrompt],
+				systemPrompt: sourcePrompt,
 				model: captureModel,
-				thinkingLevel: options.sourceAgent.state.thinkingLevel,
-				disableReasoning: options.sourceAgent.state.disableReasoning,
-				tools: captureTools,
+				thinkingLevel,
+				disableReasoning,
+				tools: advertised,
 				messages: captureMessages,
 			},
 			sessionId: captureSessionId,
-			promptCacheKey: captureSessionId,
+			promptCacheKey,
+			sentToolDefinitions: gatewaySearch
+				? sourceDefinitions.filter(tool => canAdvertise(tool.name))
+				: sourceDefinitions,
 			providerSessionState: captureProviderSessionState,
 			getApiKey: requestModel => options.sourceAgent.getApiKey?.(requestModel),
 			onPayload: options.onPayload,
@@ -1809,49 +1869,111 @@ export function createAutoLearnCaptureRunner(
 export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
 	if ("sandboxPolicy" in options) throw new Error("Sandbox policy is private to the SDK");
 	if (options.sandbox) {
-		const sandboxPolicy = Object.freeze({ root: options.sandbox.root, javascript: options.sandbox.javascript, network: options.sandbox.network, imageGeneration: options.sandbox.imageGeneration });
-		if (sandboxPolicy.imageGeneration !== undefined && typeof sandboxPolicy.imageGeneration !== "boolean") throw new Error("Invalid sandbox image capability");
-		const files = await openSandboxFs({ ...sandboxPolicy, ...(sandboxPolicy.imageGeneration ? { maxBytes: 35 * 1024 * 1024 } : {}) });
+		const sandboxPolicy = Object.freeze({
+			root: options.sandbox.root,
+			javascript: options.sandbox.javascript,
+			network: options.sandbox.network,
+			imageGeneration: options.sandbox.imageGeneration,
+		});
+		if (sandboxPolicy.imageGeneration !== undefined && typeof sandboxPolicy.imageGeneration !== "boolean")
+			throw new Error("Invalid sandbox image capability");
+		const files = await openSandboxFs({
+			...sandboxPolicy,
+			...(sandboxPolicy.imageGeneration ? { maxBytes: 35 * 1024 * 1024 } : {}),
+		});
 		let imagePreferences: SandboxImagePreferences | undefined;
 		let imageAuth: AuthStorage | undefined;
 		try {
-			const sourceSettings = await (options.settings ?? options.settingsManager ?? Settings.loadIsolated({ cwd: sandboxPolicy.root, agentDir: options.agentDir ?? getAgentDir(), globalOnly: true }));
+			const sourceSettings = await (options.settings ??
+				options.settingsManager ??
+				Settings.loadIsolated({
+					cwd: sandboxPolicy.root,
+					agentDir: options.agentDir ?? getAgentDir(),
+					globalOnly: true,
+				}));
 			const tools = sandboxTools(files, sandboxPolicy);
 			if (sandboxPolicy.imageGeneration) {
 				const agentDir = options.agentDir ?? getAgentDir();
 				imageAuth = await discoverAuthStorage(agentDir, { settings: sourceSettings, cwd: sandboxPolicy.root });
-				const imageRegistry = new ModelRegistry(imageAuth, path.join(agentDir, "models.yml"), { settings: sourceSettings });
+				const imageRegistry = new ModelRegistry(imageAuth, path.join(agentDir, "models.yml"), {
+					settings: sourceSettings,
+				});
 				imagePreferences = await options.sandboxImageSettings?.(imageRegistry);
 				tools.push(sandboxImageTool(files, imageRegistry, sourceSettings, imagePreferences));
 			}
 			// Sandbox factories use ToolDefinition's signal-first signature, not legacy CustomTool callbacks.
 			for (const tool of tools) Object.defineProperty(tool, "__isToolDefinition", { value: true });
-			const result = await createAgentSessionWithPolicy({ ...options, sandbox: undefined,
+			const result = await createAgentSessionWithPolicy({
+				...options,
+				sandbox: undefined,
 				sandboxPolicy,
-				cwd: sandboxPolicy.root, settings: sourceSettings.overlay({ "memory.backend": "off", "autolearn.enabled": false }), settingsManager: undefined, bindProcessState: false,
-				customTools: tools, toolNames: tools.map(tool => tool.name),
-				restrictToolNames: true, allowRestrictedCustomTools: true,
-				systemPrompt: buildSandboxSystemPrompt(typeof options.systemPrompt === "string" ? options.systemPrompt : Array.isArray(options.systemPrompt) ? options.systemPrompt.join("\n") : undefined, sandboxPolicy), appendSystemPrompt: undefined,
-				systemPromptTemplate: undefined, customSystemPrompt: undefined,
-				skills: [], rules: [], contextFiles: [], noContextFiles: true,
-				promptTemplates: [], slashCommands: [], workspaceTree: { rootPath: ".", rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
-				disableExtensionDiscovery: true, additionalExtensionPaths: [], extensions: [],
+				cwd: sandboxPolicy.root,
+				settings: sourceSettings.overlay({ "memory.backend": "off", "autolearn.enabled": false }),
+				settingsManager: undefined,
+				bindProcessState: false,
+				customTools: tools,
+				toolNames: tools.map(tool => tool.name),
+				restrictToolNames: true,
+				allowRestrictedCustomTools: true,
+				systemPrompt: buildSandboxSystemPrompt(
+					typeof options.systemPrompt === "string"
+						? options.systemPrompt
+						: Array.isArray(options.systemPrompt)
+							? options.systemPrompt.join("\n")
+							: undefined,
+					sandboxPolicy,
+				),
+				appendSystemPrompt: undefined,
+				systemPromptTemplate: undefined,
+				customSystemPrompt: undefined,
+				skills: [],
+				rules: [],
+				contextFiles: [],
+				noContextFiles: true,
+				promptTemplates: [],
+				slashCommands: [],
+				workspaceTree: { rootPath: ".", rendered: "", truncated: false, totalLines: 0, agentsMdFiles: [] },
+				disableExtensionDiscovery: true,
+				additionalExtensionPaths: [],
+				extensions: [],
 				extensionRoots: () => ({ explicit: [], mode: "explicit-only", configured: [], configuredLevel: "user" }),
-				preloadedExtensions: undefined, preloadedPreparedExtensions: [], preloadedExtensionPaths: [],
+				preloadedExtensions: undefined,
+				preloadedPreparedExtensions: [],
+				preloadedExtensionPaths: [],
 				deferredExtensionPaths: [],
-				enableMCP: false, mcpManager: undefined, mcpTools: [], enableLsp: false,
-				enableIrc: false, requireYieldTool: false, skipPythonPreflight: true,
-				prewalk: undefined, deferredPrewalk: undefined, suppressAutoPrewalk: true, planYolo: undefined, additionalDirectories: [], cacheWarming: false,
+				enableMCP: false,
+				mcpManager: undefined,
+				mcpTools: [],
+				enableLsp: false,
+				enableIrc: false,
+				requireYieldTool: false,
+				skipPythonPreflight: true,
+				prewalk: undefined,
+				deferredPrewalk: undefined,
+				suppressAutoPrewalk: true,
+				planYolo: undefined,
+				additionalDirectories: [],
+				cacheWarming: false,
 			});
 			result.session.addDisposer(() => files.close());
-			result.session.addDisposer(() => { imagePreferences?.dispose(); imageAuth?.close(); });
+			result.session.addDisposer(() => {
+				imagePreferences?.dispose();
+				imageAuth?.close();
+			});
 			return result;
-		} catch (error) { imagePreferences?.dispose(); imageAuth?.close(); files.close(); throw error; }
+		} catch (error) {
+			imagePreferences?.dispose();
+			imageAuth?.close();
+			files.close();
+			throw error;
+		}
 	}
 	return createAgentSessionWithPolicy(options);
 }
 
-async function createAgentSessionWithPolicy(options: InternalCreateAgentSessionOptions): Promise<CreateAgentSessionResult> {
+async function createAgentSessionWithPolicy(
+	options: InternalCreateAgentSessionOptions,
+): Promise<CreateAgentSessionResult> {
 	const proxyController =
 		options.proxyController ??
 		(options.proxyPolicy
@@ -2010,11 +2132,17 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			return null;
 		}
 	};
-	const activeRepoContextPromise = options.sandboxPolicy ? Promise.resolve(null) : logger.time("resolveActiveRepoContext", resolveRepoContext, cwd);
+	const activeRepoContextPromise = options.sandboxPolicy
+		? Promise.resolve(null)
+		: logger.time("resolveActiveRepoContext", resolveRepoContext, cwd);
 	activeRepoContextPromise.catch(() => {});
-	const watchdogFilesPromise = options.sandboxPolicy ? Promise.resolve([]) : logger.time("discoverWatchdogFiles", () => discoverWatchdogFiles(cwd, agentDir));
+	const watchdogFilesPromise = options.sandboxPolicy
+		? Promise.resolve([])
+		: logger.time("discoverWatchdogFiles", () => discoverWatchdogFiles(cwd, agentDir));
 	watchdogFilesPromise.catch(() => {});
-	const advisorConfigsPromise: Promise<DiscoveredAdvisors> = options.sandboxPolicy ? Promise.resolve({ advisors: [], sharedInstructions: undefined, warnings: [] }) : logger.time("discoverAdvisorConfigs", () => discoverAdvisorConfigs(cwd, agentDir));
+	const advisorConfigsPromise: Promise<DiscoveredAdvisors> = options.sandboxPolicy
+		? Promise.resolve({ advisors: [], sharedInstructions: undefined, warnings: [] })
+		: logger.time("discoverAdvisorConfigs", () => discoverAdvisorConfigs(cwd, agentDir));
 	advisorConfigsPromise.catch(() => {});
 	const promptTemplatesPromise = options.promptTemplates
 		? Promise.resolve(options.promptTemplates)
@@ -2046,19 +2174,41 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			SessionManager.create(cwd, SessionManager.getDefaultSessionDir(cwd, agentDir)),
 		);
 	const savedEntries = sessionManager.getEntries();
-	const savedSandboxIndex = savedEntries.findIndex(entry => entry.type === "custom" && entry.customType === "sandbox-policy");
+	const savedSandboxIndex = savedEntries.findIndex(
+		entry => entry.type === "custom" && entry.customType === "sandbox-policy",
+	);
 	const savedSandbox = savedEntries[savedSandboxIndex];
-	if (savedSandbox && !options.sandboxPolicy) throw new Error("Saved sandbox sessions require their sandbox configuration");
+	if (savedSandbox && !options.sandboxPolicy)
+		throw new Error("Saved sandbox sessions require their sandbox configuration");
 	if (options.sandboxPolicy) {
 		if (savedSandbox) {
-			if (savedEntries.some((entry, index) => index < savedSandboxIndex && (entry.type === "message" || entry.type === "session_init"))) throw new Error("Cannot resume an unrestricted transcript in a sandbox");
-			if (savedSandbox.type !== "custom" || !savedSandbox.data || typeof savedSandbox.data !== "object" || !("root" in savedSandbox.data) || savedSandbox.data.root !== options.sandboxPolicy.root) throw new Error("Saved sandbox root does not match");
+			if (
+				savedEntries.some(
+					(entry, index) =>
+						index < savedSandboxIndex && (entry.type === "message" || entry.type === "session_init"),
+				)
+			)
+				throw new Error("Cannot resume an unrestricted transcript in a sandbox");
+			if (
+				savedSandbox.type !== "custom" ||
+				!savedSandbox.data ||
+				typeof savedSandbox.data !== "object" ||
+				!("root" in savedSandbox.data) ||
+				savedSandbox.data.root !== options.sandboxPolicy.root
+			)
+				throw new Error("Saved sandbox root does not match");
 			const javascript = "javascript" in savedSandbox.data ? savedSandbox.data.javascript : undefined;
 			const network = "network" in savedSandbox.data ? savedSandbox.data.network : undefined;
 			const imageGeneration = "imageGeneration" in savedSandbox.data ? savedSandbox.data.imageGeneration : undefined;
-			if ((javascript === undefined ? false : javascript) !== (options.sandboxPolicy.javascript ?? false) || network !== options.sandboxPolicy.network || (imageGeneration ?? false) !== (options.sandboxPolicy.imageGeneration ?? false)) throw new Error("Saved sandbox capabilities do not match; create a new session to change permissions");
+			if (
+				(javascript === undefined ? false : javascript) !== (options.sandboxPolicy.javascript ?? false) ||
+				network !== options.sandboxPolicy.network ||
+				(imageGeneration ?? false) !== (options.sandboxPolicy.imageGeneration ?? false)
+			)
+				throw new Error("Saved sandbox capabilities do not match; create a new session to change permissions");
 		} else {
-			if (sessionManager.getEntries().some(entry => entry.type === "message" || entry.type === "session_init")) throw new Error("Cannot resume an unrestricted transcript in a sandbox");
+			if (sessionManager.getEntries().some(entry => entry.type === "message" || entry.type === "session_init"))
+				throw new Error("Cannot resume an unrestricted transcript in a sandbox");
 			sessionManager.appendCustomEntry("sandbox-policy", options.sandboxPolicy);
 		}
 	}
@@ -3754,7 +3904,9 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		// it once at this adapter boundary (idempotent — a no-op if already wrapped).
 		// Sandbox results are already bounded and must never spill to host artifacts.
 		const wrappedExtensionTools: Tool[] = deduplicateMCPToolsByName(
-			wrapRegisteredTools(allCustomTools, extensionRunner).map(tool => options.sandboxPolicy ? tool : wrapToolWithMetaNotice(tool)),
+			wrapRegisteredTools(allCustomTools, extensionRunner).map(tool =>
+				options.sandboxPolicy ? tool : wrapToolWithMetaNotice(tool),
+			),
 		);
 		const initialMcpManagerToolNames = new Set<string>();
 		for (const tool of wrappedExtensionTools) {
@@ -4592,7 +4744,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		};
 
 		const transformContext = async (messages: AgentMessage[], signal?: AbortSignal) => {
-			const withContext = await extensionRunner.emitContext(session?.filterDesktopPlanContext(messages) ?? messages, signal);
+			const withContext = await extensionRunner.emitContext(
+				session?.filterDesktopPlanContext(messages) ?? messages,
+				signal,
+			);
 			return wrapSteeringForModel(withContext);
 		};
 		// Per-request provider-context transforms. Obfuscate FIRST so secrets are
@@ -5108,7 +5263,9 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					.filter((tool): tool is AgentTool => tool !== null)
 					.map(tool => new ExtensionToolWrapper(wrapToolWithMetaNotice(tool), extensionRunner, advisorAgent));
 			},
-			createThinkTool: options.sandboxPolicy ? undefined : async () => (await HIDDEN_TOOLS.think(toolSession)) ?? null,
+			createThinkTool: options.sandboxPolicy
+				? undefined
+				: async () => (await HIDDEN_TOOLS.think(toolSession)) ?? null,
 			createVibeTools:
 				!options.sandboxPolicy && (options.taskDepth ?? 0) === 0 && !options.parentTaskPrefix
 					? () => createVibeTools(toolSession)
@@ -5558,6 +5715,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 							preferWebsockets: session.preferWebsockets,
 							providerSessionState: session.providerSessionState,
 							serviceTier: session.effectiveServiceTier(codexModel),
+							captureResponseHeaders: extensionRunner.hasHandlers("after_provider_response"),
 						});
 					} catch (error) {
 						const errorMessage = error instanceof Error ? error.message : String(error);
@@ -5655,6 +5813,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 
 		const runAutoLearnCapture = createAutoLearnCaptureRunner({
 			sourceAgent: agent,
+			primaryPromptCacheKey: model => session.getPromptCacheKeyForModel(model),
 			captureTools: () =>
 				(["manage_skill", "learn"] as const)
 					.map(name => session.getToolByName(name))
@@ -5665,27 +5824,13 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				const captureModel = captureOptions.initialState?.model;
 				const captureSessionId = captureOptions.sessionId;
 				if (!captureModel || !captureSessionId) throw new Error("Auto-learn capture identity is incomplete");
-				const captureDateCwdReminder = new DateCwdReminderInjector();
 				return new Agent({
 					...captureOptions,
 					cwd: sessionManager.getCwd(),
 					cwdResolver: () => sessionManager.getCwd(),
 					convertToLlm: convertToLlmFinal,
 					transformContext: async messages => wrapSteeringForModel(messages),
-					transformProviderContext: async (context, transformModel) => {
-						let transformed = obfuscator ? obfuscateProviderContext(obfuscator, context) : context;
-						transformed = capArchiveFrameBytes(transformed, transformModel);
-						transformed = clampProviderContextImages(transformed, transformModel);
-						transformed = await normalizeProviderContextImagesForModel(transformed, transformModel);
-						transformed = await dropUnreadableContextImages(transformed, transformModel);
-						transformed = await blobBroker.decorateContext(transformed, transformModel);
-						transformed = clampProviderContextImageBytes(transformed, transformModel);
-						return captureDateCwdReminder.transform(
-							transformed,
-							formatLocalCalendarDate(),
-							normalizePromptPath(sessionManager.getCwd()),
-						);
-					},
+					transformProviderContext: createTransformProviderContext(),
 					temperature: agent.temperature,
 					topP: agent.topP,
 					topK: agent.topK,
@@ -5698,14 +5843,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					getToolContext: toolCall => toolContextStore.getContext(toolCall),
 					streamFn: primaryStreamFn,
 					transformToolCallArguments,
-					// No fallback resolver. The capture agent advertises only
-					// `learn`/`manage_skill`, both of which stay top-level and never
-					// mount as devices, so it has nothing legitimate to recover — while
-					// the primary session's resolver is bound to the primary agent's
-					// tools and would have let a capture response reach a main-session
-					// MCP tool, side effects included. A hallucinated call from here
-					// correctly stays `not found`, and suggesting session devices it
-					// cannot call would only mislead it.
+					// Never fall back to the primary's resolver: it could dispatch a main-session MCP tool.
 					intentTracing: agent.intentTracing,
 					pruneToolDescriptions: agent.pruneToolDescriptions,
 					dialect: resolveDialect(cfgToolsFormat.get(settings), captureModel),

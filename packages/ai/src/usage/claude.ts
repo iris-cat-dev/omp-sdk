@@ -7,6 +7,7 @@ import {
 	type CredentialRankingStrategy,
 	resolveUsedFraction,
 	type UsageAmount,
+	type UsageBlockHealingScope,
 	type UsageCredential,
 	type UsageFetchContext,
 	type UsageFetchParams,
@@ -547,10 +548,8 @@ function buildUsageLimit(args: {
 }
 
 /**
- * Scoped weekly rows are per-model-family counters, not account-wide windows.
- * They deliberately leave `scope.shared` unset so credential-wide exhaustion
- * gating only considers the shared umbrella windows; an exhausted Fable weekly
- * cap must not block Opus or Sonnet requests on the same credential.
+ * Scoped weekly rows leave `scope.shared` unset: the Fable/Mythos counter
+ * applies to both of those families, but must not block Opus or Sonnet.
  */
 function buildScopedWeeklyUsageLimits(entries: readonly ParsedApiLimitEntry[]): UsageLimit[] {
 	const seenSlugs = new Set<string>();
@@ -809,19 +808,16 @@ function getClaudeModelKind(context: CredentialRankingContext | undefined): Clau
 	return family === "opus" || family === "sonnet" || family === "fable" || family === "mythos" ? family : undefined;
 }
 
-/**
- * Claude model-scoped rows are only relevant to the matching model family.
- * Credential-wide exhaustion checks stay on shared umbrella windows unless the
- * request model parses to a concrete Anthropic kind, preventing a Fable cap from
- * suppressing unrelated Opus/Sonnet traffic. Feeds ranking pressure and the
- * opt-in reserve-health scope (`scopeLimitsForReserve`); credential-wide hard
- * blocks use {@link scopeClaudeLimitsForModelHardBlock} instead.
- */
-function scopeClaudeLimitsForModel(report: UsageReport, context: CredentialRankingContext | undefined): UsageLimit[] {
-	const kind = getClaudeModelKind(context);
-	return report.limits.filter(
-		limit => limit.scope.shared === true || (kind !== undefined && limit.scope.tier === kind),
-	);
+const CLAUDE_SCOPED_WEEKLY_KINDS = ["fable", "mythos"] as const;
+
+function isScopedWeeklyKind(kind: string | undefined): kind is (typeof CLAUDE_SCOPED_WEEKLY_KINDS)[number] {
+	return kind === "fable" || kind === "mythos";
+}
+
+function isScopedWeeklyRow(limit: UsageLimit): boolean {
+	if (limit.scope.shared === true || !isScopedWeeklyKind(limit.scope.tier)) return false;
+	const windowId = limit.scope.windowId ?? limit.window?.id;
+	return windowId === undefined || windowId === "7d";
 }
 
 /**
@@ -840,25 +836,30 @@ function isConfirmedExhaustedTierRow(limit: UsageLimit, nowMs: number): boolean 
 }
 
 /**
- * Scope limits for proactive hard-blocking (gating). Fable and Mythos tier
- * weekly caps participate only when {@link isConfirmedExhaustedTierRow}
- * confirms them, so a confirmed-dead account is skipped up front and a
- * reactive 429 block extends to the tier reset in markUsageLimitReached,
- * while unconfirmed rows remain ranking pressure and opt-in reserve health via
- * scopeClaudeLimitsForModel.
+ * Fable and Mythos use the same scoped weekly meter. Prefer a row labelled
+ * for the requested family when both labels exist. Opus and Sonnet keep
+ * their own rows. For hard-blocking, only confirmed scoped exhaustion counts;
+ * ranking, reserve health and healing consider the scoped row at any usage.
  */
-function scopeClaudeLimitsForModelHardBlock(
+function scopeClaudeLimits(
 	report: UsageReport,
-	context: CredentialRankingContext | undefined,
+	kind: ClaudeModelKind | undefined,
+	confirmedOnly = false,
 ): UsageLimit[] {
-	const kind = getClaudeModelKind(context);
-	const requireConfirmedTierRow = kind === "fable" || kind === "mythos";
-	const nowMs = Date.now();
-	return report.limits.filter(limit => {
-		if (limit.scope.shared === true) return true;
-		if (kind === undefined || limit.scope.tier !== kind) return false;
-		return !requireConfirmedTierRow || isConfirmedExhaustedTierRow(limit, nowMs);
-	});
+	if (!isScopedWeeklyKind(kind)) {
+		return report.limits.filter(
+			limit => limit.scope.shared === true || (kind !== undefined && limit.scope.tier === kind),
+		);
+	}
+	const hasOwnRow = report.limits.some(limit => limit.scope.tier === kind && isScopedWeeklyRow(limit));
+	const nowMs = confirmedOnly ? Date.now() : undefined;
+	return report.limits.filter(
+		limit =>
+			limit.scope.shared === true ||
+			(isScopedWeeklyRow(limit) &&
+				(!hasOwnRow || limit.scope.tier === kind) &&
+				(nowMs === undefined || isConfirmedExhaustedTierRow(limit, nowMs))),
+	);
 }
 
 function rankingUsedFraction(limit: UsageLimit): number {
@@ -900,7 +901,7 @@ function findClaudeSecondaryLimit(
 	context: CredentialRankingContext | undefined,
 ): UsageLimit | undefined {
 	const nowMs = Date.now();
-	return scopeClaudeLimitsForModel(report, context)
+	return scopeClaudeLimits(report, getClaudeModelKind(context))
 		.filter(limit => limit.scope.windowId === "7d" || limit.window?.id === "7d")
 		.reduce<UsageLimit | undefined>((selected, limit) => morePressuredLimit(selected, limit, nowMs), undefined);
 }
@@ -921,58 +922,59 @@ export const claudeRankingStrategy: CredentialRankingStrategy = {
 		const secondary = findClaudeSecondaryLimit(report, context);
 		return { primary, secondary };
 	},
-	scopeLimits: scopeClaudeLimitsForModelHardBlock,
+	scopeLimits(report, context) {
+		return scopeClaudeLimits(report, getClaudeModelKind(context), true);
+	},
 	// Reserve health is a non-destructive fallback, not a credential hard
 	// block, so it trusts the mapped tier row before confirmed exhaustion: a
 	// Fable/Mythos weekly cap inside the reserve margin should move the turn to
 	// a healthy candidate rather than serve until 100%.
-	scopeLimitsForReserve: scopeClaudeLimitsForModel,
+	scopeLimitsForReserve(report, context) {
+		return scopeClaudeLimits(report, getClaudeModelKind(context));
+	},
 	/**
-	 * Fable/Mythos usage-limit errors map to tier-local weekly counters. Scope
-	 * reactive backoff blocks for those tiers, mirroring the per-counter
-	 * precedent in packages/ai/src/usage/google-antigravity.ts:466-497.
+	 * Keep tier-local backoffs for Fable and Mythos, even though both
+	 * families use the same weekly quota.
 	 */
 	blockScope(context) {
 		const kind = getClaudeModelKind(context);
-		return kind === "fable" || kind === "mythos" ? `tier:${kind}` : undefined;
+		return isScopedWeeklyKind(kind) ? `tier:${kind}` : undefined;
 	},
 	/**
 	 * A reactive Fable/Mythos block carries the reset the 429 reported, but
 	 * Anthropic can restore the tier earlier (plan change, corrected counter),
 	 * and the block then idles a usable account for days. Judge each tier scope
-	 * against the limits that actually gate a request of that kind — its own
-	 * weekly row plus the shared umbrella windows — so a healthy report lifts
-	 * the block while a spent shared 5-hour wall keeps it.
-	 *
-	 * Legacy and shared quota errors also leave account-wide blocks. Only a
-	 * complete report with every reported quota healthy can heal that scope.
+	 * against the scoped weekly counter and shared umbrella windows. If only
+	 * one shared window is reported, it must match the tier block's deadline
+	 * and the scoped counter must have room. Account-wide healing still needs
+	 * a complete report with every reported quota healthy.
 	 */
 	healableBlockScopes(report) {
 		const sharedLimits = report.limits.filter(limit => limit.scope.shared === true);
-		// The endpoint returns a report as soon as one window parses, and a tier
-		// 429 can be caused by a shared wall. A payload missing a shared gate
-		// leaves the block's cause unknown, so vouch for nothing rather than
-		// clear a block that still holds.
 		const everySharedGateReported = CLAUDE_SHARED_GATE_WINDOW_IDS.every(windowId =>
 			sharedLimits.some(limit => limit.scope.windowId === windowId || limit.window?.id === windowId),
 		);
-		if (!everySharedGateReported) return [];
-		const tiers = new Set<string>();
-		for (const limit of report.limits) {
-			const tier = limit.scope.tier;
-			if (tier === "fable" || tier === "mythos") tiers.add(tier);
-		}
-		return [
-			{
+		if (!everySharedGateReported && sharedLimits.length !== 1) return [];
+		const healthy = report.metadata?.source === "ratelimit-headers" ? false : undefined;
+		const scopes: UsageBlockHealingScope[] = [];
+		if (everySharedGateReported) {
+			scopes.push({
 				blockScope: "",
 				limits: report.limits.filter(limit => limit.scope.shared === true || limit.scope.tier !== undefined),
-				healthy: report.metadata?.source === "ratelimit-headers" ? false : undefined,
-			},
-			...[...tiers].map(tier => ({
-				blockScope: `tier:${tier}`,
-				limits: [...sharedLimits, ...report.limits.filter(limit => limit.scope.tier === tier)],
-			})),
-		];
+				healthy,
+			});
+		}
+		for (const kind of CLAUDE_SCOPED_WEEKLY_KINDS) {
+			const limits = scopeClaudeLimits(report, kind);
+			if (limits.length === sharedLimits.length) continue;
+			const blockScope = `tier:${kind}`;
+			scopes.push(
+				everySharedGateReported
+					? { blockScope, limits }
+					: { blockScope, limits, healthy, resetMatchRequired: true },
+			);
+		}
+		return scopes;
 	},
 	windowDefaults: { primaryMs: 5 * 60 * 60 * 1000, secondaryMs: 7 * 24 * 60 * 60 * 1000 },
 };

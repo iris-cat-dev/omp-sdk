@@ -1,4 +1,5 @@
 import { fetchWithRetry } from "@oh-my-pi/pi-utils";
+import { parseOllamaCapabilities } from "../discovery/ollama";
 import type { ModelManagerOptions } from "../model-manager";
 import type { FetchImpl, ModelSpec } from "../types";
 import { discoveryFetch } from "../utils";
@@ -16,7 +17,7 @@ type OllamaTagEntry = {
 };
 
 type OllamaShowResponse = {
-	capabilities?: string[];
+	capabilities?: unknown;
 	model_info?: Record<string, unknown>;
 };
 
@@ -145,14 +146,14 @@ export function ollamaCloudModelManagerOptions(
 					} catch {
 						metadata = undefined;
 					}
-					const capabilities = metadata?.capabilities;
+					const capabilities = parseOllamaCapabilities(metadata?.capabilities);
 					const discoveredContextWindow = getContextWindow(metadata?.model_info);
 					// `/api/show` reports the context length but never a per-model output
 					// cap. DeepSeek V4 Pro/Flash deployments enforce a 65536 output ceiling
 					// (ollama/ollama#16890, #7266); every other id keeps the trusted
 					// reference limit, falling back to the historical safe cap otherwise.
 					const contextWindow = discoveredContextWindow ?? 128000;
-					const reasoning = capabilities ? capabilities.includes("thinking") : (reference?.reasoning ?? false);
+					const reasoning = capabilities?.reasoning ?? reference?.reasoning ?? false;
 					// `/api/show` reports only a boolean `thinking` capability, never a
 					// tier vocabulary, so the effort ladder is left to the compat rules
 					// (which own every other host's ladder too). Synthesizing one here
@@ -162,12 +163,8 @@ export function ollamaCloudModelManagerOptions(
 					// DeepSeek V4 `low/high/max` contract and silently clamped `max`
 					// down to `high` (#8334 regression). Models whose ladder the rules
 					// do not know still fall back to the generic four-tier default.
-					const thinking = capabilities ? undefined : reference?.thinking;
-					const input = capabilities
-						? capabilities.includes("vision")
-							? (["text", "image"] as Array<"text" | "image">)
-							: (["text"] as Array<"text">)
-						: ((reference?.input as Array<"text" | "image"> | undefined) ?? (["text"] as Array<"text">));
+					const thinking = capabilities?.reasoning === undefined ? reference?.thinking : undefined;
+					const input = capabilities?.input ?? reference?.input ?? ["text"];
 					const resolvedName = entry.name && entry.name !== id ? entry.name : (reference?.name ?? id);
 					return {
 						id,
@@ -178,6 +175,7 @@ export function ollamaCloudModelManagerOptions(
 						reasoning,
 						thinking,
 						input,
+						supportsTools: capabilities?.supportsTools,
 						cost: reference?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow,
 						maxTokens: isOllamaCloudOutputCapped(id)

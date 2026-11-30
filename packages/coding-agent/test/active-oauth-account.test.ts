@@ -145,6 +145,18 @@ describe("limitMatchesActiveAccount", () => {
 		expect(limitMatchesActiveAccount(teammateReport, makeLimit({ accountId: "workspace" }), seat)).toBe(false);
 	});
 
+	test("requires a matching workspace or project even when the email matches", () => {
+		const email = "user@example.com";
+		const report = makeReport({ provider: "openai-codex", metadata: { email } });
+		const member = { email, accountId: "workspace" };
+		expect(limitMatchesActiveAccount(report, makeLimit({ accountId: " workspace " }), member)).toBe(true);
+		expect(limitMatchesActiveAccount(report, makeLimit({ accountId: "different" }), member)).toBe(false);
+
+		const google = makeReport({ provider: "google-antigravity", metadata: { email, projectId: "project-a" } });
+		expect(limitMatchesActiveAccount(google, makeLimit(), { email, projectId: "Project-A" })).toBe(true);
+		expect(limitMatchesActiveAccount(google, makeLimit(), { email, projectId: "project-b" })).toBe(false);
+	});
+
 	test("org-only active identity matches same-org reports on the org alone", () => {
 		// Login recovered neither email nor account: the org is all the session
 		// knows about itself.

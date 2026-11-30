@@ -18,7 +18,7 @@
  *   consent, live credit eligibility, terminal dedupe, and account cooldown.
  */
 import { describe, expect, it } from "bun:test";
-import type { ResetCreditTarget, UsageReport } from "@oh-my-pi/pi-ai";
+import type { ResetCreditAccountStatus, ResetCreditTarget, UsageReport } from "@oh-my-pi/pi-ai";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
 	ATTEMPT_COOLDOWN_MS,
@@ -27,6 +27,7 @@ import {
 	headlessApprovedResetActions,
 	IMMINENT_RESET_EXPIRY_MS,
 	isTerminalRedeemOutcome,
+	overlayLiveResetCredits,
 	planCodexResetRedemptions,
 	SALVAGE_MIN_USED_FRACTION,
 	salvageAttemptKey,
@@ -54,6 +55,7 @@ const IDENTITY = { accountId: ACCOUNT_ID, email: EMAIL };
 interface AccountOpts {
 	accountId?: string | undefined;
 	email?: string | undefined;
+	orgId?: string;
 	/** Weekly usedFraction; `undefined` omits the weekly limit entirely. */
 	weeklyUsed?: number | undefined;
 	/** Weekly `resetsAt = NOW + this`; `undefined` omits the timestamp. */
@@ -130,6 +132,7 @@ function report(opts: AccountOpts = {}): UsageReport {
 		metadata: {
 			accountId,
 			email,
+			orgId: opts.orgId,
 			resetCreditCredentialId: opts.credentialId ?? CREDENTIAL_ID_BY_ACCOUNT[accountId ?? ""] ?? 100,
 			limitReached: opts.limitReached ?? true,
 		},
@@ -876,6 +879,102 @@ describe("planCodexResetRedemptions: expiring-credit", () => {
 		expect(plan.actions).toMatchObject([
 			{ reason: "blocked-account", accountKey: ACCOUNT_KEY },
 			{ reason: "expiring-credit", accountKey: "openai-codex|-|2" },
+		]);
+	});
+});
+
+describe("overlayLiveResetCredits", () => {
+	const accountId = "team-workspace";
+	const orgId = "team-org";
+	const live = (credentialId: number, email: string, active: boolean): ResetCreditAccountStatus => ({
+		provider: "openai-codex",
+		credentialId,
+		accountId,
+		orgId,
+		email,
+		active,
+		availableCount: 1,
+		credits: [{ id: `credit-${credentialId}`, status: "available" }],
+	});
+	const statuses = [live(1, "alice@team.test", false), live(2, "bob@team.test", true)];
+
+	it("pins a Team member's weekly reset to that member's credential, not the workspace's first row", () => {
+		const merged = overlayLiveResetCredits(
+			[
+				report({ accountId, orgId, email: "alice@team.test", primaryUsed: 1, weeklyUsed: 0.3 }),
+				report({ accountId, orgId, email: " Bob@Team.Test " }),
+			],
+			statuses,
+		);
+		expect(merged?.map(report => report.metadata?.resetCreditCredentialId)).toEqual([1, 2]);
+		const plan = planCodexResetRedemptions(input(merged, { identity: { accountId, orgId, email: "bob@team.test" } }));
+		expect(plan.actions).toMatchObject([
+			{ reason: "blocked-account", blockedWindows: ["weekly"], target: { credentialId: 2 } },
+		]);
+	});
+
+	it("passes live 429 evidence only to the active member when the session identity lacks an email", () => {
+		const reports = statuses.map(({ email }) =>
+			report({ accountId, orgId, email, limitReached: false, weeklyUsed: 0.3 }),
+		);
+		const merged = overlayLiveResetCredits(reports, statuses, { synthesizeActive: true, nowMs: NOW });
+		const plan = planCodexResetRedemptions(
+			input(merged, { identity: { accountId, orgId }, activeBlockUnblockAtMs: NOW + 2 * DAY }),
+		);
+		expect(plan.actions).toMatchObject([
+			{ reason: "blocked-account", blockedWindows: ["weekly"], target: { credentialId: 2 } },
+		]);
+	});
+
+	it("separates one login's workspaces by scoped IDs when usage has no account metadata", () => {
+		const workspaces = ["workspace-b", "workspace-a"];
+		const reports = workspaces.map(accountId => {
+			const usage = report({ accountId, orgId });
+			return { ...usage, metadata: { ...usage.metadata, accountId: undefined } };
+		});
+		const merged = overlayLiveResetCredits(reports, [
+			{ ...live(1, EMAIL, false), accountId: "workspace-a" },
+			{ ...live(2, EMAIL, true), accountId: "workspace-b" },
+		]);
+		expect(merged?.map(report => report.metadata?.resetCreditCredentialId)).toEqual([2, 1]);
+	});
+
+	it("does not spend from a whole report with conflicting workspace scopes", () => {
+		const usage = report({ accountId, orgId });
+		const mixed = {
+			...usage,
+			metadata: { ...usage.metadata, accountId: undefined },
+			limits: usage.limits.map(limit =>
+				limit.id === "openai-codex:secondary"
+					? { ...limit, scope: { ...limit.scope, accountId: "other-workspace" } }
+					: limit,
+			),
+		};
+		const merged = overlayLiveResetCredits([mixed], [live(1, EMAIL, false)]);
+		expect(merged?.[0]?.resetCredits).toBeUndefined();
+		expect(planCodexResetRedemptions(input(merged)).actions).toEqual([]);
+	});
+
+	it("does not spend when several rows could own the report, even during live recovery", () => {
+		const merged = overlayLiveResetCredits([report({ accountId, orgId, email: undefined })], statuses, {
+			synthesizeActive: true,
+			nowMs: NOW,
+		});
+		expect(merged).toHaveLength(1);
+		expect(merged?.[0]?.resetCredits).toBeUndefined();
+		const plan = planCodexResetRedemptions(
+			input(merged, { identity: { accountId, orgId }, activeBlockUnblockAtMs: NOW + 2 * DAY }),
+		);
+		expect(plan.actions).toEqual([]);
+	});
+
+	it("still recovers from the uniquely active row when usage is missing", () => {
+		const merged = overlayLiveResetCredits(null, statuses, { synthesizeActive: true, nowMs: NOW });
+		const plan = planCodexResetRedemptions(
+			input(merged, { identity: { accountId, orgId }, activeBlockUnblockAtMs: NOW + 2 * DAY }),
+		);
+		expect(plan.actions).toMatchObject([
+			{ reason: "blocked-account", blockedWindows: ["weekly"], target: { credentialId: 2 } },
 		]);
 	});
 });

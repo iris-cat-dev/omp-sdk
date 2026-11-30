@@ -279,6 +279,12 @@ export const cfgCompactionReserveTokens = register({
 	default: undefined,
 });
 
+export const cfgCompactionSummaryMaxTokens = register({
+	id: "compaction.summaryMaxTokens",
+	type: "number",
+	default: undefined,
+});
+
 export const cfgCompactionKeepRecentTokens = register({
 	id: "compaction.keepRecentTokens",
 	type: "number",
@@ -389,6 +395,7 @@ export const cfgCompaction = combine({
 	thresholdPercent: cfgCompactionThresholdPercent,
 	thresholdTokens: cfgCompactionThresholdTokens,
 	reserveTokens: cfgCompactionReserveTokens,
+	summaryMaxTokens: cfgCompactionSummaryMaxTokens,
 	keepRecentTokens: cfgCompactionKeepRecentTokens,
 	midTurnEnabled: cfgCompactionMidTurnEnabled,
 	asyncEnabled: cfgCompactionAsyncEnabled,

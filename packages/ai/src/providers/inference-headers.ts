@@ -115,6 +115,8 @@ export function applyInferenceHeaders(headers: Record<string, string>, options: 
 	if (sessionId) {
 		if (options.protocol === "anthropic") {
 			setHeader(headers, "X-Claude-Code-Session-Id", sessionId);
+			// Copilot's messages proxy uses the CLI session id to find cached request data.
+			if (backend === "github-copilot") setHeaderIfAbsent(headers, "X-Client-Session-Id", sessionId);
 		} else if (options.protocol === "openai" && backend === "openai") {
 			setHeader(headers, "session_id", sessionId);
 			setHeader(headers, "x-client-request-id", sessionId);

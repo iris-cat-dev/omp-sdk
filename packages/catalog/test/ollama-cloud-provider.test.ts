@@ -83,13 +83,13 @@ describe("ollama-cloud provider support", () => {
 				if (body.model === "gpt-oss:120b") {
 					return new Response(
 						JSON.stringify({
-							capabilities: ["completion", "thinking", "vision"],
+							capabilities: ["completion", "thinking", "vision", "tools"],
 							model_info: { "gpt-oss.context_length": 262144 },
 						}),
 						{ status: 200, headers: { "Content-Type": "application/json" } },
 					);
 				}
-				return new Response(JSON.stringify({ capabilities: ["completion", "vision"] }), {
+				return new Response(JSON.stringify({ capabilities: { vision: true, tools: false } }), {
 					status: 200,
 					headers: { "Content-Type": "application/json" },
 				});
@@ -109,8 +109,10 @@ describe("ollama-cloud provider support", () => {
 		expect(gpt?.reasoning).toBe(true);
 		expect(gpt?.contextWindow).toBe(262144);
 		expect(gpt?.input).toEqual(["text", "image"]);
+		expect(gpt?.supportsTools).toBe(true);
 		expect(qwen?.name).toBe("Qwen 3 32B");
 		expect(qwen?.input).toEqual(["text", "image"]);
+		expect(qwen?.supportsTools).toBe(false);
 		expect(fetchMock).toHaveBeenCalledWith("https://ollama.com/api/tags", expect.objectContaining({ method: "GET" }));
 	});
 
@@ -236,6 +238,7 @@ describe("ollama-cloud provider support", () => {
 		expect(ids).toEqual(["model-a", "model-b"]);
 		const modelB = models?.find(m => m.id === "model-b");
 		expect(modelB?.input).toEqual(["text"]);
+		expect(modelB?.supportsTools).toBeUndefined();
 	});
 
 	test("falls back to bundled metadata when /api/show metadata is unavailable", async () => {

@@ -590,7 +590,7 @@ describe("isolated auto-learn capture", () => {
 		expect(requestBody).toContain("Automated capture prompt");
 		expect(requestBody).toContain("manage_skill");
 		expect(requestBody).not.toContain('"name":"learn"');
-		expect(requestBody).not.toContain('"name":"read"');
+		expect(requestBody).toContain('"name":"read"');
 		expect(sourceAgent.state.messages).toHaveLength(2);
 		const sourceAssistant = sourceAgent.state.messages.find(
 			(message): message is AssistantMessage => message.role === "assistant",
@@ -645,6 +645,111 @@ describe("isolated auto-learn capture", () => {
 		expect(captureMock.calls[0]?.options?.sessionId).toBe("capture-transport");
 		expect(resolvedAffinities).toEqual(["primary-affinity"]);
 		expect(captureMock.calls[0]?.options?.metadata).toEqual({ user_id: "account-primary" });
+		expect(captureMock.calls[0]?.options?.promptCacheKey).toBe("primary-affinity");
+	});
+
+	it("keeps the primary's wire tools without executing their callbacks", async () => {
+		const mock = createMockModel({
+			responses: [{ content: [{ type: "toolCall", name: "read", arguments: {} }] }, { content: ["Captured"] }],
+		});
+		const read = captureTool("read", "Read files");
+		let primaryCalls = 0;
+		read.execute = async () => {
+			primaryCalls++;
+			return { content: [{ type: "text", text: "Primary read result" }] };
+		};
+		read.intent = () => {
+			primaryCalls++;
+			return "read";
+		};
+		const learn = captureTool("learn", "Record a lesson");
+		const sourceAgent = new Agent({ initialState: { model: mock, tools: [read, learn] }, intentTracing: true });
+		const primaryContext = await sourceAgent.buildSideRequestContext([]);
+		const runCapture = createAutoLearnCaptureRunner({
+			sourceAgent,
+			primaryPromptCacheKey: () => "shared-task-key",
+			createSessionId: () => "capture-only",
+			captureTools: () => [learn],
+			createAgent: options => new Agent({ ...options, convertToLlm, intentTracing: true, streamFn: mock.stream }),
+		});
+
+		await runCapture("Need to learn.");
+
+		expect(mock.calls[0]?.context.tools).toEqual(primaryContext.tools);
+		expect(mock.calls[0]?.options?.promptCacheKey).toBe("shared-task-key");
+		expect(mock.calls[0]?.options?.sessionId).toBe("capture-only");
+		expect(mock.calls[1]?.context.messages).toContainEqual(
+			expect.objectContaining({ role: "toolResult", toolName: "read", isError: true }),
+		);
+		expect(primaryCalls).toBe(0);
+	});
+
+	it("snapshots declarations before resolving dynamic Umans headers and omits server-run search", async () => {
+		const mock = createMockModel({ responses: [{ content: ["Captured"] }] });
+		const read = captureTool("read", "Read files");
+		const search = captureTool("web_search", "Search the web");
+		const withdrawn = captureTool("grep", "Search local text");
+		const learn = captureTool("learn", "Record a lesson");
+		const headers = { "X-Umans-Websearch-Provider": "exa" };
+		const model = buildModel({
+			id: "claude-sonnet-4-5",
+			name: "Umans",
+			api: "anthropic-messages",
+			provider: "umans",
+			baseUrl: "https://api.umans.ai",
+			reasoning: false,
+			input: ["text"],
+			cost: mock.cost,
+			contextWindow: mock.contextWindow,
+			maxTokens: mock.maxTokens,
+		});
+		const sourceAgent = new Agent({
+			sentToolDefinitions: [withdrawn, search],
+			initialState: {
+				model,
+				tools: [read, search, learn],
+				messages: [
+					{
+						...storedAssistant("source"),
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+						requestControls: {
+							messageIndex: 0,
+							tools: {
+								declared: ["read", "web_search", "learn", "grep"],
+								deferred: [],
+								active: ["read", "learn"],
+							},
+						},
+					},
+				],
+			},
+		});
+		model.resolveHeaders = async () => {
+			sourceAgent.setTools([learn]);
+			return headers;
+		};
+		let requestHeaders: Model["headers"];
+		const runCapture = createAutoLearnCaptureRunner({
+			sourceAgent,
+			captureTools: () => [learn],
+			createAgent: options =>
+				new Agent({
+					...options,
+					convertToLlm,
+					streamFn: (requestModel, context, streamOptions) => {
+						requestHeaders = requestModel.headers;
+						return mock.stream(requestModel, context, streamOptions);
+					},
+				}),
+		});
+
+		await runCapture("Need to learn.");
+
+		expect(requestHeaders).toEqual(headers);
+		expect(mock.calls[0]?.context.tools?.map(tool => tool.name)).toEqual(["read", "learn"]);
+		expect(mock.calls[0]?.context.inactiveTools?.map(tool => tool.name)).toEqual(["grep"]);
 	});
 
 	it("aborts a blocked detached capture and closes its provider state", async () => {

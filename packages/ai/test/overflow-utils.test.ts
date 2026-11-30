@@ -274,6 +274,63 @@ describe("classify - token evidence arbitrates the status fallback across cause 
 	});
 });
 
+describe("structured context overflow codes", () => {
+	it.each(["context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded"])(
+		"classifies %s without overflow wording",
+		async code => {
+			const error = new AIError.ProviderHttpError("Upstream request rejected", 400, { code });
+			const finalized = await AIError.finalize(error, { api: "openai-responses" });
+			expect(finalized.status).toBe(400);
+			expect(
+				isContextOverflow({
+					stopReason: finalized.stopReason,
+					errorId: finalized.id,
+					errorStatus: finalized.status,
+					errorMessage: finalized.message,
+				}),
+			).toBe(true);
+		},
+	);
+
+	it("keeps a nested 413 overflow code out of payload rejection through finalization", async () => {
+		const error = new AIError.ProviderHttpError("Upstream rejected the request", 413, {
+			cause: Object.assign(new Error("Upstream request rejected"), { code: "context_window_exceeded" }),
+		});
+		const finalized = await AIError.finalize(error, { api: "openai-responses" });
+		const message = createErrorMessage(finalized.message);
+		message.errorStatus = finalized.status;
+		message.errorId = finalized.id;
+		expect(isContextOverflow(message)).toBe(true);
+		expect(isPayloadRejection(message)).toBe(false);
+	});
+
+	it.each([429, 402])("keeps a %i with an overflow code in the quota path", async httpStatus => {
+		const detail = "You have exceeded your usage limit for this billing period";
+		const code = "context_window_exceeded";
+		const error = new AIError.ProviderHttpError(detail, httpStatus, { code });
+		const cause = Object.assign(new Error(detail), { code });
+		const wrapper = new AIError.ProviderHttpError("Upstream request rejected", httpStatus, { cause });
+		for (const finalized of [
+			await AIError.finalize(error, { api: "openai-responses" }),
+			await AIError.finalize(wrapper, { api: "openai-responses" }),
+			await AIError.finalize(cause, {
+				api: "openai-responses",
+				capturedErrorResponse: { status: httpStatus },
+			}),
+		]) {
+			expect(finalized.status).toBe(httpStatus);
+			expect(AIError.is(finalized.id, AIError.Flag.ContextOverflow)).toBe(false);
+			expect(AIError.is(finalized.id, AIError.Flag.UsageLimit)).toBe(true);
+		}
+	});
+
+	it.each([429, 402])("does not reclassify the code quoted in a %i error body as overflow", httpStatus => {
+		const message = createErrorMessage(`HTTP ${httpStatus} rejected request (code=context_length_exceeded)`);
+		expect(isContextOverflow(message)).toBe(false);
+		expect(AIError.is(AIError.classifyMessage(message), AIError.Flag.ContextOverflow)).toBe(false);
+	});
+});
+
 describe("classifyMessage - final text clears the status-inferred payload bit (#9235 review)", () => {
 	it("drops the pre-body payload inference once formatting attaches a token-overflow body", () => {
 		const error = new AIError.OllamaApiError("HTTP 413 from http://localhost:11434/api/chat", 413);

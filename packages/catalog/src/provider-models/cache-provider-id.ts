@@ -76,7 +76,8 @@ export function resolveOllamaModelCacheProviderId(providerId: string, baseUrl?: 
 	} catch {
 		// Malformed URLs fall back during discovery, so share the default endpoint's cache.
 	}
-	return `${providerId}:ollama-models-v1:${runtime.hash(endpoint).toString(36)}`;
+	// v2 records explicit native tool capability; legacy rows cannot distinguish it from omission.
+	return `${providerId}:ollama-models-v2:${runtime.hash(endpoint).toString(36)}`;
 }
 
 /**

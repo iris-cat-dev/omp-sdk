@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import type { AgentMessage, SyntheticToolResultDetails } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
@@ -7,7 +7,7 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model, Usage } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { getPersistedSessionEntryId } from "@oh-my-pi/pi-coding-agent/session/turn-persistence";
 import {
@@ -135,6 +135,82 @@ describe("TurnRecovery replay-unsafe output classification", () => {
 	afterAll(() => {
 		authStorage.close();
 		tempDir.removeSync();
+	});
+
+	it("does not block a replacement store's healthy credential when an old request fails", async () => {
+		const auth = await AuthStorage.create(tempDir.join("retired-auth.db"));
+		try {
+			const fallback = getBundledModel("openai", "gpt-4o-mini");
+			if (!fallback) throw new Error("Expected bundled OpenAI model");
+			await auth.credentials.set(fallback.provider, { type: "api_key", key: "retired-key" });
+			const retired = await auth.keys.getWithCredential(fallback.provider, "test-session", { modelId: fallback.id });
+			expect(retired?.credentialId).toBeDefined();
+			const replacement = await SqliteAuthCredentialStore.open(tempDir.join("replacement-auth.db"));
+			await auth.replaceStore(replacement);
+			await auth.credentials.set(fallback.provider, { type: "api_key", key: "replacement-key" });
+			const current = await auth.keys.getWithCredential(fallback.provider, "test-session", { modelId: fallback.id });
+			expect(current?.credentialId).toBe(retired?.credentialId);
+			const registry = new ModelRegistry(auth, tempDir.join("models.yml"), { settings: Settings.isolated() });
+			const recovery = new TurnRecovery(createHost(fallback, registry));
+			const errorMessage = "429 usage_limit_reached: Your monthly quota is exhausted. Retry after 3600 seconds.";
+			await recovery.recordUsageLimitOutcome({
+				...makeMessage([], fallback),
+				errorMessage,
+				errorStatus: 429,
+				credentialId: retired?.credentialId,
+				credentialStoreEpoch: retired?.credentialStoreEpoch,
+			});
+			expect(await auth.keys.get(fallback.provider, "test-session", { modelId: fallback.id })).toBe(
+				"replacement-key",
+			);
+			await recovery.recordUsageLimitOutcome({
+				...makeMessage([], fallback),
+				errorMessage,
+				errorStatus: 429,
+				credentialId: current?.credentialId,
+				credentialStoreEpoch: current?.credentialStoreEpoch,
+			});
+			expect(
+				replacement.getCredentialBlock(current!.credentialId!, `${fallback.provider}:api_key`, ""),
+			).toBeGreaterThan(Date.now());
+		} finally {
+			auth.close();
+		}
+	});
+
+	it("does not apply an old model's quota deadline after a switch during reset eligibility", async () => {
+		const fallback = getBundledModel("openai", "gpt-4o-mini");
+		if (!fallback) throw new Error("Expected bundled fallback model");
+		let active: Model = model;
+		const host = createHost(model, modelRegistry);
+		const started = Promise.withResolvers<void>();
+		const eligibility = Promise.withResolvers<{ restored: boolean }>();
+		host.model = () => active;
+		host.maybeAutoRedeemReset = () => {
+			started.resolve();
+			return eligibility.promise;
+		};
+		host.settings = Settings.isolated({ "retry.maxDelayMs": 1_000, "retry.baseDelayMs": 1 });
+		const schedules = vi.fn();
+		host.scheduleAgentContinue = schedules;
+		const recovery = new TurnRecovery(host);
+		const message: AssistantMessage = {
+			...makeMessage([], model),
+			errorStatus: 429,
+			errorMessage: "429 usage_limit_reached: Your 5-hour quota is exhausted. Retry after 3600 seconds.",
+		};
+		try {
+			await recovery.recordUsageLimitOutcome(message);
+			const retry = recovery.handleRetryableError(message, { allowModelFallback: false });
+			await Promise.race([started.promise, retry]);
+			active = fallback;
+			eligibility.resolve({ restored: false });
+			expect(await retry).toBe(true);
+			expect(schedules).toHaveBeenCalledTimes(1);
+		} finally {
+			eligibility.resolve({ restored: false });
+			recovery.abortRetry();
+		}
 	});
 
 	it("rolls back a usage fallback cancelled during model reconciliation", async () => {

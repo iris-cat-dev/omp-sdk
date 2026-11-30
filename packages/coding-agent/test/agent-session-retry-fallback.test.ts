@@ -3545,79 +3545,86 @@ describe("AgentSession retry fallback", () => {
 	it.each([
 		"400 invalid_request_error: messages.1.content.5: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified",
 		"400 invalid_request_error: compaction_content_mismatch: prompt is too long; quota exceeded",
-	])("surfaces Anthropic signed-content rejections without retry, fallback, or compaction: %s", async immutableThinkingError => {
-		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
-		const fallbackModel = getBundledModel("anthropic", "claude-opus-4-5");
-		if (!primaryModel || !fallbackModel) {
-			throw new Error("Expected bundled Anthropic test models to exist");
-		}
-
-		const mock = createMockModel();
-		const requestedModels: string[] = [];
-		const fallbackAppliedEvents: Array<Extract<AgentSessionEvent, { type: "retry_fallback_applied" }>> = [];
-		let requestCount = 0;
-		const agent = new Agent({
-			getApiKey: model => `${model.provider}-test-key`,
-			initialState: {
-				model: primaryModel,
-				systemPrompt: ["Test"],
-				tools: [],
-				messages: [],
-			},
-			streamFn: (model, context, options) => {
-				requestCount++;
-				requestedModels.push(`${model.provider}/${model.id}`);
-				if (requestCount === 1) {
-					mock.push({
-						content: [
-							{ type: "thinking", thinking: "Signed Sonnet reasoning.", thinkingSignature: "sonnet-signature" },
-							"Seeded turn",
-						],
-					});
-				} else {
-					mock.push({ throw: immutableThinkingError });
-				}
-				return mock.stream(model, context, options);
-			},
-		});
-
-		const settings = Settings.isolated({
-			"compaction.enabled": true,
-			"retry.fallbackChains": {
-				"anthropic/*": [`${fallbackModel.provider}/${fallbackModel.id}`],
-			},
-		});
-
-		session = new AgentSession({
-			agent,
-			sessionManager: SessionManager.inMemory(),
-			settings,
-			modelRegistry,
-		});
-		const { retryStartEvents } = trackRetryEvents(session);
-		session.subscribe(event => {
-			if (event.type === "retry_fallback_applied") {
-				fallbackAppliedEvents.push(event);
+	])(
+		"surfaces Anthropic signed-content rejections without retry, fallback, or compaction: %s",
+		async immutableThinkingError => {
+			const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
+			const fallbackModel = getBundledModel("anthropic", "claude-opus-4-5");
+			if (!primaryModel || !fallbackModel) {
+				throw new Error("Expected bundled Anthropic test models to exist");
 			}
-		});
 
-		await session.prompt("Seed signed thinking");
-		await session.waitForIdle();
-		await session.prompt("Continue");
-		await session.waitForIdle();
+			const mock = createMockModel();
+			const requestedModels: string[] = [];
+			const fallbackAppliedEvents: Array<Extract<AgentSessionEvent, { type: "retry_fallback_applied" }>> = [];
+			let requestCount = 0;
+			const agent = new Agent({
+				getApiKey: model => `${model.provider}-test-key`,
+				initialState: {
+					model: primaryModel,
+					systemPrompt: ["Test"],
+					tools: [],
+					messages: [],
+				},
+				streamFn: (model, context, options) => {
+					requestCount++;
+					requestedModels.push(`${model.provider}/${model.id}`);
+					if (requestCount === 1) {
+						mock.push({
+							content: [
+								{
+									type: "thinking",
+									thinking: "Signed Sonnet reasoning.",
+									thinkingSignature: "sonnet-signature",
+								},
+								"Seeded turn",
+							],
+						});
+					} else {
+						mock.push({ throw: immutableThinkingError });
+					}
+					return mock.stream(model, context, options);
+				},
+			});
 
-		expect(requestedModels).toEqual([
-			`${primaryModel.provider}/${primaryModel.id}`,
-			`${primaryModel.provider}/${primaryModel.id}`,
-		]);
-		expect(fallbackAppliedEvents).toEqual([]);
-		expect(retryStartEvents).toEqual([]);
-		expect(session.model?.id).toBe(primaryModel.id);
-		expect(getLastAssistantMessage(session)).toMatchObject({
-			stopReason: "error",
-			errorMessage: immutableThinkingError,
-		});
-	});
+			const settings = Settings.isolated({
+				"compaction.enabled": true,
+				"retry.fallbackChains": {
+					"anthropic/*": [`${fallbackModel.provider}/${fallbackModel.id}`],
+				},
+			});
+
+			session = new AgentSession({
+				agent,
+				sessionManager: SessionManager.inMemory(),
+				settings,
+				modelRegistry,
+			});
+			const { retryStartEvents } = trackRetryEvents(session);
+			session.subscribe(event => {
+				if (event.type === "retry_fallback_applied") {
+					fallbackAppliedEvents.push(event);
+				}
+			});
+
+			await session.prompt("Seed signed thinking");
+			await session.waitForIdle();
+			await session.prompt("Continue");
+			await session.waitForIdle();
+
+			expect(requestedModels).toEqual([
+				`${primaryModel.provider}/${primaryModel.id}`,
+				`${primaryModel.provider}/${primaryModel.id}`,
+			]);
+			expect(fallbackAppliedEvents).toEqual([]);
+			expect(retryStartEvents).toEqual([]);
+			expect(session.model?.id).toBe(primaryModel.id);
+			expect(getLastAssistantMessage(session)).toMatchObject({
+				stopReason: "error",
+				errorMessage: immutableThinkingError,
+			});
+		},
+	);
 
 	it("keeps signed Anthropic thinking on its source model during transient retry", async () => {
 		const primaryModel = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -7340,7 +7347,10 @@ describe("AgentSession retry fallback", () => {
 		// Cold cache: no discovery row exists, so the provider contributes no
 		// models and its discovery state is `idle` (pending) at construction —
 		// the exact state that made valid selectors look unknown (#10048).
-		const coldRegistry = new ModelRegistry(authStorage, modelsConfigPath);
+		const coldRegistry = new ModelRegistry(authStorage, modelsConfigPath, {
+			cacheDbPath: path.join(tempDir.path(), "cold-discovery-models.db"),
+		});
+		expect(coldRegistry.getError()).toBeUndefined();
 		expect(coldRegistry.isProviderDiscoveryPending("litellm")).toBe(true);
 		expect(coldRegistry.find("litellm", "Qwen3.8-27B")).toBeUndefined();
 
@@ -7395,7 +7405,10 @@ describe("AgentSession retry fallback", () => {
 		);
 		const descriptorAuthStorage = await AuthStorage.create(path.join(tempDir.path(), "descriptor-auth.db"));
 		try {
-			const coldRegistry = new ModelRegistry(descriptorAuthStorage, modelsConfigPath);
+			const coldRegistry = new ModelRegistry(descriptorAuthStorage, modelsConfigPath, {
+				cacheDbPath: path.join(tempDir.path(), "cold-descriptor-models.db"),
+			});
+			expect(coldRegistry.getError()).toBeUndefined();
 			expect(coldRegistry.find("litellm", "Qwen3.8-27B")).toBeUndefined();
 			expect(coldRegistry.isProviderDiscoveryPending("litellm")).toBe(true);
 
