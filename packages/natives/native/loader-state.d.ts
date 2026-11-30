@@ -43,6 +43,7 @@ export interface ResolveLoaderCandidatesInput {
 	addonFilenames: string[];
 	isCompiledBinary: boolean;
 	stageFromNodeModules?: boolean;
+	isolatedDesktopAddon?: boolean;
 	nativeDir: string;
 	leafPackageDir?: string | null;
 	execDir: string;

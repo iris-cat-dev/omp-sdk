@@ -412,6 +412,8 @@ export async function stageNodeSdk(
 					buildMode,
 				};
 			}
+			const isolatedDesktopAddon = buildTarget === "desktop" && manifest.name === "@oh-my-pi/pi-natives";
+			if (isolatedDesktopAddon) manifest.ompDesktopSdkAddon = true;
 			if (!compatible(manifest.os, target.platform) || !compatible(manifest.cpu, target.arch))
 				throw new Error(`SDK dependency ${manifest.name} does not support ${target.platform}-${target.arch}`);
 			const dependencies = {};
@@ -431,14 +433,8 @@ export async function stageNodeSdk(
 				// Only the SDK builder may classify an edge as an optional capability.
 				// Unknown imports and ordinary optional native peers retain their graph.
 				if (excludedPackages.has(name)) continue;
-				// The native loader prefers platform leaves to its local addon. Shipping
-				// a full leaf here would silently defeat Desktop's isolated feature set.
-				if (
-					buildTarget === "desktop" &&
-					manifest.name === "@oh-my-pi/pi-natives" &&
-					name.startsWith("@oh-my-pi/pi-natives-")
-				)
-					continue;
+				// The Desktop SDK always loads the isolated addon staged next to its wrapper.
+				if (isolatedDesktopAddon && name.startsWith("@oh-my-pi/pi-natives-")) continue;
 				const optional =
 					(runtimeScope?.optionalDependencies ?? []).includes(name) ||
 					Object.hasOwn(manifest.optionalDependencies ?? {}, name) ||

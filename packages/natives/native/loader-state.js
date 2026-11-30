@@ -151,6 +151,7 @@ export function shouldStageNodeModulesAddon({ platform, isCompiledBinary, native
  *   addonFilenames: string[];
  *   isCompiledBinary: boolean;
  *   stageFromNodeModules?: boolean;
+ *   isolatedDesktopAddon?: boolean;
  *   nativeDir: string;
  *   leafPackageDir?: string | null;
  *   execDir: string;
@@ -163,12 +164,16 @@ export function resolveLoaderCandidates({
 	addonFilenames,
 	isCompiledBinary,
 	stageFromNodeModules = false,
+	isolatedDesktopAddon = false,
 	nativeDir,
 	leafPackageDir = null,
 	execDir,
 	versionedDir,
 	userDataDir,
 }) {
+	if (isolatedDesktopAddon) {
+		return stageFromNodeModules ? [] : addonFilenames.map(filename => path.join(nativeDir, filename));
+	}
 	const baseReleaseCandidates = addonFilenames.flatMap(filename => [
 		path.join(nativeDir, filename),
 		path.join(execDir, filename),
@@ -867,20 +872,18 @@ export function initLoaderContext(overrides = {}) {
 			? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "omp")
 			: path.join(os.homedir(), ".local", "bin");
 
+	const isolatedDesktopAddon = packageJson.ompDesktopSdkAddon === true;
 	const isCompiledBinary =
-		overrides.isCompiledBinary ??
-		detectCompiledBinary({
-			embeddedAddon,
-			env: process.env,
-			importMetaUrl: import.meta.url,
-		});
+		!isolatedDesktopAddon &&
+		(overrides.isCompiledBinary ??
+			detectCompiledBinary({ embeddedAddon, env: process.env, importMetaUrl: import.meta.url }));
 	const normalizedNativeDir = platform === "win32" ? nativeDir.toLowerCase() : nativeDir;
 	const isWorkspaceLoad =
 		!isCompiledBinary &&
 		!normalizedNativeDir.includes("\\node_modules\\") &&
 		!normalizedNativeDir.includes("/node_modules/");
 	const leafPackageDir =
-		isCompiledBinary || isWorkspaceLoad
+		isolatedDesktopAddon || isCompiledBinary || isWorkspaceLoad
 			? null
 			: overrides.leafPackageDir === undefined
 				? resolveLeafPackageDir(platformTag)
@@ -899,6 +902,7 @@ export function initLoaderContext(overrides = {}) {
 		addonFilenames,
 		isCompiledBinary,
 		stageFromNodeModules,
+		isolatedDesktopAddon,
 		nativeDir,
 		leafPackageDir,
 		execDir,

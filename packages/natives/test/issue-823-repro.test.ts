@@ -143,6 +143,22 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 		expect(candidates.indexOf(leafBaseline)).toBeLessThan(candidates.indexOf(coreBaseline));
 	});
 
+	it("keeps packaged Desktop loads inside their staged native directory even when a platform leaf is visible", () => {
+		const nativeDir = path.resolve("SDK/node_modules/@oh-my-pi/pi-natives/native");
+		const filename = "pi_natives.darwin-arm64.node";
+		const input = {
+			addonFilenames: [filename],
+			isCompiledBinary: false,
+			isolatedDesktopAddon: true,
+			nativeDir,
+			leafPackageDir: path.resolve("node_modules/@oh-my-pi/pi-natives-darwin-arm64"),
+			execDir: path.resolve("bin"),
+			versionedDir: path.resolve("cache"),
+			userDataDir: path.resolve("user"),
+		};
+		expect(resolveLoaderCandidates(input)).toEqual([path.join(nativeDir, filename)]);
+	});
+
 	it("keeps the development candidate list unchanged when no leaf package is installed", () => {
 		const nativeDir = "/repo/packages/natives/native";
 		const execDir = "/usr/bin";

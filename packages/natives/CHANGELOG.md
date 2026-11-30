@@ -17,6 +17,7 @@
 - Fixed Windows installed addons reusing an older same-version native cache; immutable content-identified staging now loads the supplied build while running processes retain their old DLLs, and rejects corrupt staged entries without falling back to stale binaries.
 - Fixed cancellation leaving native trace commands running after the real run ended; active commands now emit their own signal-status `CmdEnd` before `RunEnd`, including nested functions and loops.
 - Fixed native addon package loading under Node.js and Electron.
+- Packaged Desktop SDKs load only their own isolated native addon, even inside a checkout that has a platform leaf for the same package version.
 - Fixed Windows Desktop addon builds failing with `EPERM` during temporary-directory cleanup by validating the installed addon instead of loading the temporary DLL.
 - Fixed background Windows Git operations and native CPU probing opening console windows.
 
