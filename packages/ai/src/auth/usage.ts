@@ -134,6 +134,7 @@ export class UsageService implements UsageApi {
 
 	/** Whether OAuth usage can be fetched via a provider or the store hook. */
 	canFetchOAuthUsage(provider: Provider): boolean {
+		if (AIError.isProviderAccessRetired(provider)) return false;
 		return this.providerFor(provider) !== undefined || this.#deps.store.getUsageReport !== undefined;
 	}
 
@@ -145,6 +146,7 @@ export class UsageService implements UsageApi {
 	 * providers without a usage API) — the latter never warrants a usage row.
 	 */
 	providerFor(provider: Provider): UsageProvider | undefined {
+		if (AIError.isProviderAccessRetired(provider)) return undefined;
 		return this.#runtimeUsageProviderOverrides.get(provider)?.provider ?? this.#deps.usageProviders(provider);
 	}
 
@@ -276,11 +278,13 @@ export class UsageService implements UsageApi {
 			const previousReport = this.#deps.cache.getStale<UsageReport | null>(
 				this.#deps.cache.reportKey(request),
 			)?.value;
-			const report = await withProxyProvider(request.provider, () => providerImpl.fetchUsage(params, {
-				fetch: wrapFetchForProxy(this.fetch, request.provider),
-				logger: this.logger,
-				...(previousReport ? { previousReport } : {}),
-			}));
+			const report = await withProxyProvider(request.provider, () =>
+				providerImpl.fetchUsage(params, {
+					fetch: wrapFetchForProxy(this.fetch, request.provider),
+					logger: this.logger,
+					...(previousReport ? { previousReport } : {}),
+				}),
+			);
 			// Attribute the report to the credential's organization. The orgId and
 			// orgName fallbacks apply independently: Claude's usage endpoint stamps
 			// orgId from the `anthropic-organization-id` response header but never
@@ -670,6 +674,7 @@ export class UsageService implements UsageApi {
 		credential: AuthCredential,
 		options?: { baseUrl?: string; timeoutMs?: number; signal?: AbortSignal },
 	): Promise<UsageReport | null> {
+		if (AIError.isProviderAccessRetired(provider)) return null;
 		// Store-level hook (e.g. `RemoteAuthCredentialStore`) is authoritative
 		// when present for OAuth: the broker already aggregates usage from a
 		// less-throttled IP, and falling back to the local per-credential fetch
@@ -760,6 +765,8 @@ export class UsageService implements UsageApi {
 
 	/** Fetch all providers’ current usage reports, sharing concurrent polls. */
 	async reports(options?: UsageReportsOptions): Promise<UsageReport[] | null> {
+		const provider = options?.provider;
+		if (provider !== undefined && AIError.isProviderAccessRetired(provider)) return [];
 		// The broker owns its providers' reports; runtime providers registered
 		// only in this process still need local per-credential probes.
 		const storeOverride = this.#deps.store.fetchUsageReports?.bind(this.#deps.store);
@@ -781,9 +788,12 @@ export class UsageService implements UsageApi {
 			}
 			const fetched = await raceSignal(shared, options?.signal, "usage fetch aborted");
 			const reports =
-				fetched && options?.provider !== undefined
-					? fetched.filter(report => report.provider === options.provider)
-					: fetched;
+				fetched &&
+				fetched.filter(
+					report =>
+						!AIError.isProviderAccessRetired(report.provider) &&
+						(provider === undefined || report.provider === provider),
+				);
 			if (reports) this.#deps.blocks.reconcileReports(reports);
 			if (!reports || this.#runtimeUsageProviderOverrides.size === 0) return reports;
 

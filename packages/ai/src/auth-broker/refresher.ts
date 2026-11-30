@@ -12,6 +12,7 @@
  */
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import type { AuthStorage } from "../auth-storage";
+import { isProviderAccessRetired } from "../error/auth";
 import { isDefinitiveOAuthFailure } from "../error/auth-classify";
 import { DEFAULT_REFRESH_INTERVAL_MS, DEFAULT_REFRESH_SKEW_MS } from "./types";
 
@@ -92,7 +93,7 @@ export class AuthBrokerRefresher {
 			const deadline = now + this.#refreshSkewMs;
 			const targets: number[] = [];
 			for (const entry of snapshot.credentials) {
-				if (entry.credential.type !== "oauth") continue;
+				if (entry.credential.type !== "oauth" || isProviderAccessRetired(entry.provider)) continue;
 				const expires = entry.credential.expires;
 				if (typeof expires !== "number" || !Number.isFinite(expires)) continue;
 				if (expires > deadline) continue;

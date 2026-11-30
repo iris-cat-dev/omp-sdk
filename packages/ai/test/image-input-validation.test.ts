@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { ValidationError } from "@oh-my-pi/pi-ai/error";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { Api, FetchImpl, Model } from "@oh-my-pi/pi-catalog/types";
-import { generateAntigravityImage } from "../src/images/google-antigravity";
+import { generateGeminiCliImage } from "../src/images/google-gemini-cli";
 import { generateGoogleImage } from "../src/images/google-generative-ai";
 import { generateOpenAIImage } from "../src/images/openai-images";
 import { generateHostedImage } from "../src/images/openai-hosted";
@@ -14,7 +14,7 @@ const PADDED_IMAGE_DATA = IMAGE_BYTES.toString("base64");
 const UNPADDED_IMAGE_DATA = PADDED_IMAGE_DATA.replace(/=+$/, "");
 const DATA_URL_PREFIX = "data:image/png;base64,";
 const API_KEY = "image-input-validation-test-key";
-const ANTIGRAVITY_KEY = JSON.stringify({ token: "image-token", projectId: "test-project" });
+const GEMINI_CLI_KEY = JSON.stringify({ token: "image-token", projectId: "test-project" });
 
 function imageModel(provider: string, id: string, api: Api, baseUrl: string): Model<Api> {
 	return buildModel({
@@ -48,11 +48,11 @@ const geminiModel = imageModel(
 	"google-generative-ai",
 	"https://google.test/v1beta",
 );
-const antigravityModel = imageModel(
-	"google-antigravity",
+const geminiCliModel = imageModel(
+	"google-gemini-cli",
 	"gemini-3-pro-image",
 	"google-gemini-cli",
-	"https://antigravity.test",
+	"https://cloudcode-pa.googleapis.com",
 );
 
 interface FetchCall {
@@ -160,13 +160,13 @@ const clients: ImageClientCase[] = [
 		},
 	},
 	{
-		name: "Antigravity inlineData",
+		name: "Gemini CLI inlineData",
 		dataUrl: false,
 		invoke: (input, fetch) =>
-			generateAntigravityImage(
-				antigravityModel,
+			generateGeminiCliImage(
+				geminiCliModel,
 				{ prompt: "edit the image", inputImages: [input] },
-				{ apiKey: ANTIGRAVITY_KEY, fetch },
+				{ apiKey: GEMINI_CLI_KEY, fetch },
 			),
 		imageRequest: calls => calls.find(call => call.url.includes(":streamGenerateContent")),
 		assertPayload: (call, input) => {
@@ -280,17 +280,4 @@ it("delivers legal MIME punctuation and image bytes intact through hosted provid
 	const consumed = await fetch(new URL(imageUrl));
 	expect(consumed.headers.get("content-type")).toBe(input.mimeType);
 	expect(Buffer.from(await consumed.arrayBuffer())).toEqual(IMAGE_BYTES);
-});
-
-it("does not tag Antigravity image requests with the requestType that draws false 429 quota errors", async () => {
-	const calls: FetchCall[] = [];
-	await generateAntigravityImage(
-		antigravityModel,
-		{ prompt: "draw a cat" },
-		{ apiKey: ANTIGRAVITY_KEY, fetch: createFetch(calls) },
-	);
-	const call = calls.find(item => item.url.includes(":streamGenerateContent"));
-	if (!call) throw new Error("Expected the Antigravity image request");
-	const body = jsonBody(call);
-	expect(body !== null && typeof body === "object" && "requestType" in body).toBe(false);
 });

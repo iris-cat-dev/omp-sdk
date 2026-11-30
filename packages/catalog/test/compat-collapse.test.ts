@@ -27,10 +27,6 @@ import {
 	resolveWireModelId,
 } from "@oh-my-pi/pi-catalog/model-thinking";
 import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import {
-	googleAntigravityModelManagerOptions,
-	googleGeminiCliModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/google";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 
 function requireReviewedTable(provider: string): VariantCollapseTable {
@@ -254,13 +250,9 @@ describe("collapseVariants with a reviewed table", () => {
 		expect(out[0]?.thinking?.effortRouting?.minimal).toBe("gemini-3.7-flash-low");
 	});
 
-	it("bundles only the routed gemini-3.7-flash model after generation (#10016)", () => {
-		const models = getBundledModels("google-antigravity");
-		expect(models.some(model => model.id === "gemini-3.7-flash-tiered")).toBe(false);
-
-		const flash = getBundledModel("google-antigravity", "gemini-3.7-flash");
-		expect(flash?.thinking?.effortRouting?.minimal).toBe("gemini-3.7-flash-low");
-		expect(flash ? mapEffortToGoogleThinkingLevel(Effort.Minimal, flash) : undefined).toBe("LOW");
+	it("omits the retired Antigravity roster while retaining the separate Gemini CLI catalog", () => {
+		expect(getBundledModels("google-antigravity")).toEqual([]);
+		expect(getBundledModel("google-gemini-cli", "gemini-3.1-pro-preview")?.api).toBe("google-gemini-cli");
 	});
 
 	it("instantiates the gemini-{rev}-flash template for a generation no reviewed entry names", () => {
@@ -1663,39 +1655,6 @@ describe("antigravity discovery collapsing", () => {
 		expect(bodies).toEqual([{ project: "p-1" }, {}]);
 	});
 
-	it("discovers Gemini models through Antigravity before provisioning Cloud Code Assist", async () => {
-		const requestedUrls: string[] = [];
-		const geminiCliFetcher = Object.assign(
-			(input: string | URL | Request, _init?: RequestInit) => {
-				const url = String(input);
-				requestedUrls.push(url);
-				if (!url.startsWith(ANTIGRAVITY_PRIMARY_ENDPOINT)) {
-					return Promise.resolve(new Response("Forbidden", { status: 403 }));
-				}
-				return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
-			},
-			{ preconnect: fetch.preconnect },
-		);
-		const options = googleGeminiCliModelManagerOptions({
-			oauthToken: "t",
-			endpoint: "https://cca.test",
-			fetch: geminiCliFetcher,
-		});
-		const models = await options.fetchDynamicModels?.();
-
-		expect(requestedUrls).toContain(`${ANTIGRAVITY_PRIMARY_ENDPOINT}/v1internal:fetchAvailableModels`);
-		expect(models?.some(m => m.id === "claude-sonnet-4-6")).toBe(false);
-		expect(models?.every(m => m.baseUrl === "https://cca.test")).toBe(true);
-		const flash = models?.find(m => m.id === "gemini-3.5-flash");
-		expect(flash?.provider).toBe("google-gemini-cli");
-		expect(flash?.requestModelId).toBe("gemini-3.5-flash-extra-low");
-		expect(flash?.thinking?.effortRouting?.off).toBe("gemini-3.5-flash-extra-low");
-		const flash37 = models?.find(m => m.id === "gemini-3.7-flash");
-		expect(flash37?.requestModelId).toBe("gemini-3.7-flash-low");
-		expect(flash37?.thinking?.requiresEffort).toBe(true);
-		expect(flash37?.thinking?.effortRouting?.[Effort.High]).toBe("gemini-3.7-flash-high");
-	});
-
 	it("uses the primary daily endpoint by default", async () => {
 		const requestedUrls: string[] = [];
 		const defaultFetcher = Object.assign(
@@ -1749,139 +1708,6 @@ describe("antigravity discovery collapsing", () => {
 
 		expect(models?.some(model => model.id.includes("argon"))).toBe(false);
 		expect(models?.some(model => model.id === "gemini-3.1-flash-lite")).toBe(true);
-	});
-
-	it("drops bundled rows the account roster does not serve, and keeps them when discovery fails", async () => {
-		const roster = {
-			models: {
-				"claude-sonnet-4-6": { displayName: "Claude Sonnet 4.6", supportsThinking: true, maxTokens: 250_000 },
-				"gemini-3.1-pro-low": { displayName: "Gemini 3.1 Pro (Low)", supportsThinking: true },
-			},
-		};
-		const resolve = async (discovery: () => Response) => {
-			const dir = await fs.mkdtemp(path.join(os.tmpdir(), "antigravity-roster-"));
-			const fetcher = Object.assign(
-				(input: string | URL | Request, _init?: RequestInit) =>
-					Promise.resolve(
-						String(input).includes(":fetchAvailableModels") ? discovery() : new Response("version: 2.19.1\n"),
-					),
-				{ preconnect: fetch.preconnect },
-			);
-			const options = googleAntigravityModelManagerOptions({
-				resolveAccounts: async () => [{ accessToken: "t" }],
-				fetch: fetcher,
-			});
-			const result = await resolveProviderModels({ ...options, cacheDbPath: path.join(dir, "models.db") }, "online");
-			return result.models.map(m => m.id);
-		};
-
-		// Bundled Claude 5.5 rows 404 on accounts whose roster omits them (#14328).
-		const served = await resolve(() => Response.json(roster));
-		expect(served).toContain("claude-sonnet-4-6");
-		expect(served).toContain("gemini-3.1-pro");
-		expect(served).not.toContain("claude-sonnet-5-5");
-		expect(served).not.toContain("claude-opus-5-5");
-		// Image SKUs are not chat rows and stay available to the image role.
-		expect(served).toContain("gemini-3-pro-image");
-
-		const unreachable = await resolve(() => new Response("Forbidden", { status: 403 }));
-		expect(unreachable).toContain("claude-sonnet-5-5");
-		expect(unreachable).toContain("claude-opus-5-5");
-	});
-
-	it("drops the retired Gemini 3.5 Flash family and its recycled alias from the Antigravity roster", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "antigravity-retired-flash-"));
-		const flash = { supportsThinking: true, supportsImages: true, maxTokens: 1_048_576, maxOutputTokens: 65_536 };
-		const fetcher = Object.assign(
-			(input: string | URL | Request, _init?: RequestInit) =>
-				Promise.resolve(
-					String(input).includes(":fetchAvailableModels")
-						? Response.json({
-								models: {
-									"gemini-3-flash": { displayName: "Gemini 3 Flash", ...flash },
-									"gemini-3-flash-agent": { displayName: "Gemini 3.5 Flash (High)", ...flash },
-									"gemini-3.5-flash-extra-low": { displayName: "Gemini 3.5 Flash (Low)", ...flash },
-									"gemini-3.5-flash-low": { displayName: "Gemini 3.5 Flash (Medium)", ...flash },
-									"gemini-3.5-flash-lite": { displayName: "Gemini 3.5 Flash Lite", ...flash },
-									"gemini-3.7-flash-low": { displayName: "Gemini 3.7 Flash (Low)", ...flash },
-									"gemini-3.7-flash-medium": { displayName: "Gemini 3.7 Flash (Medium)", ...flash },
-									"gemini-3.7-flash-high": { displayName: "Gemini 3.7 Flash (High)", ...flash },
-								},
-							})
-						: new Response("version: 2.19.1\n"),
-				),
-			{ preconnect: fetch.preconnect },
-		);
-		const options = googleAntigravityModelManagerOptions({
-			resolveAccounts: async () => [{ accessToken: "t" }],
-			fetch: fetcher,
-		});
-		const result = await resolveProviderModels({ ...options, cacheDbPath: path.join(dir, "models.db") }, "online");
-		const ids = result.models.map(m => m.id);
-
-		expect(ids).not.toContain("gemini-3.5-flash");
-		expect(ids).not.toContain("gemini-3-flash");
-		expect(ids).toContain("gemini-3.5-flash-lite");
-		expect(ids).toContain("gemini-3.7-flash");
-	});
-
-	it("skips rejected Antigravity accounts while installing the healthy sibling's roster", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "antigravity-rejected-roster-"));
-		const fetcher = Object.assign(
-			(input: string | URL | Request, init?: RequestInit) => {
-				if (!String(input).includes(":fetchAvailableModels"))
-					return Promise.resolve(new Response("version: 2.19.1\n"));
-				const token = new Headers(init?.headers).get("Authorization");
-				if (token === "Bearer revoked") return Promise.resolve(new Response("Unauthorized", { status: 401 }));
-				if (token === "Bearer forbidden") return Promise.resolve(new Response("Forbidden", { status: 403 }));
-				return Promise.resolve(
-					Response.json({
-						models: { "claude-opus-5-5-low": { displayName: "Claude Opus 5.5", supportsThinking: true } },
-					}),
-				);
-			},
-			{ preconnect: fetch.preconnect },
-		);
-		const options = googleAntigravityModelManagerOptions({
-			resolveAccounts: async () => [
-				{ accessToken: "revoked", accountKey: "revoked@example.com" },
-				{ accessToken: "forbidden", accountKey: "forbidden@example.com" },
-				{ accessToken: "healthy", accountKey: "healthy@example.com" },
-			],
-			endpoint: "https://cca.test",
-			fetch: fetcher,
-		});
-		const result = await resolveProviderModels({ ...options, cacheDbPath: path.join(dir, "models.db") }, "online");
-		expect(result.models.find(model => model.id === "claude-opus-5-5")?.accountAccess).toEqual({
-			"healthy@example.com": {},
-		});
-		expect(result.models.some(model => model.id === "claude-sonnet-5-5")).toBe(false);
-	});
-
-	it("keeps the previous Antigravity catalog when a sibling fetch fails transiently", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "antigravity-transient-roster-"));
-		const fetcher = Object.assign(
-			(input: string | URL | Request, init?: RequestInit) => {
-				if (!String(input).includes(":fetchAvailableModels"))
-					return Promise.resolve(new Response("version: 2.19.1\n"));
-				if (new Headers(init?.headers).get("Authorization") === "Bearer unavailable") {
-					return Promise.resolve(
-						new Response("Unavailable", { status: String(input).includes(".sandbox.") ? 503 : 401 }),
-					);
-				}
-				return Promise.resolve(Response.json({ models: { "gemini-3.1-pro-low": { supportsThinking: true } } }));
-			},
-			{ preconnect: fetch.preconnect },
-		);
-		const options = googleAntigravityModelManagerOptions({
-			resolveAccounts: async () => [
-				{ accessToken: "unavailable", accountKey: "unavailable@example.com" },
-				{ accessToken: "healthy", accountKey: "healthy@example.com" },
-			],
-			fetch: fetcher,
-		});
-		const result = await resolveProviderModels({ ...options, cacheDbPath: path.join(dir, "models.db") }, "online");
-		expect(result.models.some(model => model.id === "claude-opus-5-5")).toBe(true);
 	});
 });
 

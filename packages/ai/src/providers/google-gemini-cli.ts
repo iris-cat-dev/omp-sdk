@@ -490,6 +490,7 @@ export const streamGoogleGeminiCli: StreamFunction<"google-gemini-cli"> = (
 	context: Context,
 	options?: GoogleGeminiCliOptions,
 ): AssistantMessageEventStream => {
+	AIError.assertProviderEnabled(model.provider);
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {

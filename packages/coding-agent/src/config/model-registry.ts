@@ -21,6 +21,7 @@ import type {
 } from "@oh-my-pi/pi-ai/types";
 import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@oh-my-pi/pi-catalog/build";
+import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { collapseBuiltVariants } from "@oh-my-pi/pi-catalog/compat/collapse";
 import {
 	clampCodexContextWindow,
@@ -37,7 +38,6 @@ import {
 } from "@oh-my-pi/pi-catalog/model-manager";
 import { getBundledModels, getBundledProviders } from "@oh-my-pi/pi-catalog/models";
 import {
-	googleAntigravityModelManagerOptions,
 	googleGeminiCliModelManagerOptions,
 	isCredentialScopedModelCacheProvider,
 	MODELS_DEV_CATALOG_PROVIDER_IDS,
@@ -217,6 +217,10 @@ interface ConfiguredModelDiscoveryResult {
  * the fully composed catalog and returns the list the host should serve.
  */
 type ModifyModelsHook = (models: Model<Api>[], credentials: OAuthCredentials) => Model<Api>[];
+
+function isRetiredAntigravity(provider: string): boolean {
+	return provider.toLowerCase() === "google-antigravity" && isRetiredProvider("google-antigravity");
+}
 
 function getDisabledProviderIdsFromSettings(settingsInstance?: Settings): Set<string> {
 	try {
@@ -434,6 +438,7 @@ export class ModelRegistry {
 
 	/** Final pass over every published model list: catalog metrics, then implicit local providers last. */
 	#finalizeModels(models: Model<Api>[]): Model<Api>[] {
+		models = models.filter(model => !isRetiredAntigravity(model.provider));
 		if (isCoreSdk()) models = models.filter(model => model.api !== "local-inference");
 		if (!readNativeCapabilities().localAssistance)
 			models = models.filter(model => model.api !== "apple-foundation-models");
@@ -756,6 +761,7 @@ export class ModelRegistry {
 		strategy: ModelRefreshStrategy = "online",
 		options?: ModelRegistryRefreshOptions,
 	): Promise<void> {
+		if (isRetiredAntigravity(providerId)) return;
 		// Hover / auto-refresh uses `"online"` for a live catalog. Only F5 (and
 		// other explicit callers) pass refreshCommandCredentials to re-mint
 		// `!command` keys and headers for this provider.
@@ -1869,8 +1875,8 @@ export class ModelRegistry {
 		const allModelOverrides = new Map<string, Map<string, ModelOverride>>();
 		const keylessProviders = new Set<string>();
 		const discoverableProviders: DiscoveryProviderConfig[] = [];
-		const providerEntries = Object.entries(value.providers ?? {});
-		const configuredProviders = new Set(Object.keys(value.providers ?? {}));
+		const providerEntries = Object.entries(value.providers ?? {}).filter(([id]) => !isRetiredAntigravity(id));
+		const configuredProviders = new Set(providerEntries.map(([id]) => id));
 		for (const [providerName, providerConfig] of providerEntries) {
 			const commandConfigs = new Set<string>();
 			this.#collectCommandConfigValues(commandConfigs, providerConfig.apiKey, providerConfig.headers);
@@ -2487,29 +2493,6 @@ export class ModelRegistry {
 			resolveKey: (value: string | undefined) => string | undefined;
 			createOptions: (key: string, raw: string | undefined) => ModelManagerOptions<Api>;
 		}> = [
-			{
-				providerId: "google-antigravity",
-				resolveKey: extractGoogleOAuthToken,
-				createOptions: oauthToken =>
-					googleAntigravityModelManagerOptions({
-						resolveAccounts: async () => {
-							const accounts = await resolveOAuthDiscoveryAccounts(
-								this.authStorage,
-								"google-antigravity",
-								oauthToken,
-							);
-							return (
-								accounts?.map(account => ({
-									accessToken: account.accessToken,
-									accountKey: oauthAccountKey(account),
-									projectId: account.projectId,
-								})) ?? null
-							);
-						},
-						endpoint: this.#descriptorBaseUrl("google-antigravity"),
-						fetch: wrapFetchForProxy(this.#fetch, "google-antigravity"),
-					}),
-			},
 			{
 				providerId: "google-gemini-cli",
 				resolveKey: extractGoogleOAuthToken,
@@ -3133,6 +3116,7 @@ export class ModelRegistry {
 	#parseModels(config: ModelsConfig): CustomModelOverlay[] {
 		const models: CustomModelOverlay[] = [];
 		for (const [providerName, providerConfig] of Object.entries(config.providers ?? {})) {
+			if (isRetiredAntigravity(providerName)) continue;
 			const modelDefs = providerConfig.models ?? [];
 			if (modelDefs.length === 0) continue; // Override-only, no custom models
 			if (providerConfig.apiKey) {
@@ -3310,6 +3294,7 @@ export class ModelRegistry {
 	 * and issue #9967.
 	 */
 	hasConcreteAuth(provider: string): boolean {
+		if (isRetiredAntigravity(provider)) return false;
 		const keyConfig = this.#customProviderApiKeys.get(provider);
 		return (
 			keyConfig !== undefined ||
@@ -3339,6 +3324,7 @@ export class ModelRegistry {
 
 	/** Canonical id of a configured or extension-backed discovery provider. */
 	getDiscoveryProviderId(requestedId: string): string | undefined {
+		if (isRetiredAntigravity(requestedId)) return undefined;
 		const normalized = requestedId.toLowerCase();
 		for (const { provider } of this.#discoverableProviders) {
 			if (provider.toLowerCase() === normalized) return provider;
@@ -3359,6 +3345,7 @@ export class ModelRegistry {
 	 * the online refresh completes.
 	 */
 	hasProvider(providerId: string): boolean {
+		if (isRetiredAntigravity(providerId)) return false;
 		const providerModels = this.#hasFullSnapshot ? this.#models : this.#composeStaticModels(new Set([providerId]));
 		if (providerModels.some(model => model.provider === providerId)) return true;
 		if (getDisabledProviderIdsFromSettings(this.#settings).has(providerId)) return false;
@@ -3414,7 +3401,7 @@ export class ModelRegistry {
 
 	/** Whether settings disable `provider` (`disabledProviders`). */
 	#isProviderDisabled(provider: string): boolean {
-		return getDisabledProviderIdsFromSettings(this.#settings).has(provider);
+		return isRetiredAntigravity(provider) || getDisabledProviderIdsFromSettings(this.#settings).has(provider);
 	}
 
 	/**
@@ -3695,6 +3682,7 @@ export class ModelRegistry {
 	 * If provider has oauth: registers OAuth provider for /login support.
 	 */
 	registerProvider(providerName: string, config: ProviderConfigInput, sourceId?: string): void {
+		if (isRetiredAntigravity(providerName)) throw new Error(`Provider ${providerName} is retired.`);
 		if (config.streamSimple && !config.api) {
 			throw new Error(`Provider ${providerName}: "api" is required when registering streamSimple.`);
 		}

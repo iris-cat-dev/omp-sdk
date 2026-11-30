@@ -401,31 +401,36 @@ describe("imageGenTool catalog routing", () => {
 		});
 	});
 
-	it("falls back to the selected Antigravity id when discovery advertises no image model", async () => {
-		const model = catalogModel("google-antigravity", "gemini-selected-image", "google-gemini-cli");
+	it("sends the selected Gemini CLI image directly to Cloud Code Assist using its own OAuth identity", async () => {
+		const model = catalogModel("google-gemini-cli", "gemini-selected-image", "google-gemini-cli");
+		model.baseUrl = "https://cloudcode-pa.googleapis.com";
+		const requests: Array<{ url: string; headers: Headers }> = [];
 		const requestBodies: Array<Record<string, unknown>> = [];
 		const fetchMock: FetchImpl = async (input, init) => {
-			const url = input.toString();
-			if (url.endsWith("/v1internal:fetchAvailableModels")) {
-				return new Response(JSON.stringify({ imageGenerationModelIds: [] }), { status: 200 });
-			}
+			requests.push({ url: String(input), headers: new Headers(init?.headers) });
 			requestBodies.push(JSON.parse(String(init?.body)));
 			return new Response(
 				`data: ${JSON.stringify({ response: { candidates: [{ content: { role: "model", parts: [{ inlineData: { data: PNG_DATA, mimeType: "image/png" } }] } }] } })}\n\n`,
 				{ status: 200, headers: { "content-type": "text/event-stream" } },
 			);
 		};
-		const credentials = JSON.stringify({ token: "antigravity-token", projectId: "catalog-project" });
-		const settings = Settings.isolated({ modelRoles: { image: "google-antigravity/gemini-selected-image" } });
+		const credentials = JSON.stringify({ token: "gemini-cli-token", projectId: "catalog-project" });
+		const settings = Settings.isolated({ modelRoles: { image: "google-gemini-cli/gemini-selected-image" } });
 		const ctx = createContext({
 			models: [model],
 			settings,
 			fetch: fetchMock,
-			credentials: { "google-antigravity": credentials },
+			credentials: { "google-gemini-cli": credentials },
 		});
 
-		const result = await imageGenTool.execute("antigravity", { subject: "fallback id" }, undefined, ctx);
+		const result = await imageGenTool.execute("gemini-cli", { subject: "a tree" }, undefined, ctx);
 		collectPaths(result);
+
+		expect(requests.map(request => request.url)).toEqual([
+			"https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+		]);
+		expect(requests[0]?.headers.get("authorization")).toBe("Bearer gemini-cli-token");
+		expect(requests[0]?.headers.get("user-agent")).toMatch(/^GeminiCLI\//);
 
 		expect(requestBodies[0]).toMatchObject({ model: "gemini-selected-image", project: "catalog-project" });
 		expect(result.details?.model).toBe("gemini-selected-image");

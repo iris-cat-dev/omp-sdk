@@ -1,4 +1,5 @@
 import { extractHttpStatusFromError } from "@oh-my-pi/pi-utils";
+import { ProviderDisabledError } from "./auth";
 import { isAccountPolicyError, isClinePassSurfaceGateMessage, isOAuthExpiry, isUsageLimit } from "./flags";
 import { OAuthError } from "./oauth";
 import { isConcurrencyCapExclusion, isUsageLimitOutcome } from "./rate-limit";
@@ -37,6 +38,7 @@ export function isInvalidatedOAuthTokenError(error: unknown): boolean {
  * 429s (`Too many requests`, per-minute caps) stay in the upstream-backoff lane.
  */
 export function isAuthRetryableError(error: unknown): boolean {
+	if (error instanceof ProviderDisabledError) return false;
 	if (error instanceof OAuthError && error.kind === "token-refresh") return true;
 	if (isUsageLimit(error)) return true;
 	if (isAccountPolicyError(error)) return true;

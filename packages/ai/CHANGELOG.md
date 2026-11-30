@@ -7,6 +7,7 @@
 - `startAuthBroker()` and `startAuthGateway()` now return promises; await startup before using their server handles.
 - Provider routing now uses explicit live `ProxyPolicy` controllers instead of proxy environment variables. Broker refresh moved to `/v1/credential/:id/refresh-with-proxy-policy`; upgrade clients and broker together.
 - OpenAI explicit prompt caching uses `promptCache.breakpoint: "message-boundaries"` (the default) instead of `"latest-stable-message"`; `"none"` still opts out of SDK-generated markers.
+- Retired legacy `google-antigravity` direct access. The SDK rejects login and requests before using credentials; stored rows remain available for manual removal. `google-gemini-cli` remains a separate provider.
 
 ### Added
 

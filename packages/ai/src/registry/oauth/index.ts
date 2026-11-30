@@ -19,7 +19,7 @@ export * from "./device-code";
 export type * from "./types";
 
 const builtInOAuthProviders: OAuthProviderInfo[] = PROVIDER_REGISTRY.filter(
-	provider => provider.login && provider.showInLoginList !== false,
+	provider => provider.login && provider.showInLoginList !== false && !AIError.isProviderAccessRetired(provider.id),
 ).map(provider => ({
 	id: provider.id,
 	name: provider.name,
@@ -69,6 +69,7 @@ export async function refreshOAuthToken(
 	credentials: OAuthCredentials,
 	signal?: AbortSignal,
 ): Promise<OAuthCredentials> {
+	AIError.assertProviderEnabled(provider);
 	if (!credentials) {
 		throw new AIError.OAuthError(`No OAuth credentials found for ${provider}`, {
 			kind: "validation",
@@ -116,6 +117,7 @@ export async function getOAuthApiKey(
 	provider: OAuthProvider,
 	credentials: Record<string, OAuthCredentials>,
 ): Promise<{ newCredentials: OAuthCredentials; apiKey: string } | null> {
+	AIError.assertProviderEnabled(provider);
 	let creds = credentials[provider];
 	if (!creds) {
 		return null;
@@ -158,12 +160,18 @@ export async function getOAuthApiKey(
  * Get list of OAuth providers.
  */
 export function getOAuthProviders(): OAuthProviderInfo[] {
-	const customProviders = Array.from(customOAuthProviders.values(), provider => ({
-		id: provider.id,
-		name: provider.name,
-		available: true,
-		storeCredentialsAs: provider.storeCredentialsAs,
-	}));
+	const customProviders = Array.from(customOAuthProviders.values())
+		.filter(
+			provider =>
+				!AIError.isProviderAccessRetired(provider.id) &&
+				!AIError.isProviderAccessRetired(provider.storeCredentialsAs ?? provider.id),
+		)
+		.map(provider => ({
+			id: provider.id,
+			name: provider.name,
+			available: true,
+			storeCredentialsAs: provider.storeCredentialsAs,
+		}));
 	return [...builtInOAuthProviders, ...customProviders];
 }
 

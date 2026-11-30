@@ -2,7 +2,7 @@ import { type Api, IMAGE_GENERATION_APIS, type ImageGenerationApi, type Model } 
 import * as AIError from "../error";
 import { isFactoryDroidModel } from "../providers/factory-droid";
 import { generateFactoryDroidImage } from "./factory-droid";
-import { generateAntigravityImage } from "./google-antigravity";
+import { generateGeminiCliImage } from "./google-gemini-cli";
 import { generateGoogleImage } from "./google-generative-ai";
 import { generateOpenAIImage } from "./openai-images";
 import { generateHostedImage } from "./openai-hosted";
@@ -10,7 +10,7 @@ import { generateOpenRouterImage } from "./openrouter-images";
 import type { ImageGenerationOptions, ImageGenerationRequest, ImageGenerationResult } from "./types";
 
 export * from "./factory-droid";
-export * from "./google-antigravity";
+export * from "./google-gemini-cli";
 export * from "./google-generative-ai";
 export * from "./openai-hosted";
 export * from "./openai-images";
@@ -30,6 +30,7 @@ export async function generateImage(
 	request: ImageGenerationRequest,
 	options: ImageGenerationOptions,
 ): Promise<ImageGenerationResult> {
+	AIError.assertProviderEnabled(model.provider);
 	if (isFactoryDroidModel(model)) return generateFactoryDroidImage(model, request, options);
 	switch (model.api) {
 		case "openai-images":
@@ -39,7 +40,7 @@ export async function generateImage(
 		case "google-generative-ai":
 			return generateGoogleImage(model, request, options);
 		case "google-gemini-cli":
-			return generateAntigravityImage(model, request, options);
+			return generateGeminiCliImage(model, request, options);
 		case "openai-responses":
 		case "openai-codex-responses":
 			return generateHostedImage(model, request, options);

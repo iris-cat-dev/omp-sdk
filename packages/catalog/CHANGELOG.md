@@ -26,6 +26,7 @@
 ### Removed
 
 - Removed the ZenMux (`zenmux`) and SingularityAPI (`singularityapi-dev`, `singularityapi-tech`) providers.
+- Removed `google-antigravity` from the bundled model directory and login order. Gemini CLI and historical credential identifiers remain.
 
 ## [18.14.0] - 2026-10-29
 

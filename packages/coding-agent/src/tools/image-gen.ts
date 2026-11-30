@@ -11,7 +11,7 @@ import {
 	type ImageGenerationResult,
 	isImageGenerationApi,
 	type Model,
-	parseAntigravityCredentials,
+	parseGeminiCliImageCredentials,
 } from "@oh-my-pi/pi-ai";
 import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
 import { getEffectiveTokenCost } from "@oh-my-pi/pi-catalog/models";
@@ -279,7 +279,7 @@ export function createImageGenTool<TDetails>(
 						skipped.push(`${model.provider}/${model.id} (credentials unavailable)`);
 						continue;
 					}
-					if (model.api === "google-gemini-cli" && !parseAntigravityCredentials(initialKey)) {
+					if (model.api === "google-gemini-cli" && !parseGeminiCliImageCredentials(initialKey)) {
 						skipped.push(`${model.provider}/${model.id} (invalid credentials)`);
 						continue;
 					}

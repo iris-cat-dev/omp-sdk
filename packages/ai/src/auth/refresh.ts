@@ -355,11 +355,12 @@ export class OAuthRefresher {
 	/**
 	 * Refresh one stored OAuth credential under durable row ownership.
 	 */
-	refreshStored<T extends OAuthCredential = OAuthCredential>(
+	async refreshStored<T extends OAuthCredential = OAuthCredential>(
 		provider: string,
 		options: StoredOAuthRefreshOptions<T>,
 	): Promise<StoredOAuthRefreshResult<T>> {
-		if (this.#shuttingDown) return Promise.reject(new AIError.AbortError("OAuth refresh stopped during shutdown"));
+		AIError.assertProviderEnabled(provider);
+		if (this.#shuttingDown) throw new AIError.AbortError("OAuth refresh stopped during shutdown");
 		return this.#track(this.#refreshStored(provider, options));
 	}
 
@@ -1146,6 +1147,7 @@ export class OAuthRefresher {
 			const entries = this.#deps.pool.entries(provider);
 			const index = entries.findIndex(entry => entry.id === id);
 			if (index === -1) continue;
+			AIError.assertProviderEnabled(provider);
 			const target = entries[index];
 			if (target.credential.type !== "oauth") {
 				throw new AIError.ValidationError(

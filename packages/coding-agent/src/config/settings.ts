@@ -679,7 +679,9 @@ export class Settings {
 		this.#cwd = path.normalize(options.cwd ?? getProjectDir());
 		this.#agentDir = path.normalize(options.agentDir ?? getAgentDir());
 		this.#configPath = options.inMemory ? null : path.join(this.#agentDir, MAIN_CONFIG_FILENAMES[0]);
-		const configFiles = this.#globalOnly ? [] : process.env.PI_CONFIG_FILES?.split(path.delimiter).filter(Boolean) ?? [];
+		const configFiles = this.#globalOnly
+			? []
+			: (process.env.PI_CONFIG_FILES?.split(path.delimiter).filter(Boolean) ?? []);
 		if (options.configFiles) configFiles.push(...options.configFiles);
 		this.#configFiles = configFiles.map(file => path.resolve(this.#cwd, expandTilde(file)));
 		this.#persist = !options.inMemory && options.readOnly !== true;
@@ -2439,7 +2441,14 @@ export class Settings {
 		quarantineInvalid: boolean,
 		options: { rejectNewWarnings?: boolean; cwd?: string } = {},
 	): Promise<ProjectSettingsReadResult> {
-		if (this.#globalOnly) return { settings: {}, fileSettings: {}, shellPathSource: undefined, sourcePaths: [], warningsSeen: new Set() };
+		if (this.#globalOnly)
+			return {
+				settings: {},
+				fileSettings: {},
+				shellPathSource: undefined,
+				sourcePaths: [],
+				warningsSeen: new Set(),
+			};
 		const cwd = options.cwd ?? this.#cwd;
 		// Resolve once: capability discovery, fs-cache invalidation, and the
 		// warning prefix below must all derive from the same absolute scope so
@@ -3346,11 +3355,7 @@ export class Settings {
 				const selector = bundledSelector(provider, model => model.webSearchModel);
 				return selector ? [selector] : [];
 			};
-			const geminiSelectors = (model: string): string[] => [
-				`google-gemini-cli/${model}`,
-				`google-antigravity/${model}`,
-				`google/${model}`,
-			];
+			const geminiSelectors = (model: string): string[] => [`google-gemini-cli/${model}`, `google/${model}`];
 			const webSelectors = (provider: string, geminiModel: string): string[] => {
 				switch (provider) {
 					case "gemini":
@@ -3414,7 +3419,6 @@ export class Settings {
 			const legacyImageProviders: Record<string, string> = {
 				openai: "openai",
 				"openai-codex": "openai-codex",
-				antigravity: "google-antigravity",
 				xai: "xai",
 				gemini: "google",
 				deepinfra: "deepinfra",

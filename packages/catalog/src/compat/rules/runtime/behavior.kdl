@@ -18,7 +18,7 @@ behavior {
 	// it, but its legacy rows survived as previous-snapshot zombies (no
 	// descriptor makes it authoritative to prune), surfacing a dead, un-authable
 	// `opencode` provider in the picker.
-	retired-providers "wafer-pass" "wandb" "opencode" "zenmux" "singularityapi-dev" "singularityapi-tech"
+	retired-providers "wafer-pass" "wandb" "opencode" "zenmux" "singularityapi-dev" "singularityapi-tech" "google-antigravity"
 
 	// ClinePass exposes gateway-specific limits, pricing, and reasoning
 	// controls; matching them by bare model id contaminates unrelated proxy
@@ -438,7 +438,6 @@ behavior {
 		model "claude-haiku-5.5"
 		model "haiku-5-5"
 		model "haiku-5.5"
-		model "google-antigravity/gemini-3.8-flash"
 		model "gemini-3.8-flash"
 		model "gemini-3-8-flash"
 		model "gemini-3.7-flash"
@@ -509,7 +508,6 @@ behavior {
 	role-defaults "image" {
 		model "openai/gpt-image-2"
 		model "openai-codex/gpt-image-2"
-		model "google-antigravity/gemini-3-pro-image"
 		model "xai/grok-imagine-image"
 		model "xai-oauth/grok-imagine-image"
 		model "openrouter/google/gemini-3-pro-image"

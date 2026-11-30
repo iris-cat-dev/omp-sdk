@@ -4,12 +4,7 @@ import { googleGeminiCliModelManagerOptions } from "@oh-my-pi/pi-catalog/provide
 
 const CCA = "https://cloudcode-pa.googleapis.com";
 
-/**
- * Builds a fetch stub that emulates a Gemini Code Assist Standard credential:
- * the Antigravity `fetchAvailableModels` endpoint is forbidden, while the
- * account's own `loadCodeAssist` / `retrieveUserQuota` calls on Cloud Code
- * Assist succeed. `quotaStatus` overrides the quota response status.
- */
+/** Stubs the account's own Cloud Code Assist model discovery requests. */
 function standardTierFetcher(
 	quotaModelIds: string[],
 	options: { recorded?: string[]; quotaStatus?: number } = {},
@@ -19,9 +14,6 @@ function standardTierFetcher(
 		(input: string | URL | Request, _init?: RequestInit) => {
 			const url = String(input);
 			options.recorded?.push(url);
-			if (url.includes(":fetchAvailableModels")) {
-				return Promise.resolve(new Response("Forbidden", { status: 403 }));
-			}
 			if (url.includes(":loadCodeAssist")) {
 				return Promise.resolve(
 					new Response(JSON.stringify({ cloudaicompanionProject: "acme-gcp" }), { status: 200 }),
@@ -36,17 +28,15 @@ function standardTierFetcher(
 	);
 }
 
-describe("gemini-cli quota discovery fallback", () => {
-	it("surfaces quota-listed models when Antigravity discovery is forbidden (#9315)", async () => {
+describe("Gemini CLI quota discovery", () => {
+	it("discovers the account's models without forwarding its credential to Antigravity", async () => {
 		const recorded: string[] = [];
 		const fetcher = standardTierFetcher(["gemini-3.5-flash", "gemini-2.5-pro"], { recorded });
 		const options = googleGeminiCliModelManagerOptions({ oauthToken: "t", endpoint: CCA, fetch: fetcher });
 
 		const models = await options.fetchDynamicModels?.();
 
-		// Antigravity path was attempted first, then the quota fallback ran.
-		expect(recorded.some(url => url.includes(":fetchAvailableModels"))).toBe(true);
-		expect(recorded.some(url => url.startsWith(`${CCA}/v1internal:retrieveUserQuota`))).toBe(true);
+		expect(recorded).toEqual([`${CCA}/v1internal:loadCodeAssist`, `${CCA}/v1internal:retrieveUserQuota`]);
 		expect(models?.map(m => m.id).sort()).toEqual(["gemini-2.5-pro", "gemini-3.5-flash"]);
 		expect(models?.every(m => m.provider === "google-gemini-cli")).toBe(true);
 		expect(models?.every(m => m.baseUrl === CCA)).toBe(true);

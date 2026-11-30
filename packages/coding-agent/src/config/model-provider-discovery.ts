@@ -9,14 +9,10 @@ import type { AuthStorage, OAuthCredential } from "../session/auth-storage";
  * Built-in providers whose discovery requires provider-specific credentials
  * or account expansion and therefore cannot use the standard descriptor path.
  */
-export const SPECIAL_MODEL_MANAGER_PROVIDER_IDS: readonly string[] = [
-	"google-antigravity",
-	"google-gemini-cli",
-	"openai-codex",
-];
+export const SPECIAL_MODEL_MANAGER_PROVIDER_IDS: readonly string[] = ["google-gemini-cli", "openai-codex"];
 
 /** Providers whose discovered model access is the union of the stored OAuth pool. */
-export const ACCOUNT_SCOPED_DISCOVERY_PROVIDER_IDS: readonly string[] = ["openai-codex", "google-antigravity"];
+export const ACCOUNT_SCOPED_DISCOVERY_PROVIDER_IDS: readonly string[] = ["openai-codex"];
 
 const STARTUP_MODEL_CACHE_PROVIDER_IDS_RECORD: Record<string, true> = Object.create(null);
 for (const providerId of [

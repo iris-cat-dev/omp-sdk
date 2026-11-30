@@ -126,6 +126,7 @@ export async function resolveGatewayApiKey(
 ): Promise<ResolvedApiKey | GatewayErrorClassification> {
 	let apiKey: ResolvedApiKey | undefined;
 	try {
+		AIError.assertProviderEnabled(model.provider);
 		apiKey = await opts.storage.keys.getWithCredential(
 			model.provider,
 			gatewayCredentialSessionId(opts, model, sessionId),

@@ -1,9 +1,7 @@
 import { Database } from "@oh-my-pi/pi-utils/sqlite-driver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { AuthStorage, type FetchImpl, type Model, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { serializeCloudflareCredential } from "@oh-my-pi/pi-catalog/wire/cloudflare";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { GeminiProvider, searchGemini } from "@oh-my-pi/pi-coding-agent/web/search/providers/gemini";
@@ -71,7 +69,6 @@ describe("searchGemini tools serialization", () => {
 			accessToken: "test-access-token",
 			projectId: "test-project",
 		});
-		vi.spyOn(oauthAuthStorage.credentials, "hasOAuth").mockReturnValue(true);
 		apiKeyAuthStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
 		apiKeyAuthStorage.keys.setRuntime("google", "test-gemini-api-key");
 		oauthRegistry = new ModelRegistry(oauthAuthStorage);
@@ -283,45 +280,27 @@ describe("searchGemini tools serialization", () => {
 		});
 	});
 
-	it("uses the collapsed OAuth model's default wire id", async () => {
-		const fetchMock = mockGeminiFetch();
-		const selectedModel = getBundledModel("google-antigravity", "gemini-3.8-flash");
-		await searchGemini({
-			...makeParams("collapsed OAuth model", selectedModel),
-			fetch: fetchMock,
-		});
+	it("does not expose retired Antigravity search or resolve its stored OAuth credentials", async () => {
+		const retiredModel: Model<"google-gemini-cli"> = {
+			...oauthModel,
+			provider: "google-antigravity",
+			baseUrl: "https://daily-cloudcode-pa.googleapis.com",
+		};
+		const provider = new GeminiProvider();
+		const hasOAuth = vi
+			.spyOn(oauthAuthStorage.credentials, "hasOAuth")
+			.mockImplementation(providerId => providerId === "google-antigravity");
+		vi.spyOn(oauthAuthStorage.keys, "source").mockReturnValue(undefined);
 
-		expect(capturedRequest?.body).toMatchObject({
-			model: "gemini-3.8-flash-low",
-		});
-	});
-
-	it("routes an explicit thinking level to the matching OAuth wire id", async () => {
-		const fetchMock = mockGeminiFetch();
-		const selectedModel = getBundledModel("google-antigravity", "gemini-3.8-flash");
-		await searchGemini({
-			...makeParams("collapsed OAuth model", selectedModel),
-			thinkingLevel: ThinkingLevel.High,
-			fetch: fetchMock,
-		});
-
-		expect(capturedRequest?.body).toMatchObject({
-			model: "gemini-3.8-flash-high",
-		});
-	});
-
-	it("clamps an unsupported thinking level onto the nearest routed wire id", async () => {
-		const fetchMock = mockGeminiFetch();
-		const selectedModel = getBundledModel("google-antigravity", "gemini-3.8-flash");
-		await searchGemini({
-			...makeParams("collapsed OAuth model", selectedModel),
-			thinkingLevel: ThinkingLevel.XHigh,
-			fetch: fetchMock,
-		});
-
-		expect(capturedRequest?.body).toMatchObject({
-			model: "gemini-3.8-flash-high",
-		});
+		expect(provider.isAvailable(oauthAuthStorage)).toBe(false);
+		expect(hasOAuth).not.toHaveBeenCalledWith("google-antigravity");
+		expect(provider.isAvailable(oauthAuthStorage, retiredModel)).toBe(false);
+		expect(provider.isExplicitlyAvailable(oauthAuthStorage, retiredModel)).toBe(false);
+		await expect(
+			searchGemini({ ...makeParams("retired provider", retiredModel), fetch: mockGeminiFetch() }),
+		).rejects.toThrow('Provider "google-antigravity" has been retired.');
+		expect(oauthAuthStorage.oauth.access).not.toHaveBeenCalled();
+		expect(capturedRequest).toBeNull();
 	});
 
 	it("sends default googleSearch tool when no passthrough payloads are provided", async () => {
@@ -412,16 +391,5 @@ describe("searchGemini tools serialization", () => {
 				fetch: mockGeminiFetch("data: {}\n\n"),
 			}),
 		).rejects.toThrow("Gemini API returned an empty grounded response");
-	});
-
-	it("does not tag Antigravity search requests with the requestType that draws false 429 quota errors", async () => {
-		const fetchMock = mockGeminiFetch();
-		await searchGemini({
-			...makeParams("antigravity search", getBundledModel("google-antigravity", "gemini-3.8-flash")),
-			fetch: fetchMock,
-		});
-
-		expect(capturedRequest?.body?.userAgent).toBe("antigravity");
-		expect(capturedRequest?.body?.requestType).toBeUndefined();
 	});
 });

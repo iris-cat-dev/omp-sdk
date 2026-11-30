@@ -249,6 +249,7 @@ export class RateLimits implements LimitsApi {
 		sessionId: string | undefined,
 		options?: MarkUsageLimitOptions,
 	): Promise<UsageLimitMarkResult> {
+		if (AIError.isProviderAccessRetired(provider)) return { switched: false };
 		await this.#deps.pool.adoptExternalChanges();
 		if (this.#deps.pool.closed) return { switched: false };
 		const sessionCredential = await this.#resolveCredentialTarget(provider, sessionId, {
@@ -366,6 +367,7 @@ export class RateLimits implements LimitsApi {
 		apiKey: string,
 		options?: InvalidateCredentialMatchingOptions,
 	): Promise<boolean> {
+		if (AIError.isProviderAccessRetired(provider)) return false;
 		const signal = options?.signal;
 		const sessionId = options?.sessionId;
 		const stored = this.#deps.pool.entries(provider);
@@ -438,6 +440,7 @@ export class RateLimits implements LimitsApi {
 		sessionId: string | undefined,
 		options?: RotateCredentialOptions,
 	): Promise<CredentialRotation> {
+		if (AIError.isProviderAccessRetired(provider)) return { switched: false };
 		await this.#deps.pool.adoptExternalChanges();
 		const error = options?.error;
 		const status = AIError.status(error);

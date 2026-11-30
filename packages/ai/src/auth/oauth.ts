@@ -59,6 +59,7 @@ export class OAuthAccounts implements OAuthApi {
 	 * login registered.
 	 */
 	async login(provider: OAuthProviderId, ctrl: OAuthLoginController): Promise<OAuthLoginIdentity | undefined> {
+		AIError.assertProviderEnabled(provider);
 		// Only paste-code providers (fixed non-loopback redirect, e.g. GitLab Duo
 		// Agent's vscode:// URI) get a default manual-code prompt. For loopback OAuth
 		// providers an eager paste prompt adds noise to a flow that normally completes
@@ -79,16 +80,19 @@ export class OAuthAccounts implements OAuthApi {
 		if (!def?.login) {
 			throw new AIError.ConfigurationError(`Unknown OAuth provider: ${provider}`);
 		}
+		AIError.assertProviderEnabled(def.storeCredentialsAs ?? provider);
 		installProxyFetch();
-		const result = await withProxyProvider(provider, () => def.login!({
-			onAuth: ctrl.onAuth,
-			onProgress: ctrl.onProgress,
-			onPrompt: ctrl.onPrompt,
-			onManualCodeInput: ctrl.onManualCodeInput ?? manualCodeInput,
-			onBrowserSession: ctrl.onBrowserSession,
-			signal: ctrl.signal,
-			fetch: ctrl.fetch ? wrapFetchForProxy(ctrl.fetch, provider) : proxyFetch(provider),
-		}));
+		const result = await withProxyProvider(provider, () =>
+			def.login!({
+				onAuth: ctrl.onAuth,
+				onProgress: ctrl.onProgress,
+				onPrompt: ctrl.onPrompt,
+				onManualCodeInput: ctrl.onManualCodeInput ?? manualCodeInput,
+				onBrowserSession: ctrl.onBrowserSession,
+				signal: ctrl.signal,
+				fetch: ctrl.fetch ? wrapFetchForProxy(ctrl.fetch, provider) : proxyFetch(provider),
+			}),
+		);
 		if (typeof result === "string") {
 			// Some flows (e.g. ollama) return "" to signal that no key was entered.
 			if (!result) {
@@ -136,6 +140,7 @@ export class OAuthAccounts implements OAuthApi {
 	 * credential cannot refresh, preserving the failure and its retryability.
 	 */
 	async access(provider: string, sessionId?: string, options?: AuthApiKeyOptions): Promise<OAuthAccess | undefined> {
+		if (AIError.isProviderAccessRetired(provider)) return undefined;
 		// Runtime / config overrides intentionally short-circuit OAuth: when the
 		// user has pinned an API key, they expect the OAuth identity to be
 		// suppressed (same contract as account identity lookup). A session
@@ -289,7 +294,7 @@ export class OAuthAccounts implements OAuthApi {
 	 * exercise each stored account exactly once.
 	 */
 	async accessAll(provider: string, options?: AuthApiKeyOptions): Promise<OAuthAccessResolution[]> {
-		if (this.#deps.overrides.has(provider)) {
+		if (AIError.isProviderAccessRetired(provider) || this.#deps.overrides.has(provider)) {
 			return [];
 		}
 		const providerKey = providerTypeKey(provider, "oauth");
@@ -317,7 +322,7 @@ export class OAuthAccounts implements OAuthApi {
 		credentialId: number,
 		options?: AuthApiKeyOptions,
 	): Promise<OAuthAccessResolution | undefined> {
-		if (this.#deps.overrides.has(provider)) {
+		if (AIError.isProviderAccessRetired(provider) || this.#deps.overrides.has(provider)) {
 			return undefined;
 		}
 		const selection = this.#getStoredOAuthSelections(provider).find(

@@ -14,6 +14,7 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { type Type, type } from "@oh-my-pi/omptype";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import type { AuthCredentialSnapshotEntry, AuthStorage, StoredCredentialBlock } from "../auth-storage";
+import { ProviderDisabledError } from "../error/auth";
 import { parseBind } from "../utils/parse-bind";
 import { resolvePeer } from "../utils/resolve-peer";
 import { ProxyPolicyController, type ProxyPolicy, withProxyPolicy } from "../utils/proxy";
@@ -948,11 +949,13 @@ export async function startAuthBroker(opts: AuthBrokerServerOptions): Promise<Au
 						return json(400, { error: error instanceof Error ? error.message : "Invalid proxy policy" });
 					}
 					try {
-						const entry = await withProxyPolicy(controller, () => opts.storage.oauth.refresh(
-							id,
-							req.signal,
-							authRecovery ? AUTH_RECOVERY_REFRESH_OPTIONS : undefined,
-						));
+						const entry = await withProxyPolicy(controller, () =>
+							opts.storage.oauth.refresh(
+								id,
+								req.signal,
+								authRecovery ? AUTH_RECOVERY_REFRESH_OPTIONS : undefined,
+							),
+						);
 						const body: CredentialRefreshResponse = { entry };
 						logger.info("auth-broker credential refreshed", {
 							id,
@@ -963,6 +966,7 @@ export async function startAuthBroker(opts: AuthBrokerServerOptions): Promise<Au
 						return json(200, body);
 					} catch (error) {
 						const message = error instanceof Error ? error.message : String(error);
+						if (error instanceof ProviderDisabledError) return json(error.status, { error: message });
 						logger.warn("auth-broker refresh failed", { id, peer, error: message });
 						const status = message.includes("No credential with id") ? 404 : 500;
 						return json(status, { error: message });

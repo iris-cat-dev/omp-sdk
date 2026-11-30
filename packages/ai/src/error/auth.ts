@@ -1,3 +1,4 @@
+import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { attach, classify, create, Flag } from "./flags";
 
 /**
@@ -17,6 +18,26 @@ export class MissingApiKeyError extends Error {
 		this.provider = provider;
 		attach(this, create(Flag.AuthFailed));
 	}
+}
+
+/** Of the catalog-only exclusions, only Antigravity is also blocked at runtime. */
+export function isProviderAccessRetired(provider: string): boolean {
+	return provider === "google-antigravity" && isRetiredProvider(provider);
+}
+
+/** The provider no longer accepts login, credential use, or outbound requests. */
+export class ProviderDisabledError extends MissingApiKeyError {
+	readonly status = 403;
+
+	constructor(provider: string) {
+		super(provider, `Provider ${provider} has been retired`);
+		this.name = "ProviderDisabledError";
+	}
+}
+
+/** Reject even when the caller already holds credentials or a model. */
+export function assertProviderEnabled(provider: string): void {
+	if (isProviderAccessRetired(provider)) throw new ProviderDisabledError(provider);
 }
 
 /**

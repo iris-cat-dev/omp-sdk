@@ -102,10 +102,10 @@ describe("Gemini 3 unsigned tool-call signatures (#9638, #10602)", () => {
 	it("carries the first-call bypass policy on the bundled CCA catalog entry", () => {
 		// The runtime consumes models.json rows verbatim, so the baked compat — not
 		// the KDL — is what actually reaches convertMessages for a selected model.
-		const model = getBundledModel<"google-gemini-cli">("google-antigravity", "gemini-3.7-flash");
+		const model = getBundledModel<"google-gemini-cli">("google-gemini-cli", "gemini-3.1-pro-preview");
 		expect(model.compat.requiresSkipThoughtSignatureOnFirstFunctionCall).toBe(true);
 
-		const unsigned = unsignedFirstCall("google-gemini-cli", "google-antigravity", "gemini-3.7-flash");
+		const unsigned = unsignedFirstCall("google-gemini-cli", "google-gemini-cli", "gemini-3.1-pro-preview");
 		expect(toolCallParts(model as Model<GoogleApi>, unsigned)[0]?.thoughtSignature).toBe(SENTINEL);
 	});
 

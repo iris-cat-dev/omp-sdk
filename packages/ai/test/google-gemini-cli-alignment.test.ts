@@ -501,59 +501,6 @@ describe("Google Gemini CLI alignment", () => {
 		expect(parameters).toBeDefined();
 		expect(JSON.stringify(parameters)).not.toContain('"patternProperties"');
 	});
-	it("adds anthropic-beta for Antigravity Claude 4.x reasoning models without relying on id suffix", async () => {
-		let requestHeaders: Headers | undefined;
-		const fetchMock: FetchImpl = async (_url, init) => {
-			requestHeaders = new Headers(init?.headers);
-			return new Response('{"error":{"message":"bad request"}}', { status: 400 });
-		};
-
-		const model: Model<"google-gemini-cli"> = createModel("google-antigravity", "claude-sonnet-4-6", true);
-
-		const result = await streamGoogleGeminiCli(model, createContext(), {
-			apiKey: JSON.stringify({ token: "token", projectId: "proj-123" }),
-			fetch: fetchMock,
-		}).result();
-
-		expect(result.stopReason).toBe("error");
-		expect(requestHeaders!.get("anthropic-beta")).toBe("interleaved-thinking-2025-05-14");
-		expect(requestHeaders!.get("X-Goog-Api-Client")).toBeNull();
-		expect(requestHeaders!.get("Client-Metadata")).toBeNull();
-	});
-
-	it("sends no anthropic-beta for Antigravity Claude 5.5, like the native client", async () => {
-		let requestHeaders: Headers | undefined;
-		const fetchMock: FetchImpl = async (_url, init) => {
-			requestHeaders = new Headers(init?.headers);
-			return new Response('{"error":{"message":"bad request"}}', { status: 400 });
-		};
-
-		await streamGoogleGeminiCli(createModel("google-antigravity", "claude-sonnet-5-5", true), createContext(), {
-			apiKey: JSON.stringify({ token: "token", projectId: "proj-123" }),
-			fetch: fetchMock,
-		}).result();
-
-		expect(requestHeaders!.get("anthropic-beta")).toBeNull();
-	});
-
-	it("sends the native client's transport headers on the Antigravity transport", async () => {
-		let requestHeaders: Headers | undefined;
-		const fetchMock: FetchImpl = async (_url, init) => {
-			requestHeaders = new Headers(init?.headers);
-			return new Response('{"error":{"message":"bad request"}}', { status: 400 });
-		};
-
-		const model = createModel("google-antigravity");
-		await streamGoogleGeminiCli(model, createContext(), {
-			apiKey: JSON.stringify({ token: "token", projectId: "proj-123" }),
-			fetch: fetchMock,
-		}).result();
-
-		expect(requestHeaders!.get("User-Agent")).toMatch(/^antigravity\/hub\/[0-9.]+ /);
-		// Go net/http offers gzip only and sends no Accept of its own.
-		expect(requestHeaders!.get("Accept-Encoding")).toBe("gzip");
-		expect(requestHeaders!.get("Accept")).toBeNull();
-	});
 
 	it("filters out empty text parts at stream end but preserves terminal thought signatures", async () => {
 		const sseChunks = [
@@ -578,7 +525,7 @@ describe("Google Gemini CLI alignment", () => {
 			});
 		};
 
-		const model: Model<"google-gemini-cli"> = createModel("google-antigravity", "gemini-3.5-flash", true);
+		const model = createModel("google-gemini-cli", "gemini-3.5-flash", true);
 
 		const events: AssistantMessageEvent[] = [];
 		const stream = streamGoogleGeminiCli(model, createContext(), {
@@ -636,7 +583,7 @@ describe("Google Gemini CLI alignment", () => {
 			});
 		};
 
-		const model: Model<"google-gemini-cli"> = createModel("google-antigravity", "gemini-3.5-flash", true);
+		const model = createModel("google-gemini-cli", "gemini-3.5-flash", true);
 
 		const events: AssistantMessageEvent[] = [];
 		const stream = streamGoogleGeminiCli(model, createContext(), {
@@ -671,7 +618,7 @@ describe("Google Gemini CLI alignment", () => {
 
 	it("surfaces account verification failures from model requests", async () => {
 		const fetchMock: FetchImpl = async () => new Response(validationRequiredBody, { status: 403 });
-		const model = createModel("google-antigravity");
+		const model = createModel("google-gemini-cli");
 
 		const stream = streamGoogleGeminiCli(model, createContext(), {
 			apiKey: JSON.stringify({ token: "token", projectId: "proj-123", email: "dev@example.com" }),

@@ -871,115 +871,31 @@ describe("ModelRegistry runtime discovery", () => {
 		expect(getModelsForProvider(registry, "openai-codex").length).toBeGreaterThan(0);
 	});
 
-	test("Antigravity discovery unions every account's roster and routes each model to an account serving it", async () => {
-		// Account A's plan omits Claude 5.5; account B's serves it. Discovery is
-		// authoritative, so reading only one account's roster would prune Claude
-		// 5.5 for both whenever A is the account discovery happens to pick.
-		await authStorage.credentials.set("google-antigravity", [
-			{
-				type: "oauth",
-				access: "token-a",
-				refresh: "refresh-a",
-				expires: Date.now() + 3_600_000,
-				email: "a@example.com",
-				projectId: "project-a",
+	test("retired Antigravity stays hidden with a stored OAuth account and a saved custom route", async () => {
+		const provider = "google-antigravity";
+		const credential = { type: "oauth" as const, access: "legacy", refresh: "old-refresh", expires: -1 };
+		await authStorage.credentials.set(provider, [credential]);
+		writeRawModelsJson({
+			[provider]: {
+				baseUrl: "https://legacy.example.test",
+				api: "google-gemini-cli",
+				auth: "none",
+				models: [{ id: "gemini-3.1-pro" }],
 			},
-			{
-				type: "oauth",
-				access: "token-b",
-				refresh: "refresh-b",
-				expires: Date.now() + 3_600_000,
-				email: "b@example.com",
-				projectId: "project-b",
-			},
-		]);
-		const gemini = { "gemini-3.1-pro-low": { displayName: "Gemini 3.1 Pro (Low)", supportsThinking: true } };
-		const claude = Object.fromEntries(
-			["low", "medium", "high"].map(tier => [`claude-opus-5-5-${tier}`, { supportsThinking: true }]),
-		);
-		const rosters: Record<string, object> = {
-			"Bearer token-a": { models: gemini },
-			"Bearer token-b": { models: { ...gemini, ...claude } },
-		};
-		const fetchMock: FetchImpl = async (input, init) => {
-			const url = String(input);
-			if (url.includes(":fetchAvailableModels")) {
-				const roster = rosters[new Headers(init?.headers).get("authorization") ?? ""];
-				return roster ? Response.json(roster) : new Response("Unauthorized", { status: 401 });
-			}
-			return new Response("version: 2.19.1\n");
-		};
-		const registry = new ModelRegistry(authStorage, modelsJsonPath, { fetch: fetchMock });
-
-		await registry.refreshProvider("google-antigravity", "online");
-
-		const opus = registry.find("google-antigravity", "claude-opus-5-5");
-		expect(opus?.accountAccess).toEqual({ "b@example.com": {} });
-		expect(registry.find("google-antigravity", "gemini-3.1-pro")?.accountAccess).toEqual({
-			"a@example.com": {},
-			"b@example.com": {},
 		});
-		// Bundled rows that no account serves stay pruned.
-		expect(registry.find("google-antigravity", "claude-sonnet-5-5")).toBeUndefined();
-
-		// Automatic session affinity yields to B for a model only B serves.
-		const sessionId = "antigravity-claude-session";
-		const accountA = authStorage.oauth.accounts("google-antigravity")[0];
-		if (!accountA || !opus) throw new Error("expected account A and Claude Opus 5.5");
-		expect(
-			authStorage.sessions.pin("google-antigravity", sessionId, accountA.credentialId, { restoredAtMs: Date.now() }),
-		).toBe(true);
-		expect(await registry.getApiKey(opus, sessionId)).toContain('"token":"token-b"');
-	});
-
-	test("Antigravity routing still works for an account whose login stored no email", async () => {
-		// Google's userinfo lookup is optional at login; such a credential keeps
-		// only its project id, which must still tag and select the account.
-		await authStorage.credentials.set("google-antigravity", [
-			{
-				type: "oauth",
-				access: "token-a",
-				refresh: "refresh-a",
-				expires: Date.now() + 3_600_000,
-				email: "a@example.com",
-				projectId: "project-a",
+		let requested = false;
+		const registry = new ModelRegistry(authStorage, modelsJsonPath, {
+			fetch: async () => {
+				requested = true;
+				return new Response(null, { status: 500 });
 			},
-			{
-				type: "oauth",
-				access: "token-b",
-				refresh: "refresh-b",
-				expires: Date.now() + 3_600_000,
-				projectId: "project-b",
-			},
-		]);
-		const gemini = { "gemini-3.1-pro-low": { displayName: "Gemini 3.1 Pro (Low)", supportsThinking: true } };
-		const claude = Object.fromEntries(
-			["low", "medium", "high"].map(tier => [`claude-opus-5-5-${tier}`, { supportsThinking: true }]),
-		);
-		const rosters: Record<string, object> = {
-			"Bearer token-a": { models: gemini },
-			"Bearer token-b": { models: { ...gemini, ...claude } },
-		};
-		const fetchMock: FetchImpl = async (input, init) => {
-			if (String(input).includes(":fetchAvailableModels")) {
-				const roster = rosters[new Headers(init?.headers).get("authorization") ?? ""];
-				return roster ? Response.json(roster) : new Response("Unauthorized", { status: 401 });
-			}
-			return new Response("version: 2.19.1\n");
-		};
-		const registry = new ModelRegistry(authStorage, modelsJsonPath, { fetch: fetchMock });
-
-		await registry.refreshProvider("google-antigravity", "online");
-
-		const opus = registry.find("google-antigravity", "claude-opus-5-5");
-		expect(opus?.accountAccess).toEqual({ "project-b": {} });
-		const sessionId = "antigravity-emailless-session";
-		const accountA = authStorage.oauth.accounts("google-antigravity")[0];
-		if (!accountA || !opus) throw new Error("expected account A and Claude Opus 5.5");
-		expect(
-			authStorage.sessions.pin("google-antigravity", sessionId, accountA.credentialId, { restoredAtMs: Date.now() }),
-		).toBe(true);
-		expect(await registry.getApiKey(opus, sessionId)).toContain('"token":"token-b"');
+		});
+		await registry.refreshProvider(provider, "online");
+		expect(registry.getProviderModels(provider)).toEqual([]);
+		expect(registry.find(provider, "gemini-3.1-pro")).toBeUndefined();
+		expect(registry.hasProvider(provider)).toBe(false);
+		expect(requested).toBe(false);
+		expect(authStorage.credentials.get(provider)).toEqual(credential);
 	});
 
 	test("Gemini CLI discovery forwards a stored OAuth project id to the quota fallback", async () => {

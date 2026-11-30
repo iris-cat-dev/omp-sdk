@@ -1,5 +1,6 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import * as logger from "@oh-my-pi/pi-utils/logger";
+import { isProviderAccessRetired } from "../error/auth";
 import { resolveCredentialIdentityKey, serializeCredential } from "./sqlite-credential-store";
 import type { BlockStoreHealth } from "./blocks";
 import type { AccountPolicies } from "./policy";
@@ -301,6 +302,11 @@ export class CredentialPool implements CredentialsApi {
 
 		const dedupedGrouped = new Map<string, StoredCredential[]>();
 		for (const [provider, entries] of grouped.entries()) {
+			// Keep retired rows visible for explicit removal, without pruning or validating them for use.
+			if (isProviderAccessRetired(provider)) {
+				dedupedGrouped.set(provider, entries);
+				continue;
+			}
 			const deduped = await this.pruneDuplicates(provider, entries);
 			this.#options.policies.validateFor(
 				provider,
