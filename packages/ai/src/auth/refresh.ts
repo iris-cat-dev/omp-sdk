@@ -204,6 +204,11 @@ export class OAuthRefresher {
 			: this.#deps.store.refreshOAuthCredential === undefined;
 	}
 
+	/** A new grant can be exchanged and persisted here only without broker delegation. */
+	get canImportLocalGrant(): boolean {
+		return this.#deps.store.refreshOAuthCredential === undefined && this.#mintsLocally();
+	}
+
 	/**
 	 * Whether the stored row holds a token the caller has not seen rejected, so
 	 * it adopts that token instead of exchanging again. A forced refresh

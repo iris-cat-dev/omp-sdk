@@ -1085,6 +1085,13 @@ export interface OAuthApi {
 	 * login registered.
 	 */
 	login(provider: OAuthProviderId, ctrl: OAuthLoginController): Promise<OAuthLoginIdentity | undefined>;
+	/** Whether this storage can import a Codex grant without delegating to a broker. */
+	readonly supportsCodexRefreshTokenImport: boolean;
+	/**
+	 * Exchange and store a Codex CLI refresh token locally. Returns false without
+	 * an exchange if the same token is already on an active row, true if saved.
+	 */
+	importCodexRefreshToken(refreshToken: string): Promise<boolean>;
 	/**
 	 * Resolve the OAuth credential for `provider`, refreshing through the same
 	 * pipeline as {@link AuthStorage.keys.get} but returning the refreshed

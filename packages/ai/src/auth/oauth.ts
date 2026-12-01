@@ -1,8 +1,8 @@
 import { untilAborted } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { getProviderDefinition, PASTE_CODE_LOGIN_PROVIDERS } from "../registry";
-import { getOAuthProvider } from "../registry/oauth";
-import type { OAuthProviderId } from "../registry/oauth/types";
+import { getOAuthProvider, refreshOAuthToken } from "../registry/oauth";
+import type { OAuthCredentials, OAuthProviderId } from "../registry/oauth/types";
 import { installProxyFetch, proxyFetch, withProxyProvider, wrapFetchForProxy } from "../utils/proxy";
 import { providerTypeKey } from "./blocks";
 import type { SessionAffinity } from "./affinity";
@@ -27,6 +27,8 @@ import type {
 	StoredOAuthRefreshOptions,
 	StoredOAuthRefreshResult,
 } from "./types";
+
+const CODEX_PROVIDER = "openai-codex";
 
 type StoredOAuthSelection = {
 	credentialId: number;
@@ -120,6 +122,56 @@ export class OAuthAccounts implements OAuthApi {
 			orgId: newCredential.orgId,
 			orgName: newCredential.orgName,
 		};
+	}
+
+	get supportsCodexRefreshTokenImport(): boolean {
+		return this.#deps.refresher.canImportLocalGrant;
+	}
+
+	async importCodexRefreshToken(refreshToken: string): Promise<boolean> {
+		const provider = CODEX_PROVIDER;
+		if (!this.supportsCodexRefreshTokenImport) {
+			throw new AIError.OAuthError("Codex refresh token import requires local credential storage", {
+				kind: "configuration",
+				provider,
+			});
+		}
+		if (
+			typeof refreshToken !== "string" ||
+			refreshToken.length === 0 ||
+			refreshToken.length > 8192 ||
+			/[\s\p{Cc}]/u.test(refreshToken)
+		) {
+			throw new AIError.OAuthError("Invalid Codex refresh token", { kind: "validation", provider });
+		}
+
+		AIError.assertProviderEnabled(provider);
+		const storedProvider = getProviderDefinition(provider)?.storeCredentialsAs ?? provider;
+		AIError.assertProviderEnabled(storedProvider);
+		const pool = this.#deps.pool;
+		// Inspect persisted active rows: another process may have imported or rotated the grant.
+		const rows = pool.reloadProvider(storedProvider);
+		if (rows.some(({ credential }) => credential.type === "oauth" && credential.refresh === refreshToken)) {
+			return false;
+		}
+
+		let refreshed: OAuthCredentials;
+		try {
+			refreshed = await refreshOAuthToken(provider, { access: "", refresh: refreshToken, expires: 0 });
+		} catch {
+			// The token endpoint can echo request bytes in its error body.
+			throw new AIError.OAuthError("Could not exchange the Codex refresh token", { kind: "token-refresh", provider });
+		}
+		const accountId = refreshed.accountId;
+		if (!accountId || /[\s\p{Cc}]/u.test(accountId)) {
+			throw new AIError.OAuthError("Codex token response did not identify a ChatGPT workspace", {
+				kind: "validation",
+				provider,
+			});
+		}
+		// Codex routing and SQLite identity both use the ChatGPT workspace, not an OpenAI organization claim.
+		await pool.upsertOAuth(storedProvider, { ...refreshed, type: "oauth", orgId: accountId });
+		return true;
 	}
 
 	/**

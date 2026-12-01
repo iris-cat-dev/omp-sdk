@@ -99,14 +99,14 @@ export const openAICodexProfileHook: AfterExchangeHook = async (credentials, con
 		});
 	}
 	const resolvedAccountId = accountId ?? context.stored?.accountId;
+	const orgName = context.phase === "refresh" ? (context.stored?.orgName ?? planType) : planType;
 	return {
 		...credentials,
 		...(resolvedAccountId ? { accountId: resolvedAccountId } : {}),
 		...(email ? { email } : context.stored?.email ? { email: context.stored.email } : {}),
 		...(context.phase === "login" && resolvedAccountId ? { orgId: resolvedAccountId } : {}),
-		...(context.phase === "login" && planType ? { orgName: planType } : {}),
 		...(context.phase === "refresh" && context.stored?.orgId ? { orgId: context.stored.orgId } : {}),
-		...(context.phase === "refresh" && context.stored?.orgName ? { orgName: context.stored.orgName } : {}),
+		...(orgName ? { orgName } : {}),
 	};
 };
 

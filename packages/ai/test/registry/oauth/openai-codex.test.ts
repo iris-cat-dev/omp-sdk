@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "bun:test";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { loginOpenAICodexDevice, openAICodexProfileHook } from "@oh-my-pi/pi-ai/oauth/openai-codex";
 
 afterEach(() => {
@@ -73,4 +74,70 @@ test("rejects Codex login tokens without a workspace or email identity", async (
 			{ provider: "openai-codex", phase: "login", raw: {}, fetch },
 		),
 	).rejects.toMatchObject({ kind: "validation", provider: "openai-codex" });
+});
+
+test("imports only workspace-scoped Codex grants and skips an already stored refresh token", async () => {
+	const profile = { "https://api.openai.com/profile": { email: "Fixture@Example.com" } };
+	const access = jwtWithPayload({
+		...profile,
+		"https://api.openai.com/auth": { chatgpt_account_id: "workspace-fixture" },
+	});
+	const unscopedAccess = jwtWithPayload({
+		...profile,
+		"https://api.openai.com/auth": { poid: "org-fixture" },
+	});
+	const idToken = jwtWithPayload({
+		"https://api.openai.com/auth": { chatgpt_plan_type: "Team" },
+	});
+	const grants: string[] = [];
+	vi.spyOn(globalThis, "fetch").mockImplementation(
+		Object.assign(
+			async (_input: string | URL | Request, init?: RequestInit) => {
+				const grant = new URLSearchParams(String(init?.body));
+				expect(grant.get("grant_type")).toBe("refresh_token");
+				const token = grant.get("refresh_token") ?? "";
+				grants.push(token);
+				if (token === "invalid-fixture") {
+					return Response.json({ error: "invalid_grant", error_description: token }, { status: 400 });
+				}
+				return Response.json({
+					access_token: token === "unscoped-fixture" ? unscopedAccess : access,
+					id_token: idToken,
+					refresh_token: "rotated-fixture",
+					expires_in: 3600,
+				});
+			},
+			{ preconnect: fetch.preconnect },
+		),
+	);
+
+	const store = await SqliteAuthCredentialStore.open(":memory:");
+	try {
+		const { oauth } = new AuthStorage(store);
+		expect(oauth.supportsCodexRefreshTokenImport).toBe(true);
+		await expect(oauth.importCodexRefreshToken("invalid-fixture")).rejects.toThrow(
+			/^Could not exchange the Codex refresh token$/,
+		);
+		await expect(oauth.importCodexRefreshToken("unscoped-fixture")).rejects.toThrow("ChatGPT workspace");
+		await expect(oauth.importCodexRefreshToken(" ")).rejects.toThrow("Invalid Codex refresh token");
+		expect(store.listAuthCredentials("openai-codex")).toHaveLength(0);
+
+		expect(await oauth.importCodexRefreshToken("initial-fixture")).toBe(true);
+		const rows = store.listAuthCredentials("openai-codex");
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.credential).toMatchObject({
+			type: "oauth",
+			access,
+			refresh: "rotated-fixture",
+			accountId: "workspace-fixture",
+			orgId: "workspace-fixture",
+			orgName: "team",
+			email: "fixture@example.com",
+		});
+		expect(await oauth.importCodexRefreshToken("rotated-fixture")).toBe(false);
+		expect(grants).toEqual(["invalid-fixture", "unscoped-fixture", "initial-fixture"]);
+		expect(store.listAuthCredentials("openai-codex")).toEqual(rows);
+	} finally {
+		store.close();
+	}
 });
