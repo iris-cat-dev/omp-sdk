@@ -2065,6 +2065,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		negotiate_protocol: true,
 		prompt: true,
 		abort: true,
+		abort_and_restore_queue: true,
 		get_state: true,
 		get_prompt_context: true,
 		get_messages: true,
@@ -2123,7 +2124,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		output({ type: "available_commands_update", commands: await getAvailableCommands() });
 	};
 	let activeToolOverride: string[] | null = null;
-	let savedToolPresentation: { enabled: string[]; mounted: string[]; registered: string[] } | null = null;
+	let savedToolPresentation: {
+		enabled: string[];
+		mounted: string[];
+		registered: string[];
+		restoreConnectedMCPTools: boolean;
+	} | null = null;
 	let registeredHostToolNames = new Set<string>();
 	const currentTeamRole = () => (workerOptions ? "worker" : teamRunner?.desktopTeamLead ? "lead" : undefined);
 	const validatesTeamToolSelection = (
@@ -2829,6 +2835,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (activeToolOverride !== null) {
 					if (savedToolPresentation !== null) {
 						savedToolPresentation = {
+							...savedToolPresentation,
 							enabled: [
 								...new Set([
 									...savedToolPresentation.enabled.filter(name => !previousHostToolNames.has(name)),
@@ -2844,82 +2851,91 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				return success(id, "set_host_tools", { toolNames: tools.map(tool => tool.name) });
 			}
 
-			case "set_active_tools": {
-				if (desktopPlan?.enabled)
-					return error(id, command.type, "Exit Plan mode before changing the active tool set.");
-				const requested = command.tools;
-				const role = command.desktopTeamRole;
-				if (
-					(role !== undefined && role !== "lead" && role !== "worker") ||
-					(workerOptions ? role !== "worker" : role === "worker") ||
-					(role === "lead" && (!desktopPlan || !teamRunner || session.getGoalModeState()?.enabled)) ||
-					(role !== undefined && requested === null) ||
-					((role !== undefined || teamRunner?.desktopTeamLead) && session.isBusyForSnapshot)
-				) {
-					return error(id, command.type, "Desktop Team tool presentation denied");
-				}
-				if (
-					requested !== null &&
-					(!Array.isArray(requested) ||
-						!requested.every(name => typeof name === "string" && name.trim().length > 0))
-				) {
-					return error(id, "set_active_tools", "tools must be null or an array of non-empty tool names");
-				}
-				if (
-					role !== undefined &&
-					requested !== null &&
-					!validatesTeamToolSelection(
-						requested.map(name => name.trim()),
-						role,
-						true,
-					)
-				) {
-					return error(id, command.type, "Desktop Team tools must use their native or host registry entries");
-				}
-				const roleChanged = !workerOptions && teamRunner?.desktopTeamLead !== (role === "lead");
-				if (requested === null) {
-					const saved = savedToolPresentation;
-					activeToolOverride = null;
-					savedToolPresentation = null;
-					if (saved !== null) {
-						await session.restoreNonMCPToolPresentation(saved.enabled, saved.mounted, saved.registered);
+			case "set_active_tools":
+				// Publish the trusted role under the same lock as tool refreshes.
+				return session.runToolRegistryMutation(async () => {
+					if (desktopPlan?.enabled)
+						return error(id, command.type, "Exit Plan mode before changing the active tool set.");
+					const requested = command.tools;
+					const role = command.desktopTeamRole;
+					if (
+						(role !== undefined && role !== "lead" && role !== "worker") ||
+						(workerOptions ? role !== "worker" : role === "worker") ||
+						(role === "lead" && (!desktopPlan || !teamRunner || session.getGoalModeState()?.enabled)) ||
+						(role !== undefined && requested === null) ||
+						((role !== undefined || teamRunner?.desktopTeamLead) && session.isBusyForSnapshot)
+					) {
+						return error(id, command.type, "Desktop Team tool presentation denied");
+					}
+					if (
+						requested !== null &&
+						(!Array.isArray(requested) ||
+							!requested.every(name => typeof name === "string" && name.trim().length > 0))
+					) {
+						return error(id, "set_active_tools", "tools must be null or an array of non-empty tool names");
+					}
+					if (
+						role !== undefined &&
+						requested !== null &&
+						!validatesTeamToolSelection(
+							requested.map(name => name.trim()),
+							role,
+							true,
+						)
+					) {
+						return error(id, command.type, "Desktop Team tools must use their native or host registry entries");
+					}
+					const roleChanged = !workerOptions && teamRunner?.desktopTeamLead !== (role === "lead");
+					if (requested === null) {
+						const saved = savedToolPresentation;
+						if (saved !== null) {
+							await session.restoreNonMCPToolPresentation(
+								saved.enabled,
+								saved.mounted,
+								saved.registered,
+								saved.restoreConnectedMCPTools,
+							);
+						}
+						activeToolOverride = null;
+						savedToolPresentation = null;
+						if (roleChanged && teamRunner) {
+							teamRunner.setDesktopTeamLead(false);
+							await emitAvailableCommandsUpdate();
+						}
+						return success(id, "set_active_tools", { toolNames: session.getActiveToolNames() });
+					}
+					if (savedToolPresentation === null) {
+						savedToolPresentation = {
+							enabled: session.getEnabledToolNames().filter(name => !isMCPToolName(name)),
+							mounted: session.getMountedXdevToolNames().filter(name => !isMCPToolName(name)),
+							registered: session.getAllToolNames(),
+							restoreConnectedMCPTools: false,
+						};
+					}
+					const nextTools = requested.map(name => name.trim());
+					try {
+						await session.setActiveToolsByName(nextTools);
+						if (role !== undefined && !validatesTeamToolSelection(session.getActiveToolNames(), role)) {
+							if (activeToolOverride !== null) {
+								await session.setActiveToolsByName(activeToolOverride);
+							} else if (savedToolPresentation !== null) {
+								const { enabled, mounted, registered } = savedToolPresentation;
+								await session.restoreNonMCPToolPresentation(enabled, mounted, registered);
+							}
+							throw new Error("Could not activate the Desktop Team tool registry");
+						}
+						activeToolOverride = nextTools;
+						if (role === "lead") savedToolPresentation.restoreConnectedMCPTools = true;
+					} catch (err) {
+						if (activeToolOverride === null) savedToolPresentation = null;
+						throw err;
 					}
 					if (roleChanged && teamRunner) {
-						teamRunner.setDesktopTeamLead(false);
+						teamRunner.setDesktopTeamLead(role === "lead");
 						await emitAvailableCommandsUpdate();
 					}
 					return success(id, "set_active_tools", { toolNames: session.getActiveToolNames() });
-				}
-				if (savedToolPresentation === null) {
-					savedToolPresentation = {
-						enabled: session.getEnabledToolNames().filter(name => !isMCPToolName(name)),
-						mounted: session.getMountedXdevToolNames().filter(name => !isMCPToolName(name)),
-						registered: session.getAllToolNames(),
-					};
-				}
-				const nextTools = requested.map(name => name.trim());
-				try {
-					await session.setActiveToolsByName(nextTools);
-					if (role !== undefined && !validatesTeamToolSelection(session.getActiveToolNames(), role)) {
-						if (activeToolOverride !== null) {
-							await session.setActiveToolsByName(activeToolOverride);
-						} else if (savedToolPresentation !== null) {
-							const { enabled, mounted, registered } = savedToolPresentation;
-							await session.restoreNonMCPToolPresentation(enabled, mounted, registered);
-						}
-						throw new Error("Could not activate the Desktop Team tool registry");
-					}
-					activeToolOverride = nextTools;
-				} catch (err) {
-					if (activeToolOverride === null) savedToolPresentation = null;
-					throw err;
-				}
-				if (roleChanged && teamRunner) {
-					teamRunner.setDesktopTeamLead(role === "lead");
-					await emitAvailableCommandsUpdate();
-				}
-				return success(id, "set_active_tools", { toolNames: session.getActiveToolNames() });
-			}
+				});
 
 			case "live_start":
 			case "live_connect": {

@@ -109,6 +109,8 @@ export interface StructuredSubagentRequest {
 	session: ToolSession;
 	invocationKind: "task" | "eval";
 	assignment: string;
+	/** Short display title supplied by the task caller, independent of the spawn handle. */
+	title?: string;
 	/** Host locale captured before any detached or semaphore-queued spawn can start. */
 	subagentTitleLocale?: string;
 	context?: string;
@@ -604,9 +606,7 @@ function buildExecutorOptions(
 		preparedSession,
 		context: request.context?.trim() || undefined,
 		planReference: undefined,
-		// Task `name` is the spawn handle (id allocation). Eval `label` is a
-		// real UI description. Copy it only for eval so generateTaskLabel can run.
-		description: request.invocationKind === "eval" ? trimToUndefined(request.identity?.label) : undefined,
+		description: trimToUndefined(request.invocationKind === "eval" ? request.identity?.label : request.title),
 		index: request.index ?? 0,
 		parentToolCallId: request.parentToolCallId,
 		detached: request.detached,
@@ -713,7 +713,7 @@ function buildFailureResult(
 			agentSource: policy.agent.source,
 			task: renderSubagentUserPrompt(request.assignment),
 			assignment: request.assignment.trim(),
-			description: request.invocationKind === "eval" ? trimToUndefined(request.identity?.label) : undefined,
+			description: trimToUndefined(request.invocationKind === "eval" ? request.identity?.label : request.title),
 			exitCode: 1,
 			output: "",
 			stderr: message,

@@ -367,7 +367,7 @@ describe("task.batch validation", () => {
 							type: "toolCall",
 							id: "tc-no-solution-space",
 							name: "task",
-							arguments: { context: "# Goal\nX", tasks: [{ name: "Alpha", task: "Do A." }] },
+							arguments: { context: "# Goal\nX", tasks: [{ name: "Alpha", title: "Do A", task: "Do A." }] },
 						},
 					],
 				},
@@ -422,7 +422,14 @@ describe("task.batch validation", () => {
 					},
 				}),
 			);
-			const item = { name: "Alpha", agent: "task", task: "Do A.", solutionSpace: "c", [field]: "stub/model-b" };
+			const item = {
+				name: "Alpha",
+				title: "Do A",
+				agent: "task",
+				task: "Do A.",
+				solutionSpace: "c",
+				[field]: "stub/model-b",
+			};
 			const mock = createMockModel({
 				responses: [
 					{

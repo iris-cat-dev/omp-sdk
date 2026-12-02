@@ -269,6 +269,7 @@ import { AgentOutputManager } from "./task/output-manager";
 import { wrapStreamFnWithProviderConcurrency } from "./task/provider-concurrency";
 import { sessionDelegationBias } from "./task/prompt-policy";
 import { isScoutSpawnable } from "./task/spawn-policy";
+import { resolveSubagentTitleInstruction } from "./task/title-locale";
 import type { StructuredSubagentSchemaMode } from "@oh-my-pi/pi-tui/tools/task";
 import {
 	AUTO_THINKING,
@@ -4794,10 +4795,23 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		);
 		// One transform per conversation: the date/cwd reminder remembers what each
 		// conversation was sent, so the main loop and every advisor get their own.
-		const createTransformProviderContext = () => {
+		const createTransformProviderContext = (includeTaskTitleLocale = false) => {
 			const dateCwdReminder = options.sandboxPolicy ? undefined : new DateCwdReminderInjector();
-			return async (context: Context, transformModel: Model): Promise<Context> => {
+			return async (
+				context: Context,
+				transformModel: Model,
+				inputMessages?: readonly AgentMessage[],
+			): Promise<Context> => {
 				let transformed = obfuscator ? obfuscateProviderContext(obfuscator, context) : context;
+				const taskTitleLocale =
+					includeTaskTitleLocale && inputMessages ? session?.getSubagentTitleLocale(inputMessages) : undefined;
+				const taskTitleInstruction = resolveSubagentTitleInstruction(taskTitleLocale);
+				if (taskTitleInstruction) {
+					transformed = {
+						...transformed,
+						systemPrompt: [...(transformed.systemPrompt ?? []), taskTitleInstruction],
+					};
+				}
 				// The archive was sized for the model active at the last context build; a model switch may have lowered the budget.
 				transformed = capArchiveFrameBytes(transformed, transformModel);
 				transformed = await snapcompactInline.transform(transformed, transformModel);
@@ -4821,7 +4835,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				);
 			};
 		};
-		const transformProviderContext = createTransformProviderContext();
+		const transformProviderContext = createTransformProviderContext(true);
 		const onPayload = async (payload: unknown, model?: Model, signal?: AbortSignal) => {
 			return await extensionRunner.emitBeforeProviderRequest(payload, model, signal);
 		};

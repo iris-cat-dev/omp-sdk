@@ -46,6 +46,9 @@ export interface SubagentEventPayload {
 const outputSchemaInputSchema = type("object | boolean | string | null");
 // Coarse per-spawn thinking effort; must stay in sync with TASK_EFFORTS in ../thinking.
 const effortRule = '"lo" | "med" | "hi"' as const;
+const taskTitle = type("string > 0").describe(
+	"Short, specific display title in the interface language; not the agent name or assignment.",
+);
 
 // Seance-only per-spawn fields the task tool refuses for every other agent.
 // Typed against SeanceTaskSchemaFields so a field added there fails to compile
@@ -74,6 +77,7 @@ function keepSeanceItemKeys<T, I>(item: FluentType<T, I>): FluentType<unknown, I
 
 export const taskItemSchema = type({
 	"name?": "string",
+	title: taskTitle,
 	agent: "string = 'task'",
 	task: "string",
 	solutionSpace: "string",
@@ -84,6 +88,7 @@ export const taskItemSchema = type({
 });
 const taskItemSchemaIsolated = type({
 	"name?": "string",
+	title: taskTitle,
 	agent: "string = 'task'",
 	task: "string",
 	solutionSpace: "string",
@@ -96,6 +101,7 @@ const taskItemSchemaIsolated = type({
 
 export const taskSchema = type({
 	"name?": "string",
+	title: taskTitle,
 	agent: "string = 'task'",
 	task: "string",
 	solutionSpace: "string",
@@ -107,6 +113,7 @@ export const taskSchema = type({
 });
 const taskSchemaNoIsolation = type({
 	"name?": "string",
+	title: taskTitle,
 	agent: "string = 'task'",
 	task: "string",
 	solutionSpace: "string",
@@ -191,6 +198,7 @@ function createTaskSchema(options: {
 		if (options.isolationEnabled) {
 			const item = type.raw({
 				"name?": "string",
+				title: taskTitle,
 				agent,
 				...taskFields,
 				solutionSpace: "string",
@@ -211,6 +219,7 @@ function createTaskSchema(options: {
 		}
 		const item = type.raw({
 			"name?": "string",
+			title: taskTitle,
 			agent,
 			...taskFields,
 			solutionSpace: "string",
@@ -231,6 +240,7 @@ function createTaskSchema(options: {
 	if (options.isolationEnabled) {
 		return type.raw({
 			"name?": "string",
+			title: taskTitle,
 			agent,
 			...taskFields,
 			solutionSpace: "string",
@@ -244,6 +254,7 @@ function createTaskSchema(options: {
 	}
 	return type.raw({
 		"name?": "string",
+		title: taskTitle,
 		agent,
 		...taskFields,
 		solutionSpace: "string",

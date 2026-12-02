@@ -2186,6 +2186,7 @@ export class SessionTools {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		restoreConnectedMCPTools = false,
 	): Promise<void> {
 		return this.runToolRegistryMutation(async () => {
 			const registered = new Set(registeredToolNames);
@@ -2193,6 +2194,15 @@ export class SessionTools {
 				!isMCPToolName(name) && !this.hasBuiltInTool(name) && !registered.has(name);
 			const currentMCPToolNames = this.getSelectedMCPToolNames();
 			const currentMountedMCPToolNames = this.getMountedXdevToolNames().filter(isMCPToolName);
+			if (restoreConnectedMCPTools) {
+				const selected = new Set(currentMCPToolNames);
+				for (const name of this.#mcpManagerToolNames) {
+					const tool = this.#toolRegistry.get(name);
+					if (!tool || selected.has(name)) continue;
+					currentMCPToolNames.push(name);
+					if (isMountableUnderXdev(tool)) currentMountedMCPToolNames.push(name);
+				}
+			}
 			await this.setActiveToolPresentation(
 				[...nonMCPToolNames, ...currentMCPToolNames, ...this.getEnabledToolNames().filter(isLateNonBuiltIn)],
 				[
@@ -2574,6 +2584,7 @@ export class SessionTools {
 	 * after a newer catalog snapshot. Every connected MCP tool becomes available
 	 * (mounted under `xd://` when that transport is active, else top-level);
 	 * while vibe mode is active, activation waits for vibe exit.
+	 * Desktop Team also defers activation, until the normal RPC presentation is restored.
 	 */
 	refreshMCPTools(mcpTools: CustomTool[]): Promise<void> {
 		const snapshot = [...mcpTools];
@@ -2617,18 +2628,17 @@ export class SessionTools {
 			if (managerToolSet.has(tool)) this.#mcpManagerToolNames.add(tool.name);
 		}
 
-		// Connected manager tools become active immediately, except while vibe
-		// narrows the active set to the director's tools: then every MCP tool keeps
-		// its prior selection and vibe exit activates the manager set. Extension-owned
-		// MCP tools always retain their prior selection while both share one registry.
+		// Connected manager tools normally activate immediately. Keep them registered
+		// but out of the model's tool set while Vibe or Desktop Team owns the selection.
 		const vibeActive = this.#installedVibeToolNames.size > 0;
+		const teamActive = extensionRunner?.desktopTeamLead || extensionRunner?.desktopTeamWorkerApproval !== undefined;
 		const retainedActiveMcpToolNames = previousActiveMcpToolNames.filter(
-			name => (vibeActive || this.#extensionMcpTools.has(name)) && this.#toolRegistry.has(name),
+			name => !teamActive && (vibeActive || this.#extensionMcpTools.has(name)) && this.#toolRegistry.has(name),
 		);
 		const nextActive = [
 			...new Set([
 				...this.#getActiveNonMCPToolNames(),
-				...(vibeActive ? [] : this.#mcpManagerToolNames),
+				...(vibeActive || teamActive ? [] : this.#mcpManagerToolNames),
 				...retainedActiveMcpToolNames,
 			]),
 		];

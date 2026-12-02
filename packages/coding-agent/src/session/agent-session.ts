@@ -995,7 +995,7 @@ export class AgentSession implements SettingsScope {
 	 * command.
 	 */
 	readonly #queuedMessageRawText = new WeakMap<AgentMessage, string>();
-	/** Host metadata follows the queued message, but never reaches the transcript or model. */
+	/** Host metadata follows the queued message without changing its transcript. */
 	readonly #subagentTitleLocales = new WeakMap<AgentMessage, string | null>();
 	readonly #inheritedSubagentTitleLocale: string | undefined;
 	#activeSubagentTitleLocale: string | undefined;
@@ -3202,7 +3202,13 @@ export class AgentSession implements SettingsScope {
 		return this.#agentId;
 	}
 
-	getSubagentTitleLocale(): string | undefined {
+	getSubagentTitleLocale(inputMessages?: readonly AgentMessage[]): string | undefined {
+		if (inputMessages) {
+			for (let i = inputMessages.length - 1; i >= 0; i--) {
+				const locale = this.#subagentTitleLocales.get(inputMessages[i]!);
+				if (locale !== undefined) return locale ?? this.#inheritedSubagentTitleLocale;
+			}
+		}
 		return this.#activeSubagentTitleLocale ?? this.#inheritedSubagentTitleLocale;
 	}
 
@@ -7401,8 +7407,14 @@ export class AgentSession implements SettingsScope {
 		nonMCPToolNames: string[],
 		nonMCPMountedToolNames: string[],
 		registeredToolNames: readonly string[],
+		restoreConnectedMCPTools?: boolean,
 	): Promise<void> {
-		return this.#tools.restoreNonMCPToolPresentation(nonMCPToolNames, nonMCPMountedToolNames, registeredToolNames);
+		return this.#tools.restoreNonMCPToolPresentation(
+			nonMCPToolNames,
+			nonMCPMountedToolNames,
+			registeredToolNames,
+			restoreConnectedMCPTools,
+		);
 	}
 
 	/** Current enabled eval prelude definitions. */

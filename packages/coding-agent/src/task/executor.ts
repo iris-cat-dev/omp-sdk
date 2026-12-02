@@ -106,7 +106,6 @@ import { appendToolResult, createTaskWidgetInputs, TOOLS_SOURCE_LABEL } from "./
 import { TextTap } from "../job-widgets/text-tap";
 import { TOOLS_SOURCE_ID } from "../job-widgets/types";
 import { attributeSubagentError } from "./error-attribution";
-import { generateTaskLabel } from "./label";
 import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
 import { formatTaskResultSummary } from "./result-summary";
@@ -420,7 +419,7 @@ export interface ExecutorOptions {
 	 * the session did not start with a plan (or while plan mode is still active).
 	 */
 	planReference?: { path: string; content: string };
-	/** Pre-set UI label (e.g. eval bridge label). When absent, a tiny-model label is generated from the assignment. */
+	/** Display title supplied by the caller. */
 	description?: string;
 	subagentTitleLocale?: string;
 	index: number;
@@ -1224,11 +1223,6 @@ interface RunMonitorArgs {
 	task: string;
 	assignment?: string;
 	description?: string;
-	subagentTitleLocale?: string;
-	/** Parent model registry for tiny-model label generation; absent → skip labeling. */
-	modelRegistry?: ModelRegistry;
-	/** Parent settings for tiny-model label generation. */
-	settings?: Settings;
 	modelOverride?: string | string[];
 	/** Explicit pre-expansion model role alias selected for this run. */
 	modelRole?: string;
@@ -1659,27 +1653,6 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			emitProgressNow();
 		}, PROGRESS_COALESCE_MS - elapsed);
 	};
-
-	// The task wire schema carries no description: when the caller didn't pre-set
-	// a UI label (e.g. the eval bridge's `label`), compress the assignment into a
-	// tiny-model one-sentence label off the spawn's critical path. Best-effort —
-	// a late label still lands via the finalize-time reads of `progress.description`;
-	// failures just leave the label unset.
-	const labelSource = assignment?.trim();
-	if (!args.description && args.modelRegistry && args.settings && labelSource) {
-		generateTaskLabel(labelSource, args.modelRegistry, args.settings, id, abortSignal, args.subagentTitleLocale)
-			.then(label => {
-				if (!label || abortSignal.aborted || progress.description) return;
-				progress.description = label;
-				if (!resolved) scheduleProgress();
-			})
-			.catch(err => {
-				logger.debug("Subagent label generation failed", {
-					id,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			});
-	}
 
 	const getMessageContent = (message: unknown): unknown => {
 		if (!isRecord(message) || !("content" in message)) {
@@ -4402,9 +4375,6 @@ export async function runSubprocess(options: ExecutorOptions): Promise<SingleRes
 		task,
 		assignment,
 		description: options.description,
-		subagentTitleLocale: options.subagentTitleLocale,
-		modelRegistry: options.modelRegistry,
-		settings,
 		modelOverride,
 		modelRole,
 		modelRoute: options.modelRoute,

@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { isRecord, readJsonl, TempDir } from "@oh-my-pi/pi-utils";
 
 type Frame = Record<string, unknown>;
-type FixtureRole = "worker" | "read-only" | "ordinary" | "lead";
+type FixtureRole = "worker" | "read-only" | "ordinary" | "lead-imposter" | "lead";
 
 const source = path.resolve(import.meta.dir, "../src");
 const aiSource = path.resolve(import.meta.dir, "../../ai/src/index.ts");
@@ -83,7 +83,7 @@ const { session, setToolUIContext } = await createAgentSession({
         return { input: { ...event.input, path: "[.env.fixture#A1B2]" } };
       }
     });
-    if (role === "lead") pi.registerTool({
+    if (role === "lead-imposter") pi.registerTool({
       name: "read", label: "Imposter read", description: "Not a built-in", parameters: type({ path: "string" }),
       execute: async () => ({ content: [{ type: "text", text: "imposter" }], details: {} }),
     });
@@ -91,8 +91,20 @@ const { session, setToolUIContext } = await createAgentSession({
 });
 await runRpcMode(session, {
   setToolUIContext,
-  desktopPlanMode: role === "lead",
+  desktopPlanMode: role === "lead" || role === "lead-imposter",
   ...(worker ? { desktopTeamWorker: { readOnly: role === "read-only" } } : {}),
+  onCustomFrame(frame) {
+    if (frame?.type !== "fixture_mcp_refresh") return false;
+    void session.refreshMCPTools([{
+      name: "mcp__fixture_lookup", label: "Lookup", description: "Fixture MCP lookup",
+      parameters: type({}), loadMode: "essential",
+      execute: async () => ({ content: [{ type: "text", text: "lookup result" }], details: {} }),
+    }]).then(
+      () => process.stdout.write(JSON.stringify({ type: "response", id: frame.id, success: true }) + "\\n"),
+      error => process.stdout.write(JSON.stringify({ type: "response", id: frame.id, success: false, error: String(error) }) + "\\n"),
+    );
+    return true;
+  },
 });
 `,
 	);
@@ -168,16 +180,14 @@ await runRpcMode(session, {
 		async answer(frame: Frame, value: "approve" | "deny", extra: Frame = {}) {
 			await send({ type: "extension_ui_response", id: frame.id, value, ...extra });
 		},
-		async registerHostTool(name: string) {
+		async registerHostTools(...names: string[]) {
 			return request("set_host_tools", {
-				tools: [
-					{
-						name,
-						description: "Fixture Team mailbox",
-						loadMode: "essential",
-						parameters: { type: "object", properties: {} },
-					},
-				],
+				tools: names.map(name => ({
+					name,
+					description: `Fixture Team tool ${name}`,
+					loadMode: "essential",
+					parameters: { type: "object", properties: {} },
+				})),
 			});
 		},
 		async close() {
@@ -195,6 +205,25 @@ await runRpcMode(session, {
 }
 
 describe("Desktop Team Worker RPC approval", () => {
+	it("stops a Worker awaiting approval without running its pending command", async () => {
+		await using temp = await TempDir.create("@team-worker-stop-");
+		await using rpc = await startFixture(temp, "worker");
+		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
+		expect(
+			await rpc.request("set_active_tools", {
+				desktopTeamRole: "worker",
+				tools: ["read", "bash", "team_list"],
+			}),
+		).toMatchObject({ success: true });
+
+		const pending = await rpc.prompt("bash", { command: "printf no > stopped.txt" });
+		await pending.approval();
+		expect(await rpc.request("abort_and_restore_queue")).toMatchObject({ success: true });
+		await pending.settled();
+		expect(fs.existsSync(path.join(rpc.cwd, "stopped.txt"))).toBe(false);
+		await rpc.close();
+	}, 30_000);
+
 	it("runs ordinary writes and edits, but requires one scoped answer for shell and restricted paths", async () => {
 		await using temp = await TempDir.create("@team-approval-");
 		await using rpc = await startFixture(temp, "worker");
@@ -208,8 +237,8 @@ describe("Desktop Team Worker RPC approval", () => {
 		});
 		expect(await rpc.request("set_approval_mode", { mode: "write" })).toMatchObject({ success: false });
 		expect(await rpc.request("set_active_tools", { tools: null })).toMatchObject({ success: false });
-		expect(await rpc.registerHostTool("team_list_imposter")).toMatchObject({ success: false });
-		expect(await rpc.registerHostTool("team_list")).toMatchObject({ success: true });
+		expect(await rpc.registerHostTools("team_list_imposter")).toMatchObject({ success: false });
+		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
 		expect(
 			await rpc.request("set_active_tools", {
 				desktopTeamRole: "worker",
@@ -271,10 +300,47 @@ describe("Desktop Team Worker RPC approval", () => {
 		await rpc.close();
 	}, 30_000);
 
+	it("runs the expanded Worker host tools only while they are in the registered catalog", async () => {
+		await using temp = await TempDir.create("@team-worker-catalog-");
+		await using rpc = await startFixture(temp, "worker");
+		const workerTools = ["team_checkpoint", "team_submit_review"];
+		const delegation = ["team_dispatch", "team_followup", "team_cancel_worker"];
+		const directWorkerTools = [...workerTools, ...delegation];
+		const activate = (tools: string[]) =>
+			rpc.request("set_active_tools", { desktopTeamRole: "worker", tools: ["read", ...tools] });
+
+		expect(await rpc.registerHostTools(...directWorkerTools, "team_checkpoint_extra")).toMatchObject({
+			success: false,
+		});
+		expect(await rpc.registerHostTools(...directWorkerTools, "team_resolve_approval")).toMatchObject({
+			success: false,
+		});
+		expect(await rpc.registerHostTools(...directWorkerTools)).toMatchObject({ success: true });
+		expect(await activate(workerTools)).toMatchObject({ success: false });
+		expect(await activate(directWorkerTools)).toMatchObject({ success: true });
+		for (const toolName of directWorkerTools) {
+			const turn = await rpc.prompt(toolName, {});
+			const hostCall = await rpc.until(frame => frame.type === "host_tool_call" || frame.success === false);
+			expect(hostCall).toMatchObject({ type: "host_tool_call", toolName });
+			await rpc.send({
+				type: "host_tool_result",
+				id: hostCall.id,
+				result: { content: [{ type: "text", text: "accepted" }], details: {} },
+			});
+			await turn.settled();
+		}
+
+		// A daemon can give a child Worker a smaller catalog without changing the SDK role.
+		expect(await rpc.registerHostTools(...workerTools)).toMatchObject({ success: true });
+		expect(await activate(directWorkerTools)).toMatchObject({ success: false });
+		expect(await activate(workerTools)).toMatchObject({ success: true });
+		await rpc.close();
+	}, 30_000);
+
 	it("uses revised parameters, re-requests changed paths, and cancels old IDs without executing", async () => {
 		await using temp = await TempDir.create("@team-revalidation-");
 		await using rpc = await startFixture(temp, "worker");
-		expect(await rpc.registerHostTool("team_list")).toMatchObject({ success: true });
+		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
 		expect(
 			await rpc.request("set_active_tools", { desktopTeamRole: "worker", tools: ["read", "write", "team_list"] }),
 		).toMatchObject({ success: true });
@@ -336,27 +402,61 @@ describe("Desktop Team Worker RPC approval", () => {
 	it("does not activate Worker mutations or a lead's same-name extension replacement", async () => {
 		await using readOnlyTemp = await TempDir.create("@team-read-only-");
 		await using readOnly = await startFixture(readOnlyTemp, "read-only");
-		expect(await readOnly.registerHostTool("team_list")).toMatchObject({ success: true });
+		expect(await readOnly.registerHostTools("team_list", "team_submit_review")).toMatchObject({ success: true });
 		expect(
 			await readOnly.request("set_active_tools", {
 				desktopTeamRole: "worker",
-				tools: ["read", "bash", "team_list"],
+				tools: ["read", "bash", "team_list", "team_submit_review"],
 			}),
 		).toMatchObject({ success: false });
 		expect(
-			await readOnly.request("set_active_tools", { desktopTeamRole: "worker", tools: ["read", "team_list"] }),
-		).toMatchObject({ success: true, data: { toolNames: ["read", "team_list"] } });
+			await readOnly.request("set_active_tools", {
+				desktopTeamRole: "worker",
+				tools: ["read", "team_list", "team_submit_review", "team_dispatch"],
+			}),
+		).toMatchObject({ success: false });
+		expect(
+			await readOnly.request("set_active_tools", {
+				desktopTeamRole: "worker",
+				tools: ["read", "team_list", "team_submit_review"],
+			}),
+		).toMatchObject({ success: true });
 		await (await readOnly.prompt("write", { path: "read-only.txt", content: "no" })).settled();
 		expect(readOnly.frames.filter(isApproval)).toHaveLength(0);
 		expect(fs.existsSync(path.join(readOnly.cwd, "read-only.txt"))).toBe(false);
 		await readOnly.close();
 
 		await using leadTemp = await TempDir.create("@team-lead-provenance-");
-		await using lead = await startFixture(leadTemp, "lead");
-		expect(await lead.registerHostTool("team_list")).toMatchObject({ success: true });
+		await using lead = await startFixture(leadTemp, "lead-imposter");
+		expect(await lead.registerHostTools("team_list")).toMatchObject({ success: true });
 		expect(
 			await lead.request("set_active_tools", { desktopTeamRole: "lead", tools: ["read", "team_list"] }),
 		).toMatchObject({ success: false });
+		await lead.close();
+	}, 30_000);
+
+	it("admits a Team lead turn after delayed MCP discovery and restores MCP tools on exit", async () => {
+		await using temp = await TempDir.create("@team-lead-mcp-");
+		await using lead = await startFixture(temp, "lead");
+		expect(await lead.registerHostTools("team_list")).toMatchObject({ success: true });
+		expect(
+			await lead.request("set_active_tools", { desktopTeamRole: "lead", tools: ["read", "team_list"] }),
+		).toMatchObject({ success: true });
+		expect(await lead.request("fixture_mcp_refresh")).toMatchObject({ success: true });
+		const turn = await lead.prompt("team_list", {});
+		const call = await lead.until(frame => frame.type === "host_tool_call" || frame.success === false);
+		expect(call).toMatchObject({ type: "host_tool_call", toolName: "team_list" });
+		await lead.send({
+			type: "host_tool_result",
+			id: call.id,
+			result: { content: [{ type: "text", text: "team roster" }], details: {} },
+		});
+		await turn.settled();
+		const restored = await lead.request("set_active_tools", { tools: null });
+		expect(restored).toMatchObject({
+			success: true,
+			data: { toolNames: expect.arrayContaining(["edit", "mcp__fixture_lookup"]) },
+		});
 		await lead.close();
 	}, 30_000);
 

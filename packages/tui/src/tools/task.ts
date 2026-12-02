@@ -2250,6 +2250,8 @@ export const LABEL_MAX = 80;
 export interface TaskItem {
 	/** Stable agent name; becomes the registry/IRC id. Default = generated AdjectiveNoun. */
 	name?: string;
+	/** Short display title; never used as the agent ID or assignment. */
+	title?: string;
 	/** Agent type to run this item (e.g. "scout"). Defaults to the spawn policy's default agent. */
 	agent?: string;
 	/** Historical source session selected by the bundled consult agent. */
@@ -2275,13 +2277,15 @@ export interface TaskItem {
 
 /**
  * Runtime params union over both wire shapes. The model sees exactly one shape
- * (`{ context, tasks[] }` when `task.batch` is on, `{ name?, agent?, task }`
+ * (`{ context, tasks[] }` when `task.batch` is on, `{ name?, title, agent?, task }`
  * otherwise); runtime stays permissive so internal callers and stale
  * transcripts using the flat form keep working under either setting.
  */
 export interface TaskParams {
 	/** Stable agent name (flat form). */
 	name?: string;
+	/** Short display title (flat form); see {@link TaskItem.title}. */
+	title?: string;
 	/** Agent type to spawn (flat form); omitted values resolve from the session spawn policy. */
 	agent?: string;
 	/** Historical source session selected by the bundled consult agent. */

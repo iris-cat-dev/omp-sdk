@@ -7,6 +7,7 @@
 - Added native Desktop Plan mode: review submitted session-local Markdown, refine it, or approve that exact revision after reopening the session.
 - Plan mode asks about unresolved decisions that materially affect scope or success. Desktop prevents a proposal from being submitted in the same tool batch as a clarification.
 - Added a trusted Desktop Team Worker approval gate for native tools: ordinary checkout writes can proceed, explicit Bash allow rules can be delegated, and other eligible actions require one-time human approval bound to their final command or file paths. Team Workers keep their assigned model and cannot use raw RPC shell or extension commands.
+- Added trusted Desktop Team Worker host-tool support for checkpoints, review submissions, and delegation. The host's registered catalog controls which operations each Worker can activate; native tool permissions are unchanged.
 - Added live native Bash execution traces to foreground, background, and final tool details in both generic and Desktop Node SDK builds, preserving real command/output attribution through failure, timeout, and cancellation.
 - Added `compactionCount` to session statistics and RPC `get_session_stats`, counting persisted compactions on the selected branch across resume without including unsuccessful attempts.
 - Added opt-in sandbox image generation through the host's native image settings, sandbox-only input/output files and profile-3 admission; QQ can upload generated images without exposing other host tools.
@@ -31,6 +32,7 @@
 
 ### Changed
 
+- Native `task` calls carry a short display `title` for each child at launch. Desktop's per-message interface locale guides the parent model's title, without translating the assignment or making a separate title-generation request.
 - Reduced standalone binary size by disabling bundled bytecode, trading faster startup for smaller executables.
 - Reduced the packaged Node SDK footprint while retaining browser, code-parsing, and ordinary image capabilities.
 - Core Node SDK builds now exclude offline worker/client JavaScript, model downloaders, local embedding initialization, and MLX scripts through compile-time module boundaries; `--profile=core|full` retains remote services, shared worker IPC/inbox behavior, and the original full SDK/Bun client exports, helper bindings, and lifecycle.
@@ -47,6 +49,8 @@
 
 ### Fixed
 
+- Fixed delayed MCP discovery causing the Desktop Team tool registry to reject a prompt. Connected MCP tools stay off the model's tool list in Team and become available again when the normal RPC tool set is restored.
+- Fixed Desktop Team Workers rejecting host Stop. Workers accept the stop-and-restore command without allowing raw shell execution or replacement prompts.
 - Saved `google-antigravity` selectors, custom provider declarations, and discovery caches cannot re-enable the retired route. Gemini CLI and `.gemini` discovery remain available.
 - Gemini tool-call interruption reminders fire once until a tool call or a fresh user prompt resets the guard.
 - Gemini grounded web search uses the desktop-compatible transport for both the search request and citation redirects, honoring additional trusted CA certificates.

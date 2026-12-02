@@ -173,7 +173,6 @@ import { type DictationTarget, MicCursor, type SttCallbacks, STTController, type
 import type { SpaceHoldHandler } from "@oh-my-pi/pi-tui/space-hold";
 import { resolveCliEntryCmd } from "../subprocess/worker-client";
 import { discoverTitleSystemPromptFile, resolvePromptInput } from "../system-prompt";
-import { labelEchoesHandle } from "../task/label";
 import { agentTypeBadge, formatTaskId } from "@oh-my-pi/pi-tui/tools/task";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import { isMCPToolName } from "../tools/builtin-names";
@@ -1199,6 +1198,18 @@ function renderSubagentToolPreview(session: ObservableSession, width: number): s
 		line += `: ${theme.fg("dim", previewLine(detail, Math.min(TRUNCATE_LENGTHS.SHORT, detailBudget)))}`;
 	}
 	return truncateToWidth(`${line}${elapsedLabel}`, width, "");
+}
+
+/** Avoid displaying a spawn's address twice, including an auto-numbered address. */
+function labelEchoesHandle(handle: string, label: string): boolean {
+	if (label.localeCompare(handle, undefined, { sensitivity: "accent" }) === 0) return true;
+	const separator = handle.lastIndexOf("-");
+	if (separator <= 0) return false;
+	const suffix = handle.slice(separator + 1);
+	return (
+		/^\d+$/.test(suffix) &&
+		handle.slice(0, separator).localeCompare(label, undefined, { sensitivity: "accent" }) === 0
+	);
 }
 
 /**

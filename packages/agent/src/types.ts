@@ -255,8 +255,14 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * Optional transform applied to the final provider context after conversion,
 	 * normalization, and append-only context handling, but before telemetry capture
 	 * and provider send.
+	 * `inputMessages` are this request's newly dequeued inputs, before their
+	 * transcript events are emitted; absent for side requests.
 	 */
-	transformProviderContext?: (context: Context, model: Model) => Context | Promise<Context>;
+	transformProviderContext?: (
+		context: Context,
+		model: Model,
+		inputMessages?: readonly AgentMessage[],
+	) => Context | Promise<Context>;
 
 	/** Remembers sent tool definitions to fill {@link Context.inactiveTools}. */
 	sentToolDefinitions?: SentToolDefinitions;
