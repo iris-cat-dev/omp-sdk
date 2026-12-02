@@ -109,6 +109,8 @@ export interface StructuredSubagentRequest {
 	session: ToolSession;
 	invocationKind: "task" | "eval";
 	assignment: string;
+	/** Host locale captured before any detached or semaphore-queued spawn can start. */
+	subagentTitleLocale?: string;
 	context?: string;
 	agent?: string;
 	/** Saved source session selected for the bundled seance agent. */
@@ -598,6 +600,7 @@ function buildExecutorOptions(
 		agent: policy.effectiveAgent,
 		task: renderSubagentUserPrompt(request.assignment),
 		assignment: request.assignment.trim(),
+		subagentTitleLocale: request.subagentTitleLocale,
 		preparedSession,
 		context: request.context?.trim() || undefined,
 		planReference: undefined,

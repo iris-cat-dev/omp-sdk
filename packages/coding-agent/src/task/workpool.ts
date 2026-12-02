@@ -26,6 +26,7 @@ export interface WorkPoolItem {
 	id: string;
 	seq: number;
 	text: string;
+	subagentTitleLocale?: string;
 	agentId?: string;
 	batchId?: string;
 	status: "queued" | "running" | "completed" | "failed" | "cancelled";
@@ -155,9 +156,10 @@ export class WorkPool {
 		if (this.closed) throw new ToolError(`workpool ${this.name} is closed`);
 		if (texts.length === 0) return [];
 		const queued: WorkPoolItem[] = [];
+		const subagentTitleLocale = this.session.getSubagentTitleLocale?.();
 		for (const text of texts) {
 			const seq = this.#nextSeq++;
-			const item: WorkPoolItem = { id: `${this.name}#${seq}`, seq, text, status: "queued" };
+			const item: WorkPoolItem = { id: `${this.name}#${seq}`, seq, text, status: "queued", subagentTitleLocale };
 			this.items.push(item);
 			queued.push(item);
 		}
@@ -383,6 +385,8 @@ export class WorkPool {
 							session: this.session,
 							invocationKind: "eval",
 							assignment: message,
+							// The first item queued for this new worker triggered its spawn.
+							subagentTitleLocale: batch.items[0]?.subagentTitleLocale,
 							...(this.context ? { context: this.context } : {}),
 							agent: this.policy.agentName,
 							identity: { id: agent.id },

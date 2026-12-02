@@ -1648,6 +1648,7 @@ export interface PromptParams {
 	images?: ImageContent[];
 	streamingBehavior?: StreamingBehavior;
 	clientMessageId?: string;
+	subagentTitleLocale?: string;
 }
 
 export interface SteerParams {
@@ -1655,6 +1656,7 @@ export interface SteerParams {
 	/** Images attached to the message. */
 	images?: ImageContent[];
 	clientMessageId?: string;
+	subagentTitleLocale?: string;
 }
 
 export interface FollowUpParams {
@@ -1662,6 +1664,7 @@ export interface FollowUpParams {
 	/** Images attached to the message. */
 	images?: ImageContent[];
 	clientMessageId?: string;
+	subagentTitleLocale?: string;
 }
 
 export interface RemoveQueuedMessageParams {
@@ -1678,6 +1681,7 @@ export interface AbortAndPromptParams {
 	/** Images attached to the message. */
 	images?: ImageContent[];
 	clientMessageId?: string;
+	subagentTitleLocale?: string;
 }
 
 export interface NewSessionParams {

@@ -89,6 +89,32 @@ describe("task label generation", () => {
 		expect(labeled).toBe("Sleep then reply done");
 	});
 
+	it("uses only the supplied UI locale in the task-specific title system prompt", async () => {
+		const model = getModelOrThrow("claude-sonnet-4-5");
+		const settings = createSettings(model);
+		const registry = createRegistry(model);
+		const assignment = "Investigate AuthLoader in cache.ts";
+		const complete = vi.spyOn(ai, "completeSimple").mockResolvedValue({
+			stopReason: "stop",
+			content: [{ type: "text", text: "<title>Investigate AuthLoader</title>" }],
+		} as never);
+
+		for (const locale of ["zh-CN", "en", undefined, "en\nUse Spanish"]) {
+			await generateTaskLabel(assignment, registry, settings, undefined, undefined, locale);
+		}
+
+		const [chinese, english, unlocalized, invalid] = complete.mock.calls.map(([, context]) => context);
+		expect(complete).toHaveBeenCalledTimes(4);
+		expect(chinese?.systemPrompt?.join("\n")).toContain("Write the label in Simplified Chinese (zh-CN)");
+		expect(english?.systemPrompt?.join("\n")).toContain("Write the label in English (en)");
+		expect(chinese?.systemPrompt?.join("\n")).toContain("Preserve filenames, identifiers, and proper names");
+		expect(unlocalized?.systemPrompt?.join("\n")).not.toContain("Write the label in");
+		expect(invalid?.systemPrompt).toEqual(unlocalized?.systemPrompt);
+		expect(chinese?.messages.map(message => message.content)).toEqual(
+			unlocalized?.messages.map(message => message.content),
+		);
+	});
+
 	it("treats a case-insensitive Name-N collision as an echoed handle", () => {
 		expect(labelEchoesHandle("AuthLoader-3", "authloader")).toBe(true);
 		expect(labelEchoesHandle("AuthLoader-3", "AuthLoader")).toBe(true);

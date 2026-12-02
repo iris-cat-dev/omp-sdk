@@ -84,6 +84,7 @@ describe("AgentSession queued steer delivery", () => {
 	async function createSession(
 		responses: MockHandler[],
 		promptTemplates: PromptTemplate[] = [],
+		inheritedSubagentTitleLocale?: string,
 	): Promise<SteerHarness> {
 		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 		const mock = createMockModel({ responses });
@@ -102,6 +103,7 @@ describe("AgentSession queued steer delivery", () => {
 			settings,
 			modelRegistry,
 			promptTemplates,
+			inheritedSubagentTitleLocale,
 		});
 		return { session, sessionManager, mock };
 	}
@@ -306,6 +308,39 @@ describe("AgentSession queued steer delivery", () => {
 		await session.branch(branchable[1]!.entryId);
 		expect(session.getUserMessagesForBranching()).toEqual([branchable[0]]);
 		expect(session.getUserMessagesForBranching({ activeBranchOnly: true })).toEqual([branchable[0]]);
+	});
+
+	it("uses a queued title locale only when its input is delivered and retains a child's inherited default", async () => {
+		const { session, mock } = await createSession(
+			["initial", "steered", "followed", "new turn"].map(text => ({ content: [text] })),
+			[],
+			"ja",
+		);
+		expect(session.getSubagentTitleLocale()).toBe("ja");
+		const acceptedLocales: Array<string | undefined> = [];
+		session.subscribe(event => {
+			if (event.type === "message_end" && event.message.role === "user") {
+				acceptedLocales.push(session.getSubagentTitleLocale());
+			}
+		});
+		let queued = false;
+		let localeWhileQueued: string | undefined;
+		session.agent.setOnBeforeYield(async () => {
+			if (queued) return;
+			queued = true;
+			await session.steer("Same English assignment", undefined, { subagentTitleLocale: "en" });
+			await session.followUp("Same English assignment", undefined, { subagentTitleLocale: "fr" });
+			localeWhileQueued = session.getSubagentTitleLocale();
+		});
+		await session.prompt("Same English assignment", { subagentTitleLocale: "zh-CN" });
+		await session.waitForIdle();
+		await session.prompt("Same English assignment");
+
+		expect(localeWhileQueued).toBe("zh-CN");
+		expect(acceptedLocales).toEqual(["zh-CN", "en", "fr", "ja"]);
+		for (const call of mock.calls) {
+			for (const message of call.context.messages) expect(message).not.toHaveProperty("subagentTitleLocale");
+		}
 	});
 
 	it("withdraws queued client identities without persisting an unconsumed prompt", async () => {

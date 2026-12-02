@@ -689,6 +689,8 @@ export interface CreateAgentSessionOptions {
 	 * {@link AgentSession.setTitleSystemPrompt}.
 	 */
 	titleSystemPrompt?: string;
+	/** Spawn-time host UI locale inherited by nested subagent descriptions. */
+	inheritedSubagentTitleLocale?: string;
 	/** Optional provider-facing session identifier for prompt caches and sticky auth selection.
 	 * Keeps persisted session files isolated while reusing provider-side caches. */
 	providerSessionId?: string;
@@ -2798,6 +2800,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			getLastAssistantText: () => session?.getLastAssistantText(),
 			getYieldReportText: toolCallId => resolveYieldReportText(session?.messages ?? [], toolCallId),
 			getToolCallIntent: toolCallId => resolveToolCallIntent(session?.messages ?? [], toolCallId),
+			getSubagentTitleLocale: () => session?.getSubagentTitleLocale(),
 			setWorkPoolYieldItems: items => session.setWorkPoolYieldItems(items),
 			getCheckpointState: () => session.getCheckpointState(),
 			setCheckpointState: state => session.setCheckpointState(state ?? undefined),
@@ -5335,6 +5338,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			// resource frame would otherwise report every server as empty.
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
+			inheritedSubagentTitleLocale: options.inheritedSubagentTitleLocale,
 			autoTitle: options.autoTitle === true && !isSubagentSession,
 		});
 		hasSession = true;

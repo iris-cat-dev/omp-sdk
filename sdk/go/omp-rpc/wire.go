@@ -8390,9 +8390,10 @@ func (c Commands) NegotiateProtocol(ctx context.Context, p NegotiateProtocolComm
 type PromptCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
-	Images            []ImageContent     `json:"images,omitempty"`
-	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
-	ClientMessageID   *string            `json:"clientMessageId,omitempty"`
+	Images              []ImageContent     `json:"images,omitempty"`
+	StreamingBehavior   *StreamingBehavior `json:"streamingBehavior,omitempty"`
+	ClientMessageID     *string            `json:"clientMessageId,omitempty"`
+	SubagentTitleLocale *string            `json:"subagentTitleLocale,omitempty"`
 }
 
 // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
@@ -8407,8 +8408,9 @@ func (c Commands) Prompt(ctx context.Context, p PromptCommand) (PromptAck, error
 type SteerCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
-	Images          []ImageContent `json:"images,omitempty"`
-	ClientMessageID *string        `json:"clientMessageId,omitempty"`
+	Images              []ImageContent `json:"images,omitempty"`
+	ClientMessageID     *string        `json:"clientMessageId,omitempty"`
+	SubagentTitleLocale *string        `json:"subagentTitleLocale,omitempty"`
 }
 
 // Steer sends "steer": Queue a steering message.
@@ -8420,8 +8422,9 @@ func (c Commands) Steer(ctx context.Context, p SteerCommand) error {
 type FollowUpCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
-	Images          []ImageContent `json:"images,omitempty"`
-	ClientMessageID *string        `json:"clientMessageId,omitempty"`
+	Images              []ImageContent `json:"images,omitempty"`
+	ClientMessageID     *string        `json:"clientMessageId,omitempty"`
+	SubagentTitleLocale *string        `json:"subagentTitleLocale,omitempty"`
 }
 
 // FollowUp sends "follow_up": Queue a follow-up message.
@@ -8463,8 +8466,9 @@ func (c Commands) Abort(ctx context.Context) error {
 type AbortAndPromptCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
-	Images          []ImageContent `json:"images,omitempty"`
-	ClientMessageID *string        `json:"clientMessageId,omitempty"`
+	Images              []ImageContent `json:"images,omitempty"`
+	ClientMessageID     *string        `json:"clientMessageId,omitempty"`
+	SubagentTitleLocale *string        `json:"subagentTitleLocale,omitempty"`
 }
 
 // AbortAndPrompt sends "abort_and_prompt": Abort the current run and submit a prompt; completed by its `prompt_result`.

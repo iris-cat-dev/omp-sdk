@@ -994,6 +994,10 @@ export class AgentSession implements SettingsScope {
 	 * command.
 	 */
 	readonly #queuedMessageRawText = new WeakMap<AgentMessage, string>();
+	/** Host metadata follows the queued message, but never reaches the transcript or model. */
+	readonly #subagentTitleLocales = new WeakMap<AgentMessage, string | null>();
+	readonly #inheritedSubagentTitleLocale: string | undefined;
+	#activeSubagentTitleLocale: string | undefined;
 
 	// Event subscription state
 	#unsubscribeAgent?: () => void;
@@ -2324,6 +2328,7 @@ export class AgentSession implements SettingsScope {
 		// session `serviceTier` that drives `/fast` and OpenAI/Anthropic priority.
 		this.agent.serviceTierResolver = model => this.#models.effectiveServiceTier(model);
 		this.#titleSystemPrompt = config.titleSystemPrompt;
+		this.#inheritedSubagentTitleLocale = config.inheritedSubagentTitleLocale;
 		this.#autoTitle = config.autoTitle === true;
 		this.#transformContext = config.transformContext ?? (messages => messages);
 		this.#sideStreamFn = config.sideStreamFn ?? streamSimple;
@@ -3194,6 +3199,10 @@ export class AgentSession implements SettingsScope {
 
 	getAgentId(): string | undefined {
 		return this.#agentId;
+	}
+
+	getSubagentTitleLocale(): string | undefined {
+		return this.#activeSubagentTitleLocale ?? this.#inheritedSubagentTitleLocale;
 	}
 
 	/** Supervisor ownership remains stable while the embedded conversation rewrites its transcript. */
@@ -4074,6 +4083,12 @@ export class AgentSession implements SettingsScope {
 	 * the recovery wait always sees the in-flight handler and blocks until it — and
 	 * everything it schedules — settles. */
 	#dispatchAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "message_start") {
+			// Admission alone does not change the spawning context: the tool calls
+			// of the preceding input may still be running when a steer is queued.
+			const locale = this.#subagentTitleLocales.get(event.message);
+			if (locale !== undefined) this.#activeSubagentTitleLocale = locale ?? undefined;
+		}
 		// Revoke before the first await: delayed end-of-turn maintenance must
 		// never revoke a foreground-control grant acquired by a later prompt.
 		const computerControlRevocation =
@@ -6803,6 +6818,7 @@ export class AgentSession implements SettingsScope {
 		// The cleared context is a new transcript: an aside or held message captured for the old one drops
 		// its record instead of landing here (mirrors newSession()).
 		this.#sessionGeneration++;
+		this.#activeSubagentTitleLocale = undefined;
 		this.#pendingNextTurnMessages = [];
 		this.#experimentalContextNotesReminder = undefined;
 		this.#scheduledHiddenNextTurnGeneration = undefined;
@@ -8521,6 +8537,7 @@ export class AgentSession implements SettingsScope {
 		if (options?.userInitiated ?? !options?.synthetic) this.#noteUserTurn();
 
 		const promptAttribution = options?.attribution ?? (options?.synthetic ? "agent" : "user");
+		const subagentTitleLocale = options?.subagentTitleLocale ?? (promptAttribution === "user" ? null : undefined);
 
 		// If streaming, queue via steer()/followUp()/aside based on option
 		if (this.isStreaming) {
@@ -8540,6 +8557,7 @@ export class AgentSession implements SettingsScope {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
 				clientMessageId: options?.clientMessageId,
+				subagentTitleLocale,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				onPromptQueued: options?.onPromptQueued,
@@ -8617,6 +8635,7 @@ export class AgentSession implements SettingsScope {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
 				clientMessageId: options?.clientMessageId,
+				subagentTitleLocale,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				preprocessed: {
@@ -8652,6 +8671,7 @@ export class AgentSession implements SettingsScope {
 					...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
 					timestamp: submittedAt,
 				};
+		if (subagentTitleLocale !== undefined) this.#subagentTitleLocales.set(message, subagentTitleLocale);
 
 		const preludeMessages: AgentMessage[] = [];
 		if (eagerTodoPrelude) {
@@ -8731,7 +8751,7 @@ export class AgentSession implements SettingsScope {
 	 */
 	async promptCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
-		options?: Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted"> & {
+		options?: Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "subagentTitleLocale"> & {
 			queueChipText?: string;
 			queueOnly?: boolean;
 			onPromptQueued?: PromptOptions["onPromptQueued"];
@@ -8742,7 +8762,7 @@ export class AgentSession implements SettingsScope {
 
 	async #promptCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
-		options?: Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted"> & {
+		options?: Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "subagentTitleLocale"> & {
 			queueChipText?: string;
 			queueOnly?: boolean;
 			onPromptQueued?: PromptOptions["onPromptQueued"];
@@ -8764,7 +8784,7 @@ export class AgentSession implements SettingsScope {
 	async #dispatchCustomPrompt<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "attribution">,
 		options:
-			| (Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted"> & {
+			| (Pick<PromptOptions, "streamingBehavior" | "toolChoice" | "onPromptAdmitted" | "subagentTitleLocale"> & {
 					queueChipText?: string;
 					queueOnly?: boolean;
 					onPromptQueued?: PromptOptions["onPromptQueued"];
@@ -8779,6 +8799,8 @@ export class AgentSession implements SettingsScope {
 						.filter((content): content is TextContent => content.type === "text")
 						.map(content => content.text)
 						.join("");
+		const subagentTitleLocale =
+			options?.subagentTitleLocale ?? (message.attribution === "user" ? null : undefined);
 
 		let keywordNotices: CustomMessage[] = [];
 		// Queued deliveries bypass the idle-turn notice injection, so a queued user
@@ -8808,6 +8830,7 @@ export class AgentSession implements SettingsScope {
 
 			await this.#queueCustomMessage(message, streamingBehavior, {
 				queueChipText: options?.queueChipText,
+				subagentTitleLocale,
 				prependMessages: queuedNotices,
 				onPromptAdmitted: options?.onPromptAdmitted,
 				onPromptQueued: options?.onPromptQueued,
@@ -8854,6 +8877,7 @@ export class AgentSession implements SettingsScope {
 			}
 			await this.#queueCustomMessage(message, streamingBehavior, {
 				queueChipText: options?.queueChipText,
+				subagentTitleLocale,
 				preprocessed: { content: preparedMessage.content, descriptionNotice },
 				prependMessages: queuedNotices,
 				onPromptAdmitted: options?.onPromptAdmitted,
@@ -8862,6 +8886,7 @@ export class AgentSession implements SettingsScope {
 			outcome.sessionClaimed = true;
 			return true;
 		}
+		if (subagentTitleLocale !== undefined) this.#subagentTitleLocales.set(preparedMessage, subagentTitleLocale);
 		outcome.sessionClaimed = await this.#promptWithMessage(preparedMessage, textContent, {
 			...options,
 			prependMessages:
@@ -9543,6 +9568,7 @@ export class AgentSession implements SettingsScope {
 			timestamp: submittedAt,
 			attribution: options?.attribution,
 			clientMessageId: options?.clientMessageId,
+			subagentTitleLocale: options?.subagentTitleLocale ?? (options?.attribution === "agent" ? undefined : null),
 			rawText: text,
 			onPromptQueued: options?.onPromptQueued,
 		});
@@ -9570,6 +9596,7 @@ export class AgentSession implements SettingsScope {
 				timestamp: submittedAt,
 				attribution: options?.attribution,
 				clientMessageId: options?.clientMessageId,
+				subagentTitleLocale: options?.subagentTitleLocale,
 				rawText: text,
 				onPromptQueued: options?.onPromptQueued,
 			});
@@ -9728,6 +9755,7 @@ export class AgentSession implements SettingsScope {
 			timestamp?: number;
 			attribution?: MessageAttribution;
 			clientMessageId?: string;
+			subagentTitleLocale?: string | null;
 			prependMessages?: readonly CustomMessage[];
 			/** Text the caller originally submitted, before slash/custom-command
 			 *  rewriting, prompt-template expansion, or `^model` mention substitution.
@@ -9775,6 +9803,7 @@ export class AgentSession implements SettingsScope {
 	): Promise<boolean> {
 		const attribution = options?.attribution ?? "user";
 		const timestamp = options?.timestamp;
+		const subagentTitleLocale = options?.subagentTitleLocale;
 		const rawText = options?.rawText ?? text;
 		const preprocessed = options?.preprocessed;
 		const prependMessages = options?.prependMessages ?? [];
@@ -9838,6 +9867,7 @@ export class AgentSession implements SettingsScope {
 				...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
 			};
 			this.#queuedMessageRawText.set(userMessage, rawText);
+			if (subagentTitleLocale !== undefined) this.#subagentTitleLocales.set(userMessage, subagentTitleLocale);
 			records.push(userMessage);
 			this.#irc.queueAside(records);
 			options?.onPromptAdmitted?.();
@@ -9865,6 +9895,7 @@ export class AgentSession implements SettingsScope {
 				timestamp: timestamp ?? Date.now(),
 			};
 			this.#queuedMessageRawText.set(userMessage, rawText);
+			if (subagentTitleLocale !== undefined) this.#subagentTitleLocales.set(userMessage, subagentTitleLocale);
 			this.agent.followUp(userMessage);
 		} else {
 			for (const notice of prependMessages) this.agent.steer(notice);
@@ -9879,6 +9910,7 @@ export class AgentSession implements SettingsScope {
 				timestamp: timestamp ?? Date.now(),
 			};
 			this.#queuedMessageRawText.set(userMessage, rawText);
+			if (subagentTitleLocale !== undefined) this.#subagentTitleLocales.set(userMessage, subagentTitleLocale);
 			this.agent.steer(userMessage);
 			// Wake any listener parked on steering arrival (the ACP permission
 			// gate): the message is on the queue now, so its wait ends even
@@ -10282,6 +10314,7 @@ export class AgentSession implements SettingsScope {
 		deliverAs: "steer" | "followUp" | "aside",
 		options?: {
 			queueChipText?: string;
+			subagentTitleLocale?: string | null;
 			/** Content and vision companion already prepared by the caller; skips re-normalizing and re-describing. */
 			preprocessed?: { content: CustomMessage<T>["content"]; descriptionNotice?: CustomMessage };
 			/** Hidden notices published immediately before this message, in the same synchronous group. */
@@ -10323,6 +10356,9 @@ export class AgentSession implements SettingsScope {
 		const descriptionNotice = preprocessed
 			? preprocessed.descriptionNotice
 			: await this.#buildSkillImageDescriptionNotice(normalizedAppMessage);
+		if (options?.subagentTitleLocale !== undefined) {
+			this.#subagentTitleLocales.set(normalizedAppMessage, options.subagentTitleLocale);
+		}
 		if (deliverAs === "aside") {
 			if (await this.#sessionGenerationChanged(sessionGeneration)) return;
 			// Non-interrupting: rides the same step-boundary aside poll as
@@ -11785,6 +11821,7 @@ export class AgentSession implements SettingsScope {
 			// outgoing session also drops its record instead of landing in this new one.
 			this.#irc.clearPending();
 			this.#sessionGeneration++;
+			this.#activeSubagentTitleLocale = undefined;
 			this.#scheduledHiddenNextTurnGeneration = undefined;
 			this.#queuedMessageDrainBlocked = false;
 			this.#usagePreflightReadyForNextModelCall = false;
@@ -13730,6 +13767,7 @@ export class AgentSession implements SettingsScope {
 			// it already spent, so a session with history resumes with its total instead
 			// of restarting at zero.
 			if (switchingToDifferentSession) {
+				this.#activeSubagentTitleLocale = undefined;
 				const providersBySlug = new Map<string, Set<string>>();
 				const costs = await loadAdvisorTranscriptCosts(this.sessionFile, { providersBySlug });
 				this.#advisors.restoreCost(costs, providersBySlug);

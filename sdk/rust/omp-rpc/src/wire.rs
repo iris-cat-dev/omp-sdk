@@ -5396,6 +5396,8 @@ pub struct PromptParams {
 	pub streaming_behavior: Option<StreamingBehavior>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5406,6 +5408,8 @@ pub struct SteerParams {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5416,6 +5420,8 @@ pub struct FollowUpParams {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5437,6 +5443,8 @@ pub struct AbortAndPromptParams {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6566,6 +6574,8 @@ pub struct PromptCommand {
 	pub streaming_behavior: Option<StreamingBehavior>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 impl Command for PromptCommand {
@@ -6587,6 +6597,8 @@ pub struct SteerCommand {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 impl Command for SteerCommand {
@@ -6609,6 +6621,8 @@ pub struct FollowUpCommand {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 impl Command for FollowUpCommand {
@@ -6682,6 +6696,8 @@ pub struct AbortAndPromptCommand {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "clientMessageId", default, skip_serializing_if = "Option::is_none")]
 	pub client_message_id: Option<String>,
+	#[serde(rename = "subagentTitleLocale", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_title_locale: Option<String>,
 }
 
 impl Command for AbortAndPromptCommand {

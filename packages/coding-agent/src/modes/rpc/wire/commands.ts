@@ -46,6 +46,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 			"images?": IMAGES,
 			"streamingBehavior?": "StreamingBehavior",
 			"clientMessageId?": "string",
+			"subagentTitleLocale?": "string",
 		},
 		result: "PromptAck",
 		completion: "prompt_result",
@@ -53,12 +54,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "steer",
 		doc: "Queue a steering message.",
-		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string" },
+		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string", "subagentTitleLocale?": "string" },
 	},
 	{
 		name: "follow_up",
 		doc: "Queue a follow-up message.",
-		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string" },
+		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string", "subagentTitleLocale?": "string" },
 	},
 	{
 		name: "remove_queued_message",
@@ -76,7 +77,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "abort_and_prompt",
 		doc: "Abort the current run and submit a prompt; completed by its `prompt_result`.",
-		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string" },
+		params: { message: "string", "images?": IMAGES, "clientMessageId?": "string", "subagentTitleLocale?": "string" },
 		completion: "prompt_result",
 	},
 	{

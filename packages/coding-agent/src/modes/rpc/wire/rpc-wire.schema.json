@@ -6637,6 +6637,9 @@
 				},
 				"clientMessageId": {
 					"type": "string"
+				},
+				"subagentTitleLocale": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -6658,6 +6661,9 @@
 				},
 				"clientMessageId": {
 					"type": "string"
+				},
+				"subagentTitleLocale": {
+					"type": "string"
 				}
 			},
 			"required": [
@@ -6678,6 +6684,9 @@
 					"description": "Images attached to the message."
 				},
 				"clientMessageId": {
+					"type": "string"
+				},
+				"subagentTitleLocale": {
 					"type": "string"
 				}
 			},
@@ -6725,6 +6734,9 @@
 					"description": "Images attached to the message."
 				},
 				"clientMessageId": {
+					"type": "string"
+				},
+				"subagentTitleLocale": {
 					"type": "string"
 				}
 			},

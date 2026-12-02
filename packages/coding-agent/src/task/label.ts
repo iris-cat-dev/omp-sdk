@@ -8,6 +8,19 @@ import taskLabelSystemPrompt from "../prompts/system/task-label.md" with { type:
 import { generateSessionTitle } from "../utils/title-generator";
 
 const TASK_LABEL_SYSTEM_PROMPT = prompt.render(taskLabelSystemPrompt);
+const LANGUAGE_NAMES = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
+
+function labelLanguage(locale: string | undefined): string | undefined {
+	if (!locale) return undefined;
+	try {
+		const [tag] = Intl.getCanonicalLocales(locale);
+		if (!tag) return undefined;
+		const language = tag === "zh-CN" ? "Simplified Chinese" : LANGUAGE_NAMES.of(tag);
+		return language ? `${language} (${tag})` : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /** True when a generated label is just the spawn handle, including `Name-2`. */
 export function labelEchoesHandle(handle: string | undefined, label: string): boolean {
@@ -27,9 +40,14 @@ export async function generateTaskLabel(
 	settings: Settings,
 	sessionId?: string,
 	signal?: AbortSignal,
+	locale?: string,
 ): Promise<string | null> {
 	const text = assignment.trim();
 	if (!text) return null;
+	const language = labelLanguage(locale);
+	const systemPrompt = language
+		? `${TASK_LABEL_SYSTEM_PROMPT}\n- Write the label in ${language}, even if the assignment is in another language. Preserve filenames, identifiers, and proper names as written.`
+		: TASK_LABEL_SYSTEM_PROMPT;
 	try {
 		const label = await generateSessionTitle(
 			text,
@@ -38,7 +56,7 @@ export async function generateTaskLabel(
 			sessionId,
 			undefined,
 			undefined,
-			TASK_LABEL_SYSTEM_PROMPT,
+			systemPrompt,
 			signal,
 		);
 		if (!label || labelEchoesHandle(sessionId, label)) return null;

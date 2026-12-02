@@ -100,6 +100,7 @@ export type RpcCommand =
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			clientMessageId?: string;
+			subagentTitleLocale?: string;
 	  }
 	| {
 			id?: string;
@@ -107,6 +108,7 @@ export type RpcCommand =
 			message: string;
 			images?: ImageContent[];
 			clientMessageId?: string;
+			subagentTitleLocale?: string;
 	  }
 	| {
 			id?: string;
@@ -114,6 +116,7 @@ export type RpcCommand =
 			message: string;
 			images?: ImageContent[];
 			clientMessageId?: string;
+			subagentTitleLocale?: string;
 	  }
 	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
 	| { id?: string; type: "promote_queued_message"; message: string }
@@ -124,6 +127,7 @@ export type RpcCommand =
 			message: string;
 			images?: ImageContent[];
 			clientMessageId?: string;
+			subagentTitleLocale?: string;
 	  }
 	| { id?: string; type: "abort_and_restore_queue" }
 	| { id?: string; type: "new_session"; parentSession?: string }

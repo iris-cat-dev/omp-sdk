@@ -422,6 +422,7 @@ export interface ExecutorOptions {
 	planReference?: { path: string; content: string };
 	/** Pre-set UI label (e.g. eval bridge label). When absent, a tiny-model label is generated from the assignment. */
 	description?: string;
+	subagentTitleLocale?: string;
 	index: number;
 	id: string;
 	parentToolCallId?: string;
@@ -1223,6 +1224,7 @@ interface RunMonitorArgs {
 	task: string;
 	assignment?: string;
 	description?: string;
+	subagentTitleLocale?: string;
 	/** Parent model registry for tiny-model label generation; absent → skip labeling. */
 	modelRegistry?: ModelRegistry;
 	/** Parent settings for tiny-model label generation. */
@@ -1665,7 +1667,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	// failures just leave the label unset.
 	const labelSource = assignment?.trim();
 	if (!args.description && args.modelRegistry && args.settings && labelSource) {
-		generateTaskLabel(labelSource, args.modelRegistry, args.settings, id, abortSignal)
+		generateTaskLabel(labelSource, args.modelRegistry, args.settings, id, abortSignal, args.subagentTitleLocale)
 			.then(label => {
 				if (!label || abortSignal.aborted || progress.description) return;
 				progress.description = label;
@@ -4400,6 +4402,7 @@ export async function runSubprocess(options: ExecutorOptions): Promise<SingleRes
 		task,
 		assignment,
 		description: options.description,
+		subagentTitleLocale: options.subagentTitleLocale,
 		modelRegistry: options.modelRegistry,
 		settings,
 		modelOverride,
@@ -4722,6 +4725,7 @@ export async function runSubprocess(options: ExecutorOptions): Promise<SingleRes
 					credentialSourceSessionId: options.credentialSourceSessionId,
 					oauthAccountPools: options.oauthAccountPools,
 					inheritedSessionAgents: options.inheritedSessionAgents,
+					inheritedSubagentTitleLocale: options.subagentTitleLocale,
 					model,
 					modelPattern: model || modelOverride === undefined ? undefined : modelPatterns,
 					modelPatternAuthFallback:

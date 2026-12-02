@@ -298,6 +298,7 @@ export async function runRpcSkillCommand(
 	prebuilt?: BuiltSkillPromptMessage,
 	onPromptAdmitted?: () => void,
 	images?: ImageContent[],
+	subagentTitleLocale?: string,
 ): Promise<boolean> {
 	const built = prebuilt ?? (await session.buildUserSkillPrompt(invocation.skill, invocation));
 	return session.promptCustomMessage(
@@ -312,6 +313,7 @@ export async function runRpcSkillCommand(
 			streamingBehavior,
 			queueChipText: invocation.queueChipText,
 			onPromptAdmitted,
+			...(subagentTitleLocale ? { subagentTitleLocale } : {}),
 		},
 	);
 }
@@ -337,6 +339,7 @@ export async function dispatchRpcSkillPrompt(input: {
 	onError: (error: Error) => void;
 	extensionUserMessageTracker: RpcExtensionUserMessageTracker;
 	images?: ImageContent[];
+	subagentTitleLocale?: string;
 	isCurrent?: () => boolean;
 }): Promise<RpcSkillCommandResult | "cancelled" | null> {
 	const invocation = resolveRpcSkillInvocation(input.session, input.message);
@@ -360,6 +363,7 @@ export async function dispatchRpcSkillPrompt(input: {
 				built,
 				onPromptAdmitted,
 				input.images,
+				input.subagentTitleLocale,
 			),
 		results: input.results,
 		onError: input.onError,
@@ -2031,15 +2035,19 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 			if (!isCurrent()) return "cancelled";
 			if (!text.trim() && !images?.length) return "local";
+			const subagentTitleLocale =
+				typeof command.subagentTitleLocale === "string" ? command.subagentTitleLocale : undefined;
 			if (command.type === "steer") {
 				await session.steer(text, images, {
 					clientMessageId: command.clientMessageId,
+					subagentTitleLocale,
 				});
 				return "admitted";
 			}
 			if (command.type === "follow_up") {
 				await session.followUp(text, images, {
 					clientMessageId: command.clientMessageId,
+					subagentTitleLocale,
 				});
 				return "admitted";
 			}
@@ -2054,6 +2062,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					onError: onPromptError(command.id, "prompt"),
 					extensionUserMessageTracker,
 					images,
+					subagentTitleLocale,
 					isCurrent,
 				});
 				if (skillResult === "cancelled") return "cancelled";
@@ -2124,6 +2133,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					session.prompt(text, {
 						images,
 						clientMessageId: command.clientMessageId,
+						subagentTitleLocale,
 						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
 						onPromptAdmitted,
 					}),

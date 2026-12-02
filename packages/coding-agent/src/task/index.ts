@@ -777,19 +777,22 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	};
 	/** Streamed calls' speculative launches, keyed by tool-call id until dispatch adopts or discards them. */
 	readonly #launchSessions = new Map<string, TaskLaunchSession>();
-	readonly #launcher: TaskLauncher = {
-		spawns: args => {
-			const plan = planSpawns(
-				args,
-				this.#isBatchEnabled(),
-				cfgTaskFile.get(this.session.settings),
-				this.#defaultAgent(),
-				this.#seanceSchemaFields() !== undefined,
-			);
-			return typeof plan === "string" ? undefined : plan.spawns;
-		},
-		start: (toolCallId, spawn, index, signal) => this.#startSpeculative(toolCallId, spawn, index, signal),
-	};
+	#launcher(subagentTitleLocale: string | undefined): TaskLauncher {
+		return {
+			spawns: args => {
+				const plan = planSpawns(
+					args,
+					this.#isBatchEnabled(),
+					cfgTaskFile.get(this.session.settings),
+					this.#defaultAgent(),
+					this.#seanceSchemaFields() !== undefined,
+				);
+				return typeof plan === "string" ? undefined : plan.spawns;
+			},
+			start: (toolCallId, spawn, index, signal) =>
+				this.#startSpeculative(toolCallId, spawn, index, signal, subagentTitleLocale),
+		};
+	}
 
 	/**
 	 * Batch calls start each subagent as soon as its `tasks[]` item streams in;
@@ -804,7 +807,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				const session = new TaskLaunchSession({
 					sink: context.coordinator,
 					tool: this,
-					launcher: this.#launcher,
+					launcher: this.#launcher(this.session.getSubagentTitleLocale?.()),
 					onClose: () => {
 						if (this.#launchSessions.get(id) === session) this.#launchSessions.delete(id);
 					},
@@ -955,6 +958,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		index: number;
 		agentId?: string;
 		detached: boolean;
+		subagentTitleLocale: string | undefined;
 	}): SpawnRun {
 		return new SpawnRun(
 			this.#permit,
@@ -970,6 +974,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					run.timing,
 					spawn.detached ? run.onArtifactsRetained : undefined,
 					run.tools,
+					spawn.subagentTitleLocale,
 				),
 			{ agentId: spawn.agentId, detached: spawn.detached },
 		);
@@ -985,6 +990,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		spawn: TaskParams,
 		index: number,
 		signal: AbortSignal,
+		subagentTitleLocale: string | undefined,
 	): Promise<SpawnRun | undefined> {
 		// File bytes must be captured at dispatch, not while arguments stream.
 		if (spawn.taskFile !== undefined) return undefined;
@@ -999,7 +1005,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			cfgAsyncEnabled.get(this.session.settings) && this.session.asyncJobManager !== undefined && !blocking;
 		const agentId = await this.#outputManager().allocate(spawn.name?.trim() || generateTaskName());
 		if (signal.aborted) return undefined;
-		return this.#launch({ toolCallId, params: spawn, index, agentId, detached });
+		return this.#launch({ toolCallId, params: spawn, index, agentId, detached, subagentTitleLocale });
 	}
 
 	#getSpawnSemaphore(): Semaphore {
@@ -1072,6 +1078,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
 	): Promise<AgentToolResult<TaskToolDetails>> {
+		const subagentTitleLocale = this.session.getSubagentTitleLocale?.();
 		// Schema defaults fill `agent` for model calls, but internal callers
 		// and stale transcripts can bypass arktype. `spawnParamsFor` resolves each
 		// item's agent type against the session's actual default agent.
@@ -1186,6 +1193,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				params,
 				spawnItems.map((item, index) => ({ item, index, run: adopted.get(index) })),
 				defaultAgent,
+				subagentTitleLocale,
 				signal,
 				onUpdate,
 			);
@@ -1322,6 +1330,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					run: spawn.run,
 					progress: spawn.progress,
 					ircEnabled,
+					subagentTitleLocale,
 					buildDetails: buildAsyncDetails,
 					onUpdate,
 					onSettled: failed => {
@@ -1423,6 +1432,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			toolCallId,
 			params,
 			defaultAgent,
+			subagentTitleLocale,
 			signal,
 			spawns: syncSpawns.map(spawn => ({
 				item: spawn.item,
@@ -1492,6 +1502,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		run?: SpawnRun;
 		progress: AgentProgress;
 		ircEnabled: boolean;
+		subagentTitleLocale: string | undefined;
 		buildDetails: () => TaskToolDetails;
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>;
 		onSettled?: (failed: boolean) => void;
@@ -1504,6 +1515,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			run,
 			progress,
 			ircEnabled,
+			subagentTitleLocale,
 			buildDetails,
 			onUpdate,
 			onSettled,
@@ -1580,6 +1592,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					index: progress.index,
 					agentId,
 					detached: true,
+					subagentTitleLocale,
 				}));
 				activeRun.attach({
 					signal: runSignal,
@@ -1714,6 +1727,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		params: TaskParams,
 		spawns: SyncSpawnRef[],
 		defaultAgent: string,
+		subagentTitleLocale: string | undefined,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
 	): Promise<AgentToolResult<TaskToolDetails>> {
@@ -1727,6 +1741,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					index: spawn.index,
 					agentId: spawn.preAllocatedId,
 					detached: false,
+					subagentTitleLocale,
 				});
 			run.attach({ signal, onUpdate });
 			return await run.result;
@@ -1752,6 +1767,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			toolCallId,
 			params,
 			defaultAgent,
+			subagentTitleLocale,
 			signal,
 			spawns,
 			onItemProgress: onUpdate
@@ -1789,10 +1805,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		params: TaskParams;
 		defaultAgent: string;
 		spawns: SyncSpawnRef[];
+		subagentTitleLocale: string | undefined;
 		signal?: AbortSignal;
 		onItemProgress?: (index: number, progress: AgentProgress) => void;
 	}): Promise<(AgentToolResult<TaskToolDetails> | undefined)[]> {
-		const { toolCallId, params, defaultAgent, spawns, signal, onItemProgress } = args;
+		const { toolCallId, params, defaultAgent, spawns, subagentTitleLocale, signal, onItemProgress } = args;
 		const { results } = await mapWithConcurrencyLimitAllSettled(
 			spawns,
 			spawns.length,
@@ -1805,6 +1822,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						index: spawn.index,
 						agentId: spawn.preAllocatedId,
 						detached: false,
+						subagentTitleLocale,
 					});
 				run.attach({
 					signal: workerSignal,
@@ -1858,6 +1876,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		launchTiming?: { invokedAt: number; acquiredAt: number },
 		onArtifactsRetained?: (cleanup: () => Promise<void>) => void,
 		tools?: TextTap,
+		subagentTitleLocale?: string,
 	): Promise<AgentToolResult<TaskToolDetails>> {
 		const startTime = Date.now();
 		const assignment = (params.task ?? "").trim();
@@ -1870,6 +1889,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				session: this.session,
 				invocationKind: "task",
 				assignment,
+				subagentTitleLocale,
 				context,
 				agent: params.agent,
 				sourceSession: params.sourceSession,

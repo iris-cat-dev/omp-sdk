@@ -425,6 +425,8 @@ export interface AgentSessionConfig {
 	disconnectOwnedMcpManager?: () => Promise<void>;
 	/** System prompt used by automatic session-title generation. */
 	titleSystemPrompt?: string;
+	/** Spawn-time locale inherited by a child session for descriptions of its own subagents. */
+	inheritedSubagentTitleLocale?: string;
 	/**
 	 * Name the unnamed session from the operator's messages, once each reply
 	 * begins (see `title.generator`). Only the interactive TUI sets this; print,
@@ -464,6 +466,8 @@ export interface PromptOptions {
 	attribution?: MessageAttribution;
 	/** Host-assigned identity retained on the native user message. */
 	clientMessageId?: string;
+	/** Host UI locale for generated subagent descriptions only. */
+	subagentTitleLocale?: string;
 	/** Skip pre-send compaction checks for this prompt. */
 	skipCompactionCheck?: boolean;
 	/** Delegator's open-endedness description (task tool `solutionSpace`); replaces the prompt as `auto` thinking classification input. */
@@ -511,6 +515,8 @@ export interface FollowUpOptions {
 	attribution?: MessageAttribution;
 	/** Host-assigned identity retained on the native user message. */
 	clientMessageId?: string;
+	/** Host UI locale for generated subagent descriptions only. */
+	subagentTitleLocale?: string;
 	/** Called synchronously with the messages pushed onto the follow-up queue. See {@link PromptOptions.onPromptQueued}. */
 	onPromptQueued?: PromptOptions["onPromptQueued"];
 }
@@ -521,6 +527,8 @@ export interface SteerOptions {
 	attribution?: MessageAttribution;
 	/** Host-assigned identity retained on the native user message. */
 	clientMessageId?: string;
+	/** Host UI locale for generated subagent descriptions only. */
+	subagentTitleLocale?: string;
 	/** Called synchronously with the messages pushed onto the steering queue. See {@link PromptOptions.onPromptQueued}. */
 	onPromptQueued?: PromptOptions["onPromptQueued"];
 }
