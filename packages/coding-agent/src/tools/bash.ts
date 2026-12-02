@@ -1405,7 +1405,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// Route through the client terminal when the client advertises the terminal capability.
 		// Skip when pty=true (PTY needs the local terminal UI) or the cwd is a URL
 		// (only the embedded shell's filesystem can enter it).
-		if (clientBridge?.capabilities.terminal && clientBridge.createTerminal && !pty && virtualCwd === undefined) {
+		if (bridgeTerminalAvailable && clientBridge?.createTerminal) {
 			// Invariant (ACP terminal bridge): createTerminal has no signal in its
 			// contract; allocation cannot be cancelled retroactively. Guard before
 			// allocation. Shared timeout helper / pure AbortSignal fusion rejected:
@@ -1705,52 +1705,55 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						},
 					})
 			: undefined;
-		const result: BashResult | BashInteractiveResult = interactiveUi
-			? await runInteractiveBashPty(interactiveUi, {
-					// PTY bypasses executeBash, so feed it the direnv-transformed
-					// command + direnv env (backendPreflight is defined whenever this
-					// branch runs, since both gate on canUseInteractiveBashPty).
-					command: backendPreflight?.command ?? command,
-					cwd: commandCwd,
-					timeoutMs,
-					signal,
-					env: backendPreflight?.env,
-					artifactPath,
-					artifactId,
-				})
-			: // executeBash runs its OWN direnv preflight internally — pass the RAW
-				// command here so the unset prefix is not applied twice.
-				await executeBash(command, {
-					cwd: commandCwd,
-					env: sessionEnv,
-					sessionKey: shellOwnerId,
-					isSessionCurrent: () =>
-						this.session.isDisposed?.() !== true &&
-						(this.session.getEvalKernelOwnerId?.() ?? this.session.getSessionId?.() ?? undefined) ===
-							shellOwnerId,
-					timeout: timeoutMs ?? 0,
-					signal,
-					gitGuard: cfgBashGitGuard.get(this.session.settings),
-					filesystem: this.#urlFilesystem(signal, approvalTier, text => {
-						replies.push(text);
-						emitFrame?.();
-					}).shellFilesystem(),
-					artifactPath,
-					artifactId,
-					// Stream the sink's own inline view rather than re-buffering chunks.
-					onPreview: emitFrame
-						? text => {
-								preview = text;
-								emitFrame();
-							}
-						: undefined,
-					onTrace: next => {
-						trace = next;
-						emitFrame?.();
-					},
-					onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
-					onSessionShellBusy: () => pendingNotices.push(SESSION_SHELL_BUSY_NOTICE),
-				});
+		const onPreview = emitFrame
+			? (text: string) => {
+					preview = text;
+					emitFrame();
+				}
+			: undefined;
+		let result: BashResult | BashInteractiveResult;
+		if (interactiveUi) {
+			result = await runInteractiveBashPty(interactiveUi, {
+				// PTY bypasses executeBash, so feed it the direnv-transformed
+				// command + direnv env (backendPreflight is defined whenever this
+				// branch runs, since both gate on canUseInteractiveBashPty).
+				command: backendPreflight?.command ?? command,
+				cwd: commandCwd,
+				timeoutMs,
+				signal,
+				env: backendPreflight?.env,
+				artifactPath,
+				artifactId,
+			});
+		} else {
+			// executeBash runs its OWN direnv preflight internally — pass the RAW
+			// command here so the unset prefix is not applied twice.
+			result = await executeBash(command, {
+				cwd: commandCwd,
+				env: sessionEnv,
+				sessionKey: shellOwnerId,
+				isSessionCurrent: () =>
+					this.session.isDisposed?.() !== true &&
+					(this.session.getEvalKernelOwnerId?.() ?? this.session.getSessionId?.() ?? undefined) === shellOwnerId,
+				timeout: timeoutMs ?? 0,
+				signal,
+				gitGuard: cfgBashGitGuard.get(this.session.settings),
+				filesystem: this.#urlFilesystem(signal, approvalTier, text => {
+					replies.push(text);
+					emitFrame?.();
+				}).shellFilesystem(),
+				artifactPath,
+				artifactId,
+				// Stream the sink's own inline view rather than re-buffering chunks.
+				onPreview,
+				onTrace: next => {
+					trace = next;
+					emitFrame?.();
+				},
+				onMinimizedSave: originalText => saveBashOriginalArtifact(this.session, originalText),
+				onSessionShellBusy: () => pendingNotices.push(SESSION_SHELL_BUSY_NOTICE),
+			});
+		}
 		const wallTimeMs = performance.now() - wallTimeStart;
 		if (result.cancelled) {
 			// A cancelled result is either a timeout (the command's deadline fired)

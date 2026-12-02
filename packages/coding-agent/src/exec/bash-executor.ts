@@ -708,6 +708,27 @@ async function executeUserShellPty(run: {
 	};
 }
 
+function createBashOutputSink(settings: Settings, options?: BashExecutorOptions, suppressUpdates = false): OutputSink {
+	const onChunk = suppressUpdates ? undefined : options?.onChunk;
+	const onPreview = suppressUpdates ? undefined : options?.onPreview;
+	const sink = new OutputSink({
+		onChunk:
+			onChunk || onPreview
+				? chunk => {
+						onChunk?.(chunk);
+						onPreview?.(sink.preview());
+					}
+				: undefined,
+		artifactPath: options?.artifactPath,
+		artifactId: options?.artifactId,
+		headBytes: resolveOutputSinkHeadBytes(settings),
+		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),
+		maxColumns: resolveOutputMaxColumns(settings),
+		chunkThrottleMs: onChunk || onPreview ? (options?.chunkThrottleMs ?? 50) : 0,
+	});
+	return sink;
+}
+
 export async function executeBash(command: string, options?: BashExecutorOptions): Promise<BashResult> {
 	const settings = await Settings.init();
 	const baseShellConfig = settings.getShellConfig();
@@ -763,23 +784,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 
 	// Create output sink for truncation and artifact handling
 	const graphics = new TerminalGraphicsDecoder();
-	const onChunk = usePty ? undefined : options?.onChunk;
-	const onPreview = usePty ? undefined : options?.onPreview;
-	const sink: OutputSink = new OutputSink({
-		onChunk:
-			onChunk || onPreview
-				? chunk => {
-						onChunk?.(chunk);
-						onPreview?.(sink.preview());
-					}
-				: undefined,
-		artifactPath: options?.artifactPath,
-		artifactId: options?.artifactId,
-		headBytes: resolveOutputSinkHeadBytes(settings),
-		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),
-		maxColumns: resolveOutputMaxColumns(settings),
-		chunkThrottleMs: onChunk || onPreview ? (options?.chunkThrottleMs ?? 50) : 0,
-	});
+	const sink = createBashOutputSink(settings, options, usePty);
 
 	// sink.push() is synchronous — buffer management, counters, and onChunk
 	// all run inline. File writes (artifact path) are handled asynchronously
