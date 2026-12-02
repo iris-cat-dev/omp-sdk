@@ -210,7 +210,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "set_active_tools",
 		doc: "Restrict active session tools to an allowlist, or pass null to restore the pre-override presentation.",
-		params: { tools: "string[] | null" },
+		params: { tools: "string[] | null", "desktopTeamRole?": "'lead' | 'worker'" },
 		result: { toolNames: "string[]" },
 		unwrap: "toolNames",
 	},

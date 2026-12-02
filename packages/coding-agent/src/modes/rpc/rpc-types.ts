@@ -255,8 +255,8 @@ export interface RpcSessionState {
 	model?: Model;
 	thinkingLevel: ThinkingLevel | undefined;
 	approvalMode: ApprovalMode;
-	/** Present only when the trusted Desktop Worker execution gate is installed. */
-	desktopTeamWorkerApproval?: true;
+	/** Present only when the trusted Desktop Worker role is installed. */
+	desktopTeamWorker?: true;
 	isStreaming: boolean;
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";
@@ -895,20 +895,8 @@ export interface RpcAskDialogQuestion {
 	recommended?: number;
 }
 
-export interface RpcDesktopTeamApprovalRequest {
-	type: "extension_ui_request";
-	id: string;
-	method: "team_approval";
-	toolCallId: string;
-	toolName: string;
-	risk: "lead" | "human";
-	reason: string;
-	detail: string;
-}
-
 /** Emitted when an extension needs user input */
 export type RpcExtensionUIRequest =
-	| RpcDesktopTeamApprovalRequest
 	| {
 			type: "extension_ui_request";
 			id: string;

@@ -34,13 +34,6 @@ import {
 } from "@oh-my-pi/pi-utils/ar";
 import { detectLineEnding, normalizeToLF, restoreLineEndings } from "../edit/normalize";
 import {
-	assertDesktopTeamMutationTarget,
-	type DesktopTeamMutationTargets,
-	getDesktopTeamMutation,
-	isDesktopTeamVirtualTarget,
-} from "../extensibility/extensions/desktop-team-approval";
-
-import {
 	extractUriScheme,
 	InternalUrlRouter,
 	LocalProtocolHandler,
@@ -614,22 +607,6 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		const key = approvalTargetKey(this.session.cwd, unwrapHashlineHeaderPath(rawPath));
 		return key === undefined ? undefined : [key];
 	};
-	readonly desktopTeamMutationTargets = async (
-		args: unknown,
-		signal?: AbortSignal,
-	): Promise<DesktopTeamMutationTargets> => {
-		const rawPath = (args as Partial<WriteParams> | null | undefined)?.path;
-		if (typeof rawPath !== "string" || !rawPath.trim()) return { paths: [], operation: "unknown" };
-		const router = InternalUrlRouter.instance();
-		const target = unwrapWriteTarget(rawPath, router).path;
-		if (isDesktopTeamVirtualTarget(target)) return { paths: [target], operation: "unknown" };
-		assertWriteTargetAddressable(target, router);
-		const structured =
-			(await this.#resolveArchiveWritePath(target, signal)) ?? (await this.#resolveSqliteWritePath(target, signal));
-		return structured
-			? { paths: [structured.absolutePath], operation: "unknown" }
-			: { paths: [await resolvePlanPath(this.session, target, signal)], operation: "create-or-update" };
-	};
 	readonly label = "Write";
 	get description(): string {
 		const deviceOnly = this.session.deviceOnlyWrite === true && this.session.pendingFullWriteDescription !== true;
@@ -959,10 +936,11 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		const recovered = unwrapWriteTarget(rawPath, router);
 		const path = recovered.path;
 		const target = router.writeTarget(path);
+		// Internal URLs can dispatch host operations outside the Worker's tool catalog.
+		if (target && this.session.isDesktopTeamWorker?.()) {
+			throw new ToolError("Desktop Team Workers cannot modify internal URLs.");
+		}
 		const policy = target?.spec.write;
-		const teamMutation = getDesktopTeamMutation();
-		if (teamMutation && isDesktopTeamVirtualTarget(path))
-			throw new ToolError("Team Workers cannot modify virtual targets");
 		if (
 			this.session.getPlanModeState?.()?.desktop &&
 			policy?.scope === "device" &&
@@ -1069,8 +1047,6 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 					op: resolvedArchivePath.exists ? "update" : "create",
 					signal,
 				});
-				if (teamMutation)
-					await assertDesktopTeamMutationTarget(teamMutation, resolvedArchivePath.absolutePath, "unknown", signal);
 
 				emitWriteProgress(
 					onUpdate,
@@ -1102,8 +1078,6 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			const resolvedSqlitePath = await this.#resolveSqliteWritePath(path, signal);
 			if (resolvedSqlitePath) {
 				await enforcePlanModeWrite(this.session, resolvedSqlitePath.sqlitePath, { op: "update", signal });
-				if (teamMutation)
-					await assertDesktopTeamMutationTarget(teamMutation, resolvedSqlitePath.absolutePath, "unknown", signal);
 
 				emitWriteProgress(onUpdate, cleanBytes, path, resolvedSqlitePath.absolutePath);
 				const sqliteResult = await this.#writeSqliteRow(path, cleanContent, resolvedSqlitePath);
@@ -1122,8 +1096,6 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			await assertNotReadSelectorMisfire(path, cleanContent, this.session.cwd);
 			await enforcePlanModeWrite(this.session, path, { op: "create", signal });
 			const absolutePath = await resolvePlanPath(this.session, path, signal);
-			if (teamMutation)
-				await assertDesktopTeamMutationTarget(teamMutation, absolutePath, "create-or-update", signal);
 			// A located URL write keeps its URL identity in progress, results, and the hashline header.
 			const displayPath = target ? path : formatPathRelativeToCwd(absolutePath, this.session.cwd);
 			const batchRequest = getLspBatchRequest(context?.toolCall);

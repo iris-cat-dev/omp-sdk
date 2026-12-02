@@ -187,7 +187,7 @@ import type {
 	TreePreparation,
 } from "../extensibility/extensions";
 import { emitSessionShutdownEvent, TOP_LEVEL_AGENT, UNAVAILABLE_ANNOTATIONS } from "../extensibility/extensions";
-import { isDesktopTeamTool } from "../extensibility/extensions/desktop-team-approval";
+import { isDesktopTeamTool } from "../extensibility/extensions/desktop-team-role";
 import { extensionEventFromSessionEvent } from "../extensibility/extensions/lifecycle-mirror";
 import { ManagedTimers } from "../extensibility/extensions/managed-timers";
 import { createExtensionModelQuery } from "../extensibility/extensions/model-api";
@@ -5819,7 +5819,7 @@ export class AgentSession implements SettingsScope {
 			};
 		}
 		const runner = this.#extensionRunner;
-		const worker = runner?.desktopTeamWorkerApproval;
+		const worker = runner?.desktopTeamWorker;
 		const teamRole = worker ? "worker" : runner?.desktopTeamLead ? "lead" : undefined;
 		if (teamRole) {
 			const name = ctx.tool.name;

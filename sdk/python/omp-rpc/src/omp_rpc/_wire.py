@@ -766,6 +766,8 @@ class SessionState:
     model: ModelInfo | None = None
     thinking_level: ThinkingLevel | None = None
     approval_mode: ApprovalMode = "always-ask"
+    desktop_team_worker: bool | None = None
+    """True for a trusted Desktop Team Worker in native YOLO mode."""
     is_streaming: bool = False
     is_compacting: bool = False
     steering_mode: QueueMode = "one-at-a-time"
@@ -2281,6 +2283,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         model=optional(payload, "model", parse_model_info, path),
         thinking_level=optional(payload, "thinkingLevel", _decode_thinking_level, path),
         approval_mode=defaulted(payload, "approvalMode", _decode_approval_mode, path, "always-ask"),
+        desktop_team_worker=optional(payload, "desktopTeamWorker", decode_bool, path),
         is_streaming=defaulted(payload, "isStreaming", decode_bool, path, False),
         is_compacting=defaulted(payload, "isCompacting", decode_bool, path, False),
         steering_mode=defaulted(payload, "steeringMode", _decode_queue_mode, path, "one-at-a-time"),
@@ -3758,10 +3761,12 @@ class WireClient:
         params: dict[str, object] = {}
         return parse_session_tree(self._command("get_tree", params), "get_tree")
 
-    def set_active_tools(self, tools: Sequence[str] | None) -> tuple[str, ...]:
+    def set_active_tools(self, tools: Sequence[str] | None, *, desktop_team_role: Literal["lead", "worker"] | None = None) -> tuple[str, ...]:
         """Restrict active session tools to an allowlist, or pass null to restore the pre-override presentation."""
         params: dict[str, object] = {}
         params["tools"] = list(tools) if tools is not None else None
+        if desktop_team_role is not None:
+            params["desktopTeamRole"] = desktop_team_role
         return required(expect_object(self._command("set_active_tools", params), "set_active_tools"), "toolNames", array(decode_str), "set_active_tools")
 
     def set_subagent_subscription(self, level: SubagentSubscriptionLevel) -> SubagentSubscriptionLevel:

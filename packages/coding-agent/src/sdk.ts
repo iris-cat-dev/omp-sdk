@@ -2769,6 +2769,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			getActiveModel: () => agent?.state.model ?? model,
 			getServiceTierByFamily: () => session?.serviceTierByFamily,
 			getImageAttachments: () => session?.getImageAttachments() ?? [],
+			isDesktopTeamWorker: () => session?.extensionRunner?.desktopTeamWorker !== undefined,
 			getPlanModeState: () => session?.getPlanModeState(),
 			getPlanReferencePath: () => (session ? session.getOverallPlanReferencePath() : "local://PLAN.md"),
 			getGoalModeState: () => session?.getGoalModeState(),

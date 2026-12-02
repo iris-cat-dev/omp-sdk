@@ -592,6 +592,8 @@ export interface SessionState {
 	model?: ModelInfo;
 	thinkingLevel?: ThinkingLevel;
 	approvalMode?: ApprovalMode;
+	/** True for a trusted Desktop Team Worker in native YOLO mode. */
+	desktopTeamWorker?: boolean;
 	isStreaming?: boolean;
 	isCompacting?: boolean;
 	steeringMode?: QueueMode;
@@ -1793,6 +1795,7 @@ export interface SetHostToolsResult {
 
 export interface SetActiveToolsParams {
 	tools: string[] | null;
+	desktopTeamRole?: "lead" | "worker";
 }
 
 export interface SetActiveToolsResult {

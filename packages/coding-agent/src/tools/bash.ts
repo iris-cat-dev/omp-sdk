@@ -24,12 +24,6 @@ import { isPosixShell } from "@oh-my-pi/pi-utils/procmgr";
 import { type AsyncJobDetails, raceJobSettlement, resolveAutoBackgroundWaitMs } from "../async";
 import type { Settings } from "../config/settings";
 import { applyDirenvPreflight, type BashResult, executeBash } from "../exec/bash-executor";
-import {
-	assertDesktopTeamBashTarget,
-	type DesktopTeamBashTarget,
-	getDesktopTeamBashBinding,
-	isDesktopTeamVirtualTarget,
-} from "../extensibility/extensions/desktop-team-approval";
 import { InternalUrlRouter } from "../internal-urls";
 import { sessionResolveContext } from "../internal-urls/context";
 import { InternalUrlFilesystem, UrlFsError } from "../internal-urls/url-filesystem";
@@ -619,22 +613,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		const command = typeof rawCommand === "string" ? rawCommand : "(missing)";
 		return [`Command: ${truncateForPrompt(command)}`];
 	};
-	readonly desktopTeamBashTarget = (args: unknown): DesktopTeamBashTarget | undefined => {
-		const params = args as Partial<BashToolInput>;
-		if (typeof params.command !== "string" || (params.cwd !== undefined && typeof params.cwd !== "string")) {
-			return undefined;
-		}
-		const normalized = normalizeBashExecutionInput(params.command, params.cwd);
-		if (normalized.cwd && isDesktopTeamVirtualTarget(normalized.cwd)) return undefined;
-		return {
-			command:
-				typeof Bun !== "undefined" && cfgWorktreeClone.get(this.session.settings)
-					? rewriteGitWorktreeAdd(normalized.command, resolveCliEntryCmd())
-					: normalized.command,
-			cwd: normalized.cwd ? resolveToCwd(normalized.cwd, this.session.cwd) : this.session.cwd,
-			prefix: this.session.settings.getShellConfig().prefix,
-		};
-	};
 	readonly label = "Bash";
 	readonly loadMode = "essential";
 	get description(): string {
@@ -1187,12 +1165,10 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		const router = InternalUrlRouter.instance();
 		const virtualCwd = cwd && router.canHandle(cwd) ? router.normalize(cwd) : undefined;
 		const commandCwd = virtualCwd ?? (cwd ? resolveToCwd(cwd, this.session.cwd) : this.session.cwd);
-		const teamBinding = getDesktopTeamBashBinding();
-		if (teamBinding) {
-			const prefix = this.session.settings.getShellConfig().prefix;
-			await assertDesktopTeamBashTarget(teamBinding, commandCwd, prefix ? `${prefix} ${command}` : command, signal);
-		}
 		if (virtualCwd !== undefined) {
+			if (this.session.isDesktopTeamWorker?.()) {
+				throw new ToolError("Desktop Team Workers cannot use internal URLs as Bash working directories.");
+			}
 			if (name !== undefined || canUseInteractiveBashPty(pty === true, ctx)) {
 				throw new ToolError(
 					`Working directory ${virtualCwd} exists only in the embedded shell; ${name !== undefined ? "services" : "pty commands"} run external processes and need a host directory.`,

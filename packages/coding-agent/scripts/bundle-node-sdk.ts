@@ -10,14 +10,14 @@ import { createNodeSourceMetadataPlugin } from "../../utils/scripts/node-source-
 import { buildDocsIndexPayload } from "./generate-docs-index";
 import { createJsonParsePlugin } from "./json-parse-plugin";
 import { collectBundledPiEntries, type BundledPiEntry } from "./legacy-pi-virtual-module";
-import type { NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION } from "../src/node-rpc";
+import type { NODE_RPC_DESKTOP_TEAM_WORKER_VERSION } from "../src/node-rpc";
 import type { NodeSdkProfile } from "../src/sdk-profile";
 
 const packageDir = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(packageDir, "..", "..");
 const utilsSourceDir = path.join(repoRoot, "packages", "utils", "src");
 type NodeSdkBuildTarget = "generic" | "desktop";
-const desktopTeamApprovalVersion: typeof NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION = 1;
+const desktopTeamWorkerVersion: typeof NODE_RPC_DESKTOP_TEAM_WORKER_VERSION = 1;
 const sdkArtifactDirectories: Record<NodeSdkBuildTarget, string> = {
 	generic: "dist/node",
 	desktop: "dist/node-desktop",
@@ -531,7 +531,7 @@ export async function bundleNodeSdk(
 				buildTarget,
 				profile,
 				modules,
-				...(buildTarget === "desktop" ? { desktopTeamApprovalVersion } : {}),
+				...(buildTarget === "desktop" ? { desktopTeamWorkerVersion } : {}),
 			}),
 		);
 		await writeRuntimeDependencies(outDir, result, buildTarget, profile, virtualRoot);

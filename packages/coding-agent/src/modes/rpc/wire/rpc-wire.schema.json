@@ -3121,6 +3121,10 @@
 					"$ref": "#/$defs/ApprovalMode",
 					"default": "always-ask"
 				},
+				"desktopTeamWorker": {
+					"type": "boolean",
+					"description": "True for a trusted Desktop Team Worker in native YOLO mode."
+				},
 				"isStreaming": {
 					"type": "boolean",
 					"default": false
@@ -7067,6 +7071,13 @@
 							"type": "null"
 						}
 					]
+				},
+				"desktopTeamRole": {
+					"enum": [
+						"lead",
+						"worker"
+					],
+					"type": "string"
 				}
 			},
 			"required": [

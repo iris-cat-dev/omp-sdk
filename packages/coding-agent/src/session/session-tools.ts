@@ -2631,7 +2631,7 @@ export class SessionTools {
 		// Connected manager tools normally activate immediately. Keep them registered
 		// but out of the model's tool set while Vibe or Desktop Team owns the selection.
 		const vibeActive = this.#installedVibeToolNames.size > 0;
-		const teamActive = extensionRunner?.desktopTeamLead || extensionRunner?.desktopTeamWorkerApproval !== undefined;
+		const teamActive = extensionRunner?.desktopTeamLead || extensionRunner?.desktopTeamWorker !== undefined;
 		const retainedActiveMcpToolNames = previousActiveMcpToolNames.filter(
 			name => !teamActive && (vibeActive || this.#extensionMcpTools.has(name)) && this.#toolRegistry.has(name),
 		);

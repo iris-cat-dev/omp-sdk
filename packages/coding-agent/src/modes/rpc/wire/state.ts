@@ -184,6 +184,7 @@ export const stateDefs = {
 		"model?": "ModelInfo",
 		"thinkingLevel?": "ThinkingLevel",
 		approvalMode: absentAs("ApprovalMode", "always-ask"),
+		"desktopTeamWorker?": doc("boolean", "True for a trusted Desktop Team Worker in native YOLO mode."),
 		isStreaming: absentAs("boolean", false),
 		isCompacting: absentAs("boolean", false),
 		steeringMode: absentAs("QueueMode", "one-at-a-time"),

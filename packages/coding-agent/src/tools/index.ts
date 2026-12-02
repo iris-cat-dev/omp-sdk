@@ -458,6 +458,8 @@ export interface ToolSession {
 	localProtocolOptions?: LocalProtocolOptions;
 	/** Settings instance for passing to subagents */
 	settings: Settings;
+	/** Whether this tool session belongs to a trusted Desktop Team Worker. */
+	isDesktopTeamWorker?: () => boolean;
 	/** Plan mode state (if active) */
 	getPlanModeState?: () => PlanModeState | undefined;
 	/** Session's active plan reference; null means no plan was approved. Defaults to `local://PLAN.md`. */

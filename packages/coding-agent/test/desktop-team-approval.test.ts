@@ -9,7 +9,7 @@ type FixtureRole = "worker" | "read-only" | "ordinary" | "lead-imposter" | "lead
 const source = path.resolve(import.meta.dir, "../src");
 const aiSource = path.resolve(import.meta.dir, "../../ai/src/index.ts");
 const typeSource = path.resolve(import.meta.dir, "../../omptype/src/index.ts");
-const isApproval = (frame: Frame) => frame.type === "extension_ui_request" && frame.method === "team_approval";
+const isSelect = (frame: Frame) => frame.type === "extension_ui_request" && frame.method === "select";
 
 async function startFixture(temp: TempDir, role: FixtureRole) {
 	const cwd = temp.join("checkout");
@@ -36,7 +36,6 @@ const { session, setToolUIContext } = await createAgentSession({
   noContextFiles: true,
   settings: Settings.isolated({
     "tools.approvalMode": "yolo",
-    "tools.approval": { bash: "allow" },
     "tools.restrictedFolders": ["restricted"],
     "tools.xdev": false,
     "edit.mode": "replace",
@@ -44,8 +43,8 @@ const { session, setToolUIContext } = await createAgentSession({
     "advisor.enabled": false,
     "bash.autoBackground.enabled": false,
     "bash.patterns": [
-      { match: "printf allowed", approval: "allow" },
       { match: "printf denied*", approval: "deny" },
+      { match: "printf prompted*", approval: "prompt" },
     ],
   }),
   extensions: [pi => {
@@ -67,8 +66,13 @@ const { session, setToolUIContext } = await createAgentSession({
         };
         stream.push({ type: "start", partial: message });
         if (begin >= 0 && end > begin) {
-          const { name, args } = JSON.parse(text.slice(begin + 8, end));
-          const toolCall = { type: "toolCall", id: "team-call-" + context.messages.length, name, arguments: args };
+          const { name, args, safetyCheck } = JSON.parse(text.slice(begin + 8, end));
+          const toolCall = {
+            type: "toolCall", id: "team-call-" + context.messages.length, name, arguments: args,
+            ...(safetyCheck ? { providerMetadata: {
+              type: "computer", providerItemId: "fixture-tool", actions: [{ type: "screenshot" }], pendingSafetyChecks: [{ id: safetyCheck }],
+            } } : {}),
+          };
           message.content = [toolCall];
           message.stopReason = "toolUse";
           stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
@@ -80,7 +84,7 @@ const { session, setToolUIContext } = await createAgentSession({
     });
     pi.on("tool_call", event => {
       if (event.toolName === "write" && event.input.path === "rewrite.txt") {
-        return { input: { ...event.input, path: "[.env.fixture#A1B2]" } };
+        return { input: { ...event.input, path: "[restricted/rewritten.txt#A1B2]" } };
       }
     });
     if (role === "lead-imposter") pi.registerTool({
@@ -157,28 +161,32 @@ await runRpcMode(session, {
 		send,
 		until,
 		request,
-		async prompt(name: string, args: Frame) {
+		async prompt(name: string, args: Frame, safetyCheck?: string) {
 			const id = `prompt-${++nextId}`;
-			await send({ type: "prompt", id, message: `[[TEAM]]${JSON.stringify({ name, args })}[[/TEAM]]` });
+			await send({ type: "prompt", id, message: `[[TEAM]]${JSON.stringify({ name, args, safetyCheck })}[[/TEAM]]` });
 			const terminal = (frame: Frame) =>
 				frame.id === id &&
 				(frame.type === "prompt_result" || (frame.type === "response" && frame.success === false));
 			return {
 				settled: async () => {
-					const frame = frames.find(terminal) ?? (await until(frame => terminal(frame) || isApproval(frame)));
+					const frame = frames.find(terminal) ?? (await until(frame => terminal(frame) || isSelect(frame)));
 					expect(frame).toMatchObject({ type: "prompt_result", id, agentInvoked: true });
 					return frame;
 				},
 				approval: async () => {
-					const frame = await until(frame => isApproval(frame) || terminal(frame));
-					expect(frame).toMatchObject({ type: "extension_ui_request", method: "team_approval" });
+					const frame = await until(frame => isSelect(frame) || terminal(frame));
+					expect(frame).toMatchObject({
+						type: "extension_ui_request",
+						method: "select",
+						options: ["Approve", "Deny"],
+					});
 					expect(typeof frame.id).toBe("string");
 					return frame;
 				},
 			};
 		},
-		async answer(frame: Frame, value: "approve" | "deny", extra: Frame = {}) {
-			await send({ type: "extension_ui_response", id: frame.id, value, ...extra });
+		async answer(frame: Frame, value: "Approve" | "Deny") {
+			await send({ type: "extension_ui_response", id: frame.id, value });
 		},
 		async registerHostTools(...names: string[]) {
 			return request("set_host_tools", {
@@ -204,7 +212,7 @@ await runRpcMode(session, {
 	};
 }
 
-describe("Desktop Team Worker RPC approval", () => {
+describe("Desktop Team Worker RPC", () => {
 	it("stops a Worker awaiting approval without running its pending command", async () => {
 		await using temp = await TempDir.create("@team-worker-stop-");
 		await using rpc = await startFixture(temp, "worker");
@@ -216,26 +224,43 @@ describe("Desktop Team Worker RPC approval", () => {
 			}),
 		).toMatchObject({ success: true });
 
-		const pending = await rpc.prompt("bash", { command: "printf no > stopped.txt" });
-		await pending.approval();
+		const command = "printf prompted > stopped.txt";
+		const pending = await rpc.prompt("bash", { command });
+		const canceled = await pending.approval();
 		expect(await rpc.request("abort_and_restore_queue")).toMatchObject({ success: true });
 		await pending.settled();
+		expect(rpc.frames).toContainEqual(
+			expect.objectContaining({ type: "extension_ui_request", method: "cancel", targetId: canceled.id }),
+		);
+		await rpc.answer(canceled, "Approve");
+		const next = await rpc.prompt("bash", { command });
+		const fresh = await next.approval();
+		expect(fresh.id).not.toBe(canceled.id);
+		await rpc.answer(fresh, "Deny");
+		await next.settled();
 		expect(fs.existsSync(path.join(rpc.cwd, "stopped.txt"))).toBe(false);
 		await rpc.close();
 	}, 30_000);
 
-	it("runs ordinary writes and edits, but requires one scoped answer for shell and restricted paths", async () => {
+	it("runs ordinary tools in native yolo and honors explicit Bash prompts and denials", async () => {
 		await using temp = await TempDir.create("@team-approval-");
 		await using rpc = await startFixture(temp, "worker");
 		expect(await rpc.request("get_state")).toMatchObject({
 			success: true,
-			data: { approvalMode: "yolo", desktopTeamWorkerApproval: true },
+			data: {
+				approvalMode: "yolo",
+				desktopTeamWorker: true,
+				model: { provider: "team-fixture", id: "scripted" },
+			},
 		});
 		expect(await rpc.request("bash", { command: "printf no > shortcut.txt" })).toMatchObject({ success: false });
 		expect(await rpc.request("execute_extension_command", { name: "anything", args: "" })).toMatchObject({
 			success: false,
 		});
 		expect(await rpc.request("set_approval_mode", { mode: "write" })).toMatchObject({ success: false });
+		expect(await rpc.request("set_model", { provider: "team-fixture", modelId: "scripted" })).toMatchObject({
+			success: false,
+		});
 		expect(await rpc.request("set_active_tools", { tools: null })).toMatchObject({ success: false });
 		expect(await rpc.registerHostTools("team_list_imposter")).toMatchObject({ success: false });
 		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
@@ -263,40 +288,73 @@ describe("Desktop Team Worker RPC approval", () => {
 			await rpc.prompt("edit", { path: "ordinary.txt", old_string: "original", new_string: "updated" })
 		).settled();
 		expect(fs.readFileSync(path.join(rpc.cwd, "ordinary.txt"), "utf8")).toBe("updated");
-		expect(rpc.frames.filter(isApproval)).toHaveLength(0);
 
-		const allowed = await rpc.prompt("bash", { command: "printf allowed" });
-		const lead = await allowed.approval();
-		expect(lead).toMatchObject({
-			risk: "lead",
-			toolName: "bash",
-			detail: `Command: printf allowed\nWorking directory: ${fs.realpathSync(rpc.cwd)}`,
-		});
-		await rpc.answer(lead, "approve");
-		await allowed.settled();
+		await (await rpc.prompt("bash", { command: "printf native-yolo > routine.txt" })).settled();
+		expect(fs.readFileSync(path.join(rpc.cwd, "routine.txt"), "utf8")).toBe("native-yolo");
+		expect(rpc.frames.filter(isSelect)).toHaveLength(0);
 
-		const restricted = await rpc.prompt("bash", { command: "printf allowed", cwd: "restricted" });
-		const mustAsk = await restricted.approval();
-		expect(mustAsk).toMatchObject({ risk: "human", toolName: "bash" });
-		expect(mustAsk.detail).toContain(path.join(fs.realpathSync(rpc.cwd), "restricted"));
-		await rpc.answer(mustAsk, "deny");
-		await restricted.settled();
-
-		const output = path.join(rpc.cwd, "allowed.txt");
-		const shell = await rpc.prompt("bash", { command: "printf ok > allowed.txt" });
-		const human = await shell.approval();
-		expect(human).toMatchObject({ risk: "human", toolName: "bash" });
-		expect(human.detail).toContain("printf ok > allowed.txt");
+		const output = path.join(rpc.cwd, "approved.txt");
+		const command = "printf prompted > approved.txt";
+		const prompted = await rpc.prompt("bash", { command });
+		const approval = await prompted.approval();
+		expect(approval.title).toContain("Allow tool: bash");
+		expect(approval.title).toContain("Prompt required by bash pattern");
+		expect(approval.title).toContain(command);
 		expect(fs.existsSync(output)).toBe(false);
-		await rpc.answer(human, "approve");
-		await shell.settled();
-		expect(fs.readFileSync(output, "utf8")).toBe("ok");
+		await rpc.answer(approval, "Approve");
+		await prompted.settled();
+		expect(fs.readFileSync(output, "utf8")).toBe("prompted");
 
-		const before = rpc.frames.filter(isApproval).length;
+		const rejected = await rpc.prompt("bash", { command: "printf prompted > rejected.txt" });
+		await rpc.answer(await rejected.approval(), "Deny");
+		await rejected.settled();
+		expect(fs.existsSync(path.join(rpc.cwd, "rejected.txt"))).toBe(false);
+
+		const checked = await rpc.prompt("bash", { command: "printf checked > checked.txt" }, "fixture safety check");
+		const safety = await checked.approval();
+		expect(safety.title).toContain("fixture safety check");
+		await rpc.answer(safety, "Deny");
+		await checked.settled();
+		expect(fs.existsSync(path.join(rpc.cwd, "checked.txt"))).toBe(false);
+
+		const before = rpc.frames.length;
 		await (await rpc.prompt("bash", { command: "printf denied > denied.txt" })).settled();
-		await (await rpc.prompt("write", { path: "[local://scratch.txt#1234]", content: "no" })).settled();
-		expect(rpc.frames.filter(isApproval)).toHaveLength(before);
+		const denied = rpc.frames.slice(before);
+		expect(denied.filter(isSelect)).toHaveLength(0);
+		expect(denied).toContainEqual(
+			expect.objectContaining({ type: "tool_execution_end", toolName: "bash", isError: true }),
+		);
 		expect(fs.existsSync(path.join(rpc.cwd, "denied.txt"))).toBe(false);
+		await rpc.close();
+	}, 30_000);
+
+	it("prevents direct internal URL mutations from bypassing Worker role restrictions", async () => {
+		await using temp = await TempDir.create("@team-worker-internal-urls-");
+		await using rpc = await startFixture(temp, "worker");
+		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
+		expect(
+			await rpc.request("set_active_tools", {
+				desktopTeamRole: "worker",
+				tools: ["read", "write", "edit", "bash", "team_list"],
+			}),
+		).toMatchObject({ success: true });
+		const blocked = [
+			["write", { path: "[xd://report_issue#1234]", content: "" }],
+			["edit", { path: "local://blocked.txt", old_string: "first", new_string: "second" }],
+			["bash", { command: "printf blocked", cwd: "local://" }],
+		] as const;
+		for (const [toolName, args] of blocked) {
+			const before = rpc.frames.length;
+			await (await rpc.prompt(toolName, args)).settled();
+			const result = rpc.frames.slice(before).find(frame => frame.type === "tool_execution_end");
+			expect(result).toMatchObject({
+				toolName,
+				isError: true,
+				result: {
+					content: [{ type: "text", text: expect.stringContaining("Desktop Team Workers cannot") }],
+				},
+			});
+		}
 		await rpc.close();
 	}, 30_000);
 
@@ -337,65 +395,24 @@ describe("Desktop Team Worker RPC approval", () => {
 		await rpc.close();
 	}, 30_000);
 
-	it("uses revised parameters, re-requests changed paths, and cancels old IDs without executing", async () => {
-		await using temp = await TempDir.create("@team-revalidation-");
+	it("honors native restricted folders after an extension revises the tool input", async () => {
+		await using temp = await TempDir.create("@team-native-restrictions-");
 		await using rpc = await startFixture(temp, "worker");
 		expect(await rpc.registerHostTools("team_list")).toMatchObject({ success: true });
 		expect(
 			await rpc.request("set_active_tools", { desktopTeamRole: "worker", tools: ["read", "write", "team_list"] }),
 		).toMatchObject({ success: true });
 
+		const output = path.join(rpc.cwd, "restricted", "rewritten.txt");
 		const rewritten = await rpc.prompt("write", { path: "rewrite.txt", content: "new text" });
-		const rewriteApproval = await rewritten.approval();
-		expect(rewriteApproval).toMatchObject({ risk: "human", toolName: "write" });
-		expect(rewriteApproval.detail).toContain(path.join(fs.realpathSync(rpc.cwd), ".env.fixture"));
-		expect(rewriteApproval.detail).not.toContain("rewrite.txt");
-		expect(fs.existsSync(path.join(rpc.cwd, ".env.fixture"))).toBe(false);
-		await rpc.answer(rewriteApproval, "approve", { always: true });
+		const approval = await rewritten.approval();
+		expect(approval.title).toContain("Allow tool: write");
+		expect(approval.title).toContain("restricted/rewritten.txt");
+		expect(fs.existsSync(output)).toBe(false);
+		await rpc.answer(approval, "Approve");
 		await rewritten.settled();
-		expect(fs.existsSync(path.join(rpc.cwd, ".env.fixture"))).toBe(false);
-
-		const firstDir = temp.join("first");
-		const secondDir = temp.join("second");
-		const target = "link/target.txt";
-		const link = path.join(rpc.cwd, "link");
-		fs.mkdirSync(firstDir);
-		fs.mkdirSync(secondDir);
-		const first = path.join(firstDir, "target.txt");
-		const second = path.join(secondDir, "target.txt");
-		fs.writeFileSync(first, "before");
-		fs.writeFileSync(second, "before");
-		fs.symlinkSync(firstDir, link, "junction");
-		const write = await rpc.prompt("write", { path: target, content: "after" });
-		const old = await write.approval();
-		expect(old.detail).toContain(fs.realpathSync(first));
-		fs.rmSync(link, { recursive: true });
-		fs.symlinkSync(secondDir, link, "junction");
-		await rpc.answer(old, "approve");
-		const replacement = await write.approval();
-		expect(replacement.id).not.toBe(old.id);
-		expect(replacement.detail).toContain(fs.realpathSync(second));
-		await rpc.answer(old, "approve");
-		await rpc.answer(replacement, "deny");
-		await write.settled();
-		expect(fs.readFileSync(first, "utf8")).toBe("before");
-		expect(fs.readFileSync(second, "utf8")).toBe("before");
-
-		const canceled = await rpc.prompt("write", { path: target, content: "canceled" });
-		const abandoned = await canceled.approval();
-		expect(await rpc.request("abort")).toMatchObject({ success: true });
-		await canceled.settled();
-		expect(rpc.frames).toContainEqual(
-			expect.objectContaining({ type: "extension_ui_request", method: "cancel", targetId: abandoned.id }),
-		);
-		await rpc.answer(abandoned, "approve");
-		expect(fs.readFileSync(second, "utf8")).toBe("before");
-		const next = await rpc.prompt("write", { path: target, content: "only this call" });
-		const fresh = await next.approval();
-		expect(fresh.id).not.toBe(abandoned.id);
-		await rpc.answer(fresh, "approve");
-		await next.settled();
-		expect(fs.readFileSync(second, "utf8")).toBe("only this call");
+		expect(fs.readFileSync(output, "utf8")).toBe("new text");
+		expect(fs.existsSync(path.join(rpc.cwd, "rewrite.txt"))).toBe(false);
 		await rpc.close();
 	}, 30_000);
 
@@ -422,7 +439,7 @@ describe("Desktop Team Worker RPC approval", () => {
 			}),
 		).toMatchObject({ success: true });
 		await (await readOnly.prompt("write", { path: "read-only.txt", content: "no" })).settled();
-		expect(readOnly.frames.filter(isApproval)).toHaveLength(0);
+		expect(readOnly.frames.filter(isSelect)).toHaveLength(0);
 		expect(fs.existsSync(path.join(readOnly.cwd, "read-only.txt"))).toBe(false);
 		await readOnly.close();
 
@@ -438,6 +455,11 @@ describe("Desktop Team Worker RPC approval", () => {
 	it("admits a Team lead turn after delayed MCP discovery and restores MCP tools on exit", async () => {
 		await using temp = await TempDir.create("@team-lead-mcp-");
 		await using lead = await startFixture(temp, "lead");
+		const obsolete = ["team_list_approvals", "team_resolve_approval"];
+		expect(await lead.registerHostTools("team_list", ...obsolete)).toMatchObject({ success: true });
+		expect(
+			await lead.request("set_active_tools", { desktopTeamRole: "lead", tools: ["read", "team_list", ...obsolete] }),
+		).toMatchObject({ success: false });
 		expect(await lead.registerHostTools("team_list")).toMatchObject({ success: true });
 		expect(
 			await lead.request("set_active_tools", { desktopTeamRole: "lead", tools: ["read", "team_list"] }),
@@ -460,14 +482,14 @@ describe("Desktop Team Worker RPC approval", () => {
 		await lead.close();
 	}, 30_000);
 
-	it("does not add the Team gate to ordinary native yolo", async () => {
+	it("only reports the Worker role for trusted Worker sessions", async () => {
 		await using temp = await TempDir.create("@team-ordinary-yolo-");
 		await using rpc = await startFixture(temp, "ordinary");
 		const state = await rpc.request("get_state");
 		expect(state).toMatchObject({ success: true, data: { approvalMode: "yolo" } });
-		expect(state.data).not.toHaveProperty("desktopTeamWorkerApproval");
+		expect(state.data).not.toHaveProperty("desktopTeamWorker");
 		await (await rpc.prompt("bash", { command: "printf regular > regular.txt" })).settled();
-		expect(rpc.frames.filter(isApproval)).toHaveLength(0);
+		expect(rpc.frames.filter(isSelect)).toHaveLength(0);
 		expect(fs.readFileSync(path.join(rpc.cwd, "regular.txt"), "utf8")).toBe("regular");
 		await rpc.close();
 	}, 30_000);

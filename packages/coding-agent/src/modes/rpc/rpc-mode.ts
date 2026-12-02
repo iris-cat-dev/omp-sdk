@@ -33,12 +33,11 @@ import {
 	timedOutAskDialogResult,
 } from "../../extensibility/extensions";
 import {
-	type DesktopTeamApprovalRequest,
 	desktopTeamHostToolNames,
 	desktopTeamWorkerToolNames,
 	isDesktopTeamTool,
 	type DesktopTeamWorkerOptions,
-} from "../../extensibility/extensions/desktop-team-approval";
+} from "../../extensibility/extensions/desktop-team-role";
 import {
 	type BuiltSkillPromptMessage,
 	loadSkillPrompt,
@@ -110,7 +109,6 @@ import type {
 	RpcAbortAndRestoreQueueResult,
 	RpcCommand,
 	RpcExtensionUIRequest,
-	RpcDesktopTeamApprovalRequest,
 	RpcExtensionUIResponse,
 	RpcExtensionUISelectOptionDetail,
 	RpcHostToolCallRequest,
@@ -1386,35 +1384,6 @@ export function requestRpcDialog<T>(
 	return promise;
 }
 
-function requestRpcTeamApproval(
-	pendingRequests: Map<string, PendingExtensionRequest>,
-	output: RpcOutput,
-	request: DesktopTeamApprovalRequest,
-	signal?: AbortSignal,
-): Promise<"approve" | "deny"> {
-	const fields = [
-		[request.toolCallId, 256],
-		[request.toolName, 128],
-		[request.reason, 1024],
-		[request.detail, 16384],
-	] as const;
-	if (fields.some(([text, limit]) => !text.trim() || Buffer.byteLength(text, "utf8") > limit)) {
-		return Promise.reject(new Error("Team approval request exceeds RPC limits"));
-	}
-	const payload = { method: "team_approval", ...request } satisfies Omit<RpcDesktopTeamApprovalRequest, "id" | "type">;
-	return requestRpcDialog<"approve" | "deny">(
-		pendingRequests,
-		output,
-		{ signal, timeout: 5 * 60_000 },
-		"deny",
-		payload,
-		response => {
-			if (Object.keys(response).length === 3 && "value" in response && response.value === "approve")
-				return "approve";
-			return "deny";
-		},
-	);
-}
 /**
  * Applies a queue-mode RPC command to the calling session only. Owns the
  * `persist: false` contract (#11555) in one place so no dispatcher arm can
@@ -1503,17 +1472,19 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	} = options;
 	const workerOptions = options.desktopTeamWorker;
 	const teamRunner = session.extensionRunner;
-	if (
-		workerOptions &&
-		(session.sandbox ||
+	if (workerOptions) {
+		if (
+			session.sandbox ||
 			options.desktopPlanMode ||
 			headless ||
 			!teamRunner ||
 			session.approvalMode !== "yolo" ||
 			session.getGoalModeState()?.enabled ||
-			session.getPlanModeState()?.enabled)
-	) {
-		throw new Error("Cannot install the Desktop Team Worker execution gate");
+			session.getPlanModeState()?.enabled
+		) {
+			throw new Error("Cannot install the Desktop Team Worker role");
+		}
+		teamRunner.installDesktopTeamWorker(workerOptions);
 	}
 	// Signal to RPC clients that the server is ready to accept commands
 	// Suppress terminal notifications: they write \x07 (BEL) or OSC sequences directly to
@@ -1603,13 +1574,6 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const sessionEvents = new RpcSessionEventForwarder(output);
 
 	const pendingExtensionRequests = new RpcPendingExtensionRequests();
-	if (workerOptions) {
-		teamRunner!.installDesktopTeamWorkerApproval({
-			readOnly: workerOptions.readOnly,
-			requestDesktopTeamApproval: (request, signal) =>
-				requestRpcTeamApproval(pendingExtensionRequests, output, request, signal),
-		});
-	}
 	const hostToolBridge = new RpcHostToolBridge(output);
 	const hostUriBridge = new RpcHostUriBridge(output);
 	// Live frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
@@ -2681,7 +2645,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					model: session.model,
 					thinkingLevel: session.thinkingLevel,
 					approvalMode: session.approvalMode,
-					...(teamRunner?.desktopTeamWorkerApproval ? { desktopTeamWorkerApproval: true } : {}),
+					...(teamRunner?.desktopTeamWorker ? { desktopTeamWorker: true } : {}),
 					isStreaming: session.isStreaming,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,

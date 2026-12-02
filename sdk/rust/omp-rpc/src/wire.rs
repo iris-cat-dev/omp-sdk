@@ -3272,6 +3272,9 @@ pub struct SessionState {
 	pub thinking_level: Option<ThinkingLevel>,
 	#[serde(rename = "approvalMode", default = "default_session_state_approval_mode")]
 	pub approval_mode: ApprovalMode,
+	/// True for a trusted Desktop Team Worker in native YOLO mode.
+	#[serde(rename = "desktopTeamWorker", default, skip_serializing_if = "Option::is_none")]
+	pub desktop_team_worker: Option<bool>,
 	#[serde(rename = "isStreaming", default = "default_session_state_is_streaming")]
 	pub is_streaming: bool,
 	#[serde(rename = "isCompacting", default = "default_session_state_is_compacting")]
@@ -5598,6 +5601,8 @@ pub struct SetHostToolsResult {
 pub struct SetActiveToolsParams {
 	#[serde(deserialize_with = "Deserialize::deserialize")]
 	pub tools: Option<Vec<String>>,
+	#[serde(rename = "desktopTeamRole", default, skip_serializing_if = "Option::is_none")]
+	pub desktop_team_role: Option<SetActiveToolsParamsDesktopTeamRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6439,6 +6444,24 @@ impl HostUriResultContentType {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SetActiveToolsParamsDesktopTeamRole {
+	#[serde(rename = "lead")]
+	Lead,
+	#[serde(rename = "worker")]
+	Worker,
+}
+
+impl SetActiveToolsParamsDesktopTeamRole {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Lead => "lead",
+			Self::Worker => "worker",
+		}
+	}
+}
+
 fn default_queued_messages_state_live_steered() -> i64 {
 	serde_json::from_str("0").expect("valid wire default")
 }
@@ -7073,6 +7096,8 @@ impl Command for SetHostToolsCommand {
 pub struct SetActiveToolsCommand {
 	#[serde(deserialize_with = "Deserialize::deserialize")]
 	pub tools: Option<Vec<String>>,
+	#[serde(rename = "desktopTeamRole", default, skip_serializing_if = "Option::is_none")]
+	pub desktop_team_role: Option<SetActiveToolsParamsDesktopTeamRole>,
 }
 
 impl Command for SetActiveToolsCommand {

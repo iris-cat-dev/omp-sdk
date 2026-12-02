@@ -3003,10 +3003,12 @@ func (v *UsageLimitState) decodeFrom(raw map[string]json.RawMessage) error {
 }
 
 type SessionState struct {
-	SessionID             string                   `json:"sessionId"`
-	Model                 *ModelInfo               `json:"model,omitempty"`
-	ThinkingLevel         *ThinkingLevel           `json:"thinkingLevel,omitempty"`
-	ApprovalMode          ApprovalMode             `json:"approvalMode"`
+	SessionID     string         `json:"sessionId"`
+	Model         *ModelInfo     `json:"model,omitempty"`
+	ThinkingLevel *ThinkingLevel `json:"thinkingLevel,omitempty"`
+	ApprovalMode  ApprovalMode   `json:"approvalMode"`
+	// True for a trusted Desktop Team Worker in native YOLO mode.
+	DesktopTeamWorker     *bool                    `json:"desktopTeamWorker,omitempty"`
 	IsStreaming           bool                     `json:"isStreaming"`
 	IsCompacting          bool                     `json:"isCompacting"`
 	SteeringMode          QueueMode                `json:"steeringMode"`
@@ -3054,6 +3056,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("model", &out.Model)
 	d.optional("thinkingLevel", &out.ThinkingLevel)
 	d.defaulted("approvalMode", &out.ApprovalMode, `"always-ask"`)
+	d.optional("desktopTeamWorker", &out.DesktopTeamWorker)
 	d.defaulted("isStreaming", &out.IsStreaming, `false`)
 	d.defaulted("isCompacting", &out.IsCompacting, `false`)
 	d.defaulted("steeringMode", &out.SteeringMode, `"one-at-a-time"`)
@@ -8715,7 +8718,8 @@ func (c Commands) SetHostTools(ctx context.Context, p SetHostToolsCommand) ([]st
 
 // SetActiveToolsCommand holds the parameters of "set_active_tools".
 type SetActiveToolsCommand struct {
-	Tools []string `json:"tools"`
+	Tools           []string                              `json:"tools"`
+	DesktopTeamRole *SetActiveToolsCommandDesktopTeamRole `json:"desktopTeamRole,omitempty"`
 }
 
 // SetActiveTools sends "set_active_tools": Restrict active session tools to an allowlist, or pass null to restore the pre-override presentation.
@@ -8723,6 +8727,26 @@ func (c Commands) SetActiveTools(ctx context.Context, p SetActiveToolsCommand) (
 	var out SetActiveToolsResult
 	err := c.call(ctx, "set_active_tools", p, 0, &out)
 	return out.ToolNames, err
+}
+
+type SetActiveToolsCommandDesktopTeamRole string
+
+const (
+	SetActiveToolsCommandDesktopTeamRoleLead   SetActiveToolsCommandDesktopTeamRole = "lead"
+	SetActiveToolsCommandDesktopTeamRoleWorker SetActiveToolsCommandDesktopTeamRole = "worker"
+)
+
+func (v *SetActiveToolsCommandDesktopTeamRole) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "SetActiveToolsCommandDesktopTeamRole")
+	if err != nil {
+		return err
+	}
+	switch value := SetActiveToolsCommandDesktopTeamRole(s); value {
+	case SetActiveToolsCommandDesktopTeamRoleLead, SetActiveToolsCommandDesktopTeamRoleWorker:
+		*v = value
+		return nil
+	}
+	return unknownValue("SetActiveToolsCommandDesktopTeamRole", s)
 }
 
 // SetHostURISchemesCommand holds the parameters of "set_host_uri_schemes".

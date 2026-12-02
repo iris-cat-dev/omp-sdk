@@ -20,7 +20,7 @@ import { checkPluginStartup } from "./extensibility/plugins/startup-check";
 import {
 	desktopTeamWorkerToolNames,
 	type DesktopTeamWorkerOptions,
-} from "./extensibility/extensions/desktop-team-approval";
+} from "./extensibility/extensions/desktop-team-role";
 import { createAgentSession } from "./sdk";
 import { SessionManager } from "./session/session-manager";
 import { resolveResumableSession } from "./session/session-listing";
@@ -37,7 +37,7 @@ import { openSandboxImageSettings } from "./sandbox-image-settings";
 
 export * from "./modes/rpc/rpc-mode";
 export const NODE_RPC_SANDBOX_VERSION = 3;
-export const NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION = 1;
+export const NODE_RPC_DESKTOP_TEAM_WORKER_VERSION = 1;
 export { openSandboxFs, type SandboxFs } from "./sandbox-fs";
 
 initializeNodeSdk(import.meta.url);
@@ -172,7 +172,7 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 		cfgRetryUsageAwareFallback.override(settings, false);
 		cfgContextPromotionEnabled.override(settings, false);
 		cfgAdvisorEnabled.override(settings, false);
-		// Workspace shell hooks and speculative tool work do not pass the current call's approval gate.
+		// Managed Workers do not run workspace shell hooks or speculative tool work.
 		cfgBashDirenv.override(settings, "off");
 		cfgToolsSpeculativeExecutionEnabled.override(settings, false);
 		cfgTaskSpeculativeLaunch.override(settings, false);
