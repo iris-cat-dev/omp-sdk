@@ -26,6 +26,12 @@ import {
 } from "@oh-my-pi/pi-natives";
 import { isEnoent, logger, prompt } from "@oh-my-pi/pi-utils";
 import { runtime as platformRuntime } from "@oh-my-pi/pi-utils/runtime";
+import {
+	assertDesktopTeamMutationTarget,
+	type DesktopTeamMutationTargets,
+	getDesktopTeamMutation,
+	isDesktopTeamVirtualTarget,
+} from "../extensibility/extensions/desktop-team-approval";
 import { extractUriScheme, InternalUrlRouter, type ResolveContext, sessionResolveContext } from "../internal-urls";
 import { createLspWritethrough, flushLspWritethroughBatch, type WritethroughCallback, writethroughNoop } from "../lsp";
 import { type FileDiagnosticsResult } from "@oh-my-pi/pi-tui/tools/lsp";
@@ -43,6 +49,8 @@ import {
 	writeFileWithFallback,
 } from "../tools/file-write-fallback";
 import { outputMeta, resolveOutputMaxColumns } from "../tools/output-meta";
+import { resolveToCwd } from "../tools/path-utils";
+import { unwrapHashlineHeaderPath } from "../tools/plan-mode-guard";
 import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
 import { DEFAULT_MAX_COLUMN } from "@oh-my-pi/pi-tui/tools/streaming-output";
 import { type EditMode } from "@oh-my-pi/pi-tui/tools/edit";
@@ -457,6 +465,24 @@ export class EditTool implements AgentTool<TInput> {
 		return keys.length > 0 ? keys : undefined;
 	};
 
+	readonly desktopTeamMutationTargets = (args: unknown): DesktopTeamMutationTargets => {
+		const { paths, fileOps } = this.#inspect(args);
+		const targets = new Set(paths);
+		for (const op of fileOps) {
+			targets.add(op.path);
+			if (op.kind === "move") targets.add(op.to ?? "");
+		}
+		return {
+			paths: [...targets].map(target => {
+				const unwrapped = unwrapHashlineHeaderPath(target);
+				return !unwrapped.trim() || isDesktopTeamVirtualTarget(unwrapped)
+					? unwrapped
+					: resolveToCwd(unwrapped, this.session.cwd);
+			}),
+			operation: fileOps.length > 0 ? "delete-or-move" : "create-or-update",
+		};
+	};
+
 	matcherDigest(args: unknown): string | undefined {
 		const digest = this.#inspect(args)
 			.entries.map(entry => entry.digest)
@@ -542,11 +568,22 @@ export class EditTool implements AgentTool<TInput> {
 		}
 		const editSession = open.native;
 		const batch = getLspBatchRequest(context?.toolCall);
+		const teamMutation = getDesktopTeamMutation();
 		let outcome;
 		try {
 			outcome = await editSession.apply(
 				{ lspBatchId: batch?.id, lspFlush: batch?.flush ?? false },
-				(_error, request) => this.#write(request, signal),
+				teamMutation
+					? async (_error, request) => {
+							const operation =
+								request.op === "move" || request.op === "delete" ? "delete-or-move" : "create-or-update";
+							await assertDesktopTeamMutationTarget(teamMutation, request.path, operation, signal);
+							if (request.moveTo) {
+								await assertDesktopTeamMutationTarget(teamMutation, request.moveTo, operation, signal);
+							}
+							return this.#write(request, signal);
+						}
+					: (_error, request) => this.#write(request, signal),
 			);
 			if (outcome.isError && batch?.flush) {
 				await flushLspWritethroughBatch(batch.id, this.session.cwd, signal);
@@ -590,12 +627,14 @@ export class EditTool implements AgentTool<TInput> {
 			const display = path.relative(this.session.cwd, snapshot.path) || snapshot.path;
 			let repaired: EditAutoRepairOutcome | undefined;
 			try {
-				repaired = await attemptEditAutoRepair({
-					session: this.session,
-					snapshot,
-					writethrough: createEditWritethrough(this.session),
-					signal,
-				});
+				if (!teamMutation) {
+					repaired = await attemptEditAutoRepair({
+						session: this.session,
+						snapshot,
+						writethrough: createEditWritethrough(this.session),
+						signal,
+					});
+				}
 				if (repaired) getEditStore(this.session).invalidate(snapshot.path);
 			} catch (error) {
 				logger.warn("Edit auto-repair failed", {

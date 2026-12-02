@@ -6,6 +6,7 @@
 
 - Added native Desktop Plan mode: review submitted session-local Markdown, refine it, or approve that exact revision after reopening the session.
 - Plan mode asks about unresolved decisions that materially affect scope or success. Desktop prevents a proposal from being submitted in the same tool batch as a clarification.
+- Added a trusted Desktop Team Worker approval gate for native tools: ordinary checkout writes can proceed, explicit Bash allow rules can be delegated, and other eligible actions require one-time human approval bound to their final command or file paths. Team Workers keep their assigned model and cannot use raw RPC shell or extension commands.
 - Added live native Bash execution traces to foreground, background, and final tool details in both generic and Desktop Node SDK builds, preserving real command/output attribution through failure, timeout, and cancellation.
 - Added `compactionCount` to session statistics and RPC `get_session_stats`, counting persisted compactions on the selected branch across resume without including unsuccessful attempts.
 - Added opt-in sandbox image generation through the host's native image settings, sandbox-only input/output files and profile-3 admission; QQ can upload generated images without exposing other host tools.

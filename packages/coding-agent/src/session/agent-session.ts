@@ -187,6 +187,7 @@ import type {
 	TreePreparation,
 } from "../extensibility/extensions";
 import { emitSessionShutdownEvent, TOP_LEVEL_AGENT, UNAVAILABLE_ANNOTATIONS } from "../extensibility/extensions";
+import { isDesktopTeamTool } from "../extensibility/extensions/desktop-team-approval";
 import { extensionEventFromSessionEvent } from "../extensibility/extensions/lifecycle-mirror";
 import { ManagedTimers } from "../extensibility/extensions/managed-timers";
 import { createExtensionModelQuery } from "../extensibility/extensions/model-api";
@@ -5812,6 +5813,15 @@ export class AgentSession implements SettingsScope {
 			};
 		}
 		const runner = this.#extensionRunner;
+		const worker = runner?.desktopTeamWorkerApproval;
+		const teamRole = worker ? "worker" : runner?.desktopTeamLead ? "lead" : undefined;
+		if (teamRole) {
+			const name = ctx.tool.name;
+			const origin = this.hasBuiltInTool(name) ? "builtin" : this.hasRpcHostTool(name) ? "rpc-host" : undefined;
+			if (!isDesktopTeamTool(name, origin, teamRole, worker?.readOnly === true)) {
+				return { block: true, reason: "This tool is unavailable to the current Desktop Team role." };
+			}
+		}
 		runner?.markLoopToolCall?.(ctx.toolCall.id, ctx.tool.name);
 		const ttsrResult = await this.#ttsr.beforeToolCall(ctx);
 		if (ttsrResult) {
@@ -9556,11 +9566,12 @@ export class AgentSession implements SettingsScope {
 	 * Queue a steering message to interrupt the agent mid-run.
 	 */
 	async steer(text: string, images?: ImageContent[], options?: SteerOptions): Promise<void> {
-		if (text.startsWith("/")) {
+		if (options?.expandPromptTemplates !== false && text.startsWith("/")) {
 			this.#throwIfExtensionCommand(text);
 		}
 
-		const expandedText = expandPromptTemplate(text, [...this.#promptTemplates]);
+		const expandedText =
+			options?.expandPromptTemplates === false ? text : expandPromptTemplate(text, [...this.#promptTemplates]);
 		// Stamp before image preprocessing so a queued image steer measures from
 		// the operator's submission, not after the vision-model description.
 		const submittedAt = Date.now();

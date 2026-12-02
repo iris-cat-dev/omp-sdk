@@ -7,27 +7,37 @@ import type { AgentSandbox } from "./sandbox";
 import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { isEnoent } from "@oh-my-pi/pi-utils";
 import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { cfgAdvisorEnabled } from "./advisor/settings";
 import { parseArgs } from "./cli/args";
 import { all } from "./config/registry";
 import { Settings } from "./config/settings";
+import { cfgBashDirenv } from "./exec/settings";
 import { initializeNodeSdk } from "./node-bootstrap";
 import { runRpcMode } from "./modes/rpc/rpc-mode";
 import { claimRpcInput } from "./modes/rpc/rpc-input";
 import { cfgColorBlindMode, cfgSymbolPreset, cfgThemeDark, cfgThemeLight } from "./modes/settings";
 import { checkPluginStartup } from "./extensibility/plugins/startup-check";
+import {
+	desktopTeamWorkerToolNames,
+	type DesktopTeamWorkerOptions,
+} from "./extensibility/extensions/desktop-team-approval";
 import { createAgentSession } from "./sdk";
 import { SessionManager } from "./session/session-manager";
 import { resolveResumableSession } from "./session/session-listing";
+import { cfgContextPromotionEnabled } from "./session/context-settings";
+import { cfgRetryModelFallback, cfgRetryUsageAwareFallback } from "./session/settings";
 import { closeDaemonClients, daemonClientForProject } from "./launch/client";
 import { registerDaemonProjectPresence } from "./launch/presence";
+import { cfgTaskSpeculativeLaunch } from "./task/settings";
 import { BUILTIN_TOOL_NAMES } from "./tools/builtin-names";
-import { cfgToolsApprovalMode } from "./tools/settings";
+import { cfgToolsApprovalMode, cfgToolsSpeculativeExecutionEnabled } from "./tools/settings";
 import { ProxyPolicyController, type ProxyPolicy, setDefaultProxyPolicyController } from "@oh-my-pi/pi-ai/utils/proxy";
 import { randomUUID } from "node:crypto";
 import { openSandboxImageSettings } from "./sandbox-image-settings";
 
 export * from "./modes/rpc/rpc-mode";
 export const NODE_RPC_SANDBOX_VERSION = 3;
+export const NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION = 1;
 export { openSandboxFs, type SandboxFs } from "./sandbox-fs";
 
 initializeNodeSdk(import.meta.url);
@@ -52,6 +62,8 @@ export interface NodeRpcHostOptions {
 	sandbox?: AgentSandbox;
 	/** Enable Desktop's typed native Plan review for this nonsandbox session. */
 	desktopPlanMode?: boolean;
+	/** Trusted Desktop worker startup only; never a CLI option. */
+	desktopTeamWorker?: DesktopTeamWorkerOptions;
 	/** Trusted Desktop local-model provider adapter, never a model extension. */
 	modelBridgeExtension?: string;
 	/** Trusted Desktop native image settings adapter; no model extension APIs. */
@@ -92,6 +104,18 @@ const supportedParsedOptions: Readonly<Record<string, true>> = {
 export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<never> {
 	const input = claimRpcInput();
 	if (!path.isAbsolute(options.cwd)) throw new Error("Node SDK cwd must be absolute");
+	const teamWorker = options.desktopTeamWorker;
+	if (
+		teamWorker &&
+		(options.sandbox ||
+			options.desktopPlanMode ||
+			options.noSession ||
+			options.protocolMode !== "rpc-ui" ||
+			!options.model ||
+			typeof teamWorker.readOnly !== "boolean")
+	) {
+		throw new Error("Invalid Desktop Team Worker startup options");
+	}
 	const proxyController = new ProxyPolicyController(options.proxyPolicy);
 	setDefaultProxyPolicyController(proxyController);
 	const parsed = parseArgs([
@@ -107,12 +131,17 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 	if (parsed.messages.length || parsed.fileArgs.length || parsed.unknownFlags.size) {
 		throw new Error("Node SDK startup accepts session options, not an initial CLI prompt");
 	}
+	if (teamWorker && (parsed.noSession || parsed.noUi)) {
+		throw new Error("Desktop Team Workers require saved sessions with host dialogs");
+	}
 	for (const [key, value] of Object.entries(parsed)) {
 		if (value !== undefined && value !== false && !supportedParsedOptions[key]) {
 			throw new Error(`Node SDK backend does not support the CLI option '${key}'`);
 		}
 	}
-	for (const check of options.sandbox ? [] : await checkPluginStartup(options.cwd, { disableFailed: true })) {
+	for (const check of options.sandbox || teamWorker
+		? []
+		: await checkPluginStartup(options.cwd, { disableFailed: true })) {
 		if (check.disabled) {
 			console.error(`Disabled failed plugin ${check.name} (${check.scope}): ${check.errors.join("; ")}`);
 		}
@@ -137,6 +166,17 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 	}
 	if (parsed.approvalMode) cfgToolsApprovalMode.override(settings, parsed.approvalMode);
 	else if (parsed.autoApprove) cfgToolsApprovalMode.override(settings, "yolo");
+	if (teamWorker) {
+		cfgToolsApprovalMode.override(settings, "yolo");
+		cfgRetryModelFallback.override(settings, false);
+		cfgRetryUsageAwareFallback.override(settings, false);
+		cfgContextPromotionEnabled.override(settings, false);
+		cfgAdvisorEnabled.override(settings, false);
+		// Workspace shell hooks and speculative tool work do not pass the current call's approval gate.
+		cfgBashDirenv.override(settings, "off");
+		cfgToolsSpeculativeExecutionEnabled.override(settings, false);
+		cfgTaskSpeculativeLaunch.override(settings, false);
+	}
 	if (parsed.smol || parsed.slow || parsed.plan) {
 		settings.overrideModelRoles({ smol: parsed.smol, slow: parsed.slow, plan: parsed.plan });
 	}
@@ -168,6 +208,11 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 		// Image generation is settings-gated, not part of the built-in manifest.
 		// A denylist must not turn unrelated denials into an image whitelist denial.
 		toolNames = (toolNames ?? [...BUILTIN_TOOL_NAMES, "generate_image"]).filter(name => !denied.has(name));
+	}
+	if (teamWorker) {
+		toolNames = desktopTeamWorkerToolNames(teamWorker.readOnly).filter(
+			name => !denied.has(name) && (toolNames === undefined || toolNames.includes(name)),
+		);
 	}
 	const pluginPrompts = new Map<
 		string,
@@ -228,18 +273,19 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 		agentDir,
 		settings,
 		sessionManager,
-		autoTitle: options.autoTitle === true,
+		autoTitle: !teamWorker && options.autoTitle === true,
 		serviceOwnerId: process.env.OMP_DESKTOP_SERVICE_OWNER || undefined,
 		modelPattern: parsed.provider && parsed.model ? `${parsed.provider}/${parsed.model}` : parsed.model,
 		thinkingLevel: parsed.thinking,
 		systemPrompt: options.sandbox ? options.systemPrompt : (options.systemPrompt ?? parsed.systemPrompt),
 		appendSystemPrompt: parsed.appendSystemPrompt,
-		additionalExtensionPaths: [...(options.extensions ?? []), ...(parsed.extensions ?? [])],
+		additionalExtensionPaths: teamWorker ? [] : [...(options.extensions ?? []), ...(parsed.extensions ?? [])],
 		extensions:
-			!options.sandbox && options.desktopPluginPrompts
+			!teamWorker && !options.sandbox && options.desktopPluginPrompts
 				? [
 						pi => {
 							pi.on("before_agent_start", async event => {
+								if (result.session.extensionRunner?.desktopTeamLead) return;
 								const contributions = await requestPluginPrompts();
 								const additions: string[] = [];
 								for (const contribution of contributions) {
@@ -262,8 +308,11 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 						},
 					]
 				: undefined,
-		disableExtensionDiscovery: parsed.noExtensions,
+		disableExtensionDiscovery: teamWorker ? true : parsed.noExtensions,
 		toolNames,
+		restrictToolNames: teamWorker !== undefined,
+		suppressAutoPrewalk: teamWorker !== undefined,
+		cacheWarming: teamWorker ? false : undefined,
 		enableLsp: parsed.noLsp ? false : undefined,
 		noContextFiles: parsed.noContextFiles,
 		skills: parsed.noSkills ? [] : undefined,
@@ -277,6 +326,13 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 			`Node SDK extensions failed: ${result.extensionsResult.errors.map(error => `${error.path}: ${error.error}`).join("; ")}`,
 		);
 	}
+	if (teamWorker) {
+		const model = result.session.model;
+		if (!model || `${model.provider}/${model.id}` !== options.model) {
+			await result.session.dispose();
+			throw new Error("The assigned Desktop Team Worker model is unavailable");
+		}
+	}
 	const daemonPresence = options.sandbox ? undefined : await registerDaemonProjectPresence(options.cwd);
 	if (!options.sandbox) settings.startWatching();
 	try {
@@ -286,6 +342,7 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 			setToolUIContext: options.protocolMode === "rpc-ui" ? result.setToolUIContext : undefined,
 			headless: parsed.noUi,
 			desktopPlanMode: options.desktopPlanMode === true && !options.sandbox,
+			desktopTeamWorker: teamWorker,
 			mcpManager: result.mcpManager,
 			subagentEventBus: result.subagentEventBus,
 			onCustomFrame(frame) {

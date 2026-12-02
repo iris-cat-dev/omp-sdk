@@ -158,7 +158,7 @@ export type RpcCommand =
 	| { id?: string; type: "get_tree" }
 	| { id?: string; type: "set_todos"; phases: TodoPhase[] }
 	| { id?: string; type: "set_host_tools"; tools: RpcHostToolDefinition[] }
-	| { id?: string; type: "set_active_tools"; tools: string[] | null }
+	| { id?: string; type: "set_active_tools"; tools: string[] | null; desktopTeamRole?: "lead" | "worker" }
 	| { id?: string; type: "set_host_uri_schemes"; schemes: RpcHostUriSchemeDefinition[] }
 	| { id?: string; type: "set_subagent_subscription"; level: RpcSubagentSubscriptionLevel }
 	| { id?: string; type: "set_event_filter"; events: string[] | null; messageUpdates?: RpcMessageUpdates }
@@ -255,6 +255,8 @@ export interface RpcSessionState {
 	model?: Model;
 	thinkingLevel: ThinkingLevel | undefined;
 	approvalMode: ApprovalMode;
+	/** Present only when the trusted Desktop Worker execution gate is installed. */
+	desktopTeamWorkerApproval?: true;
 	isStreaming: boolean;
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";
@@ -893,8 +895,20 @@ export interface RpcAskDialogQuestion {
 	recommended?: number;
 }
 
+export interface RpcDesktopTeamApprovalRequest {
+	type: "extension_ui_request";
+	id: string;
+	method: "team_approval";
+	toolCallId: string;
+	toolName: string;
+	risk: "lead" | "human";
+	reason: string;
+	detail: string;
+}
+
 /** Emitted when an extension needs user input */
 export type RpcExtensionUIRequest =
+	| RpcDesktopTeamApprovalRequest
 	| {
 			type: "extension_ui_request";
 			id: string;

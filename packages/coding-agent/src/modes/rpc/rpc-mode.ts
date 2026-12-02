@@ -33,6 +33,13 @@ import {
 	timedOutAskDialogResult,
 } from "../../extensibility/extensions";
 import {
+	type DesktopTeamApprovalRequest,
+	desktopTeamHostToolNames,
+	desktopTeamWorkerToolNames,
+	isDesktopTeamTool,
+	type DesktopTeamWorkerOptions,
+} from "../../extensibility/extensions/desktop-team-approval";
+import {
 	type BuiltSkillPromptMessage,
 	loadSkillPrompt,
 	parseSkillInvocation,
@@ -103,6 +110,7 @@ import type {
 	RpcAbortAndRestoreQueueResult,
 	RpcCommand,
 	RpcExtensionUIRequest,
+	RpcDesktopTeamApprovalRequest,
 	RpcExtensionUIResponse,
 	RpcExtensionUISelectOptionDetail,
 	RpcHostToolCallRequest,
@@ -1364,10 +1372,48 @@ export function requestRpcDialog<T>(
 				reject(err);
 			}
 		},
-		reject,
+		reject: reason => {
+			cleanup();
+			reject(reason);
+		},
 	});
-	output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+	try {
+		output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+	} catch (error) {
+		cleanup();
+		reject(error);
+	}
 	return promise;
+}
+
+function requestRpcTeamApproval(
+	pendingRequests: Map<string, PendingExtensionRequest>,
+	output: RpcOutput,
+	request: DesktopTeamApprovalRequest,
+	signal?: AbortSignal,
+): Promise<"approve" | "deny"> {
+	const fields = [
+		[request.toolCallId, 256],
+		[request.toolName, 128],
+		[request.reason, 1024],
+		[request.detail, 16384],
+	] as const;
+	if (fields.some(([text, limit]) => !text.trim() || Buffer.byteLength(text, "utf8") > limit)) {
+		return Promise.reject(new Error("Team approval request exceeds RPC limits"));
+	}
+	const payload = { method: "team_approval", ...request } satisfies Omit<RpcDesktopTeamApprovalRequest, "id" | "type">;
+	return requestRpcDialog<"approve" | "deny">(
+		pendingRequests,
+		output,
+		{ signal, timeout: 5 * 60_000 },
+		"deny",
+		payload,
+		response => {
+			if (Object.keys(response).length === 3 && "value" in response && response.value === "approve")
+				return "approve";
+			return "deny";
+		},
+	);
 }
 /**
  * Applies a queue-mode RPC command to the calling session only. Owns the
@@ -1438,6 +1484,8 @@ export interface RpcModeOptions {
 	onCustomFrame?: (frame: unknown) => boolean;
 	/** Desktop's typed Plan review extension; ignored for sandbox sessions. */
 	desktopPlanMode?: boolean;
+	/** Trusted bundled SDK Worker initialization; never accepted on RPC stdin. */
+	desktopTeamWorker?: DesktopTeamWorkerOptions;
 }
 
 /**
@@ -1453,6 +1501,20 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		createLiveSession,
 		createDictationController,
 	} = options;
+	const workerOptions = options.desktopTeamWorker;
+	const teamRunner = session.extensionRunner;
+	if (
+		workerOptions &&
+		(session.sandbox ||
+			options.desktopPlanMode ||
+			headless ||
+			!teamRunner ||
+			session.approvalMode !== "yolo" ||
+			session.getGoalModeState()?.enabled ||
+			session.getPlanModeState()?.enabled)
+	) {
+		throw new Error("Cannot install the Desktop Team Worker execution gate");
+	}
 	// Signal to RPC clients that the server is ready to accept commands
 	// Suppress terminal notifications: they write \x07 (BEL) or OSC sequences directly to
 	// process.stdout with no newline, which the reader merges with the next JSON line and
@@ -1541,6 +1603,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const sessionEvents = new RpcSessionEventForwarder(output);
 
 	const pendingExtensionRequests = new RpcPendingExtensionRequests();
+	if (workerOptions) {
+		teamRunner!.installDesktopTeamWorkerApproval({
+			readOnly: workerOptions.readOnly,
+			requestDesktopTeamApproval: (request, signal) =>
+				requestRpcTeamApproval(pendingExtensionRequests, output, request, signal),
+		});
+	}
 	const hostToolBridge = new RpcHostToolBridge(output);
 	const hostUriBridge = new RpcHostUriBridge(output);
 	// Live frames go straight to `output`, so `set_event_filter` (session events only) never drops them.
@@ -1793,10 +1862,15 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const rpcUiContext = new RpcExtensionUIContext(pendingExtensionRequests, output);
 	setToolUIContext?.(rpcUiContext, true);
 	const setAskDialog = (command: RpcCommand & { type: "set_ask_dialog" }): RpcResponse => {
+		if (workerOptions && command.enabled !== true) {
+			return error(command.id, "set_ask_dialog", "Desktop Team Worker questions require a host dialog");
+		}
 		rpcUiContext.askDialogEnabled = command.enabled === true;
 		return success(command.id, "set_ask_dialog", { enabled: rpcUiContext.askDialogEnabled });
 	};
 	const setApprovalMode = (command: RpcCommand & { type: "set_approval_mode" }): RpcResponse => {
+		if (workerOptions)
+			return error(command.id, "set_approval_mode", "Cannot change a Desktop Team Worker's approval mode");
 		if (!isApprovalMode(command.mode)) {
 			return error(command.id, "set_approval_mode", `Invalid approval mode: ${String(command.mode)}`);
 		}
@@ -1883,13 +1957,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		sessionEvents.forward(event);
 		// Before the prompt-result and settle reports: a goal continuation decided at this
 		// agent_end is scheduled (and reported as pending) before either reads settlement.
-		goalController.observe(event);
+		if (!workerOptions) goalController.observe(event);
 		promptResults.observe(event);
 		settleWatcher.observe(event);
 		const review = desktopPlan?.observe(event);
 		if (review) output({ type: "plan_review", review });
 	});
-	await goalController.reconcile();
+	if (!workerOptions) await goalController.reconcile();
 	await goalController.settled();
 
 	// Discriminates a store failure from any other dispose rejection below.
@@ -1987,7 +2061,57 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		get_runtime_resources: true,
 		release_runtime_resource: true,
 	};
-	const getAvailableCommands = async () => (session.sandbox ? [] : buildAvailableSlashCommands(session));
+	const TEAM_WORKER_RPC_COMMANDS: Partial<Record<RpcCommand["type"], true>> = {
+		negotiate_protocol: true,
+		prompt: true,
+		abort: true,
+		get_state: true,
+		get_prompt_context: true,
+		get_messages: true,
+		get_messages_page: true,
+		get_entries: true,
+		get_tree: true,
+		get_branch_messages: true,
+		get_session_stats: true,
+		get_last_assistant_text: true,
+		get_available_commands: true,
+		get_available_models: true,
+		get_available_thinking_levels: true,
+		get_runtime_resources: true,
+		release_runtime_resource: true,
+		get_subagents: true,
+		set_subagent_subscription: true,
+		set_event_filter: true,
+		set_host_tools: true,
+		set_active_tools: true,
+		set_ask_dialog: true,
+		set_auto_compaction: true,
+		set_session_name: true,
+		set_fast_mode: true,
+		set_proxy_policy: true,
+	};
+	const TEAM_LEAD_FORBIDDEN_RPC_COMMANDS: Partial<Record<RpcCommand["type"], true>> = {
+		bash: true,
+		execute_extension_command: true,
+		follow_up: true,
+		abort_and_prompt: true,
+		open_session: true,
+		switch_session: true,
+		new_session: true,
+		branch: true,
+		fork: true,
+		navigate_tree: true,
+		handoff: true,
+		export_html: true,
+		append_session_annotation: true,
+		live_start: true,
+		live_connect: true,
+		btw: true,
+		set_plan_mode: true,
+		resolve_plan_review: true,
+	};
+	const getAvailableCommands = async () =>
+		session.sandbox || workerOptions || teamRunner?.desktopTeamLead ? [] : buildAvailableSlashCommands(session);
 	const reloadPluginState = async () => {
 		const cwd = session.sessionManager.getCwd();
 		const projectPath = await resolveActiveProjectRegistryPath(cwd);
@@ -2001,6 +2125,32 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	let activeToolOverride: string[] | null = null;
 	let savedToolPresentation: { enabled: string[]; mounted: string[]; registered: string[] } | null = null;
 	let registeredHostToolNames = new Set<string>();
+	const currentTeamRole = () => (workerOptions ? "worker" : teamRunner?.desktopTeamLead ? "lead" : undefined);
+	const validatesTeamToolSelection = (
+		names: readonly string[],
+		role: "lead" | "worker",
+		missingBuiltinAllowed = false,
+	): boolean => {
+		const registered = missingBuiltinAllowed ? new Set(session.getAllToolNames()) : undefined;
+		const hostNames = desktopTeamHostToolNames(role);
+		const safeBuiltins = desktopTeamWorkerToolNames(role === "lead" || workerOptions?.readOnly === true);
+		const requiredHost = [...registeredHostToolNames].filter(name => hostNames.includes(name));
+		return (
+			requiredHost.length > 0 &&
+			requiredHost.every(name => names.includes(name)) &&
+			names.every(name => {
+				const origin = session.hasBuiltInTool(name)
+					? "builtin"
+					: session.hasRpcHostTool(name)
+						? "rpc-host"
+						: undefined;
+				return (
+					isDesktopTeamTool(name, origin, role, workerOptions?.readOnly === true) ||
+					(registered !== undefined && !registered.has(name) && safeBuiltins.includes(name))
+				);
+			})
+		);
+	};
 	const clearActiveToolOverride = (): void => {
 		activeToolOverride = null;
 		savedToolPresentation = null;
@@ -2023,10 +2173,20 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				inputGate.isCurrent(command) && !shutdownState.requested && session.sessionId === sessionId;
 			if (!isCurrent()) return "cancelled";
 			desktopPlan?.assertCanPrompt();
+			const teamRole = currentTeamRole();
+			if (
+				teamRole &&
+				(activeToolOverride === null || !validatesTeamToolSelection(session.getActiveToolNames(), teamRole))
+			) {
+				throw new Error("Desktop Team tool registry is not ready");
+			}
+			if (workerOptions && (session.isStreaming || command.type !== "prompt")) {
+				throw new Error("Desktop Team Worker accepts only a new, idle foreground turn");
+			}
 			let text = command.message;
 			let images = command.images;
 			const runner = session.extensionRunner;
-			if (runner?.hasHandlers("input")) {
+			if (!teamRole && runner?.hasHandlers("input")) {
 				const result = await runner.emitInput(text, images, "rpc");
 				if (!isCurrent()) return "cancelled";
 				if (result.handled) return "local";
@@ -2041,6 +2201,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				await session.steer(text, images, {
 					clientMessageId: command.clientMessageId,
 					subagentTitleLocale,
+					...(teamRole ? { expandPromptTemplates: false } : {}),
 				});
 				return "admitted";
 			}
@@ -2051,7 +2212,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				});
 				return "admitted";
 			}
-			if (!session.sandbox && command.type === "prompt") {
+			if (!session.sandbox && !teamRole && command.type === "prompt") {
 				if (!ticket) return "cancelled";
 				const skillResult = await dispatchRpcSkillPrompt({
 					ticket,
@@ -2134,7 +2295,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						images,
 						clientMessageId: command.clientMessageId,
 						subagentTitleLocale,
-						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
+						...(command.type === "prompt" && !workerOptions
+							? { streamingBehavior: command.streamingBehavior }
+							: {}),
+						...(teamRole ? { expandPromptTemplates: false } : {}),
 						onPromptAdmitted,
 					}),
 				results: promptResults,
@@ -2160,6 +2324,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		const id = command.id;
 		if (session.sandbox && !Object.hasOwn(SANDBOX_RPC_COMMANDS, command.type))
 			return error(id, command.type, "Sandbox runtime operation denied");
+		if (workerOptions && !Object.hasOwn(TEAM_WORKER_RPC_COMMANDS, command.type)) {
+			return error(id, command.type, "Desktop Team Worker runtime operation denied");
+		}
+		if (
+			teamRunner?.desktopTeamLead &&
+			(Object.hasOwn(TEAM_LEAD_FORBIDDEN_RPC_COMMANDS, command.type) ||
+				(command.type === "goal" && command.op !== "get"))
+		) {
+			return error(id, command.type, "Desktop Team lead runtime operation denied");
+		}
 
 		switch (command.type) {
 			case "get_plan_state":
@@ -2501,6 +2675,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					model: session.model,
 					thinkingLevel: session.thinkingLevel,
 					approvalMode: session.approvalMode,
+					...(teamRunner?.desktopTeamWorkerApproval ? { desktopTeamWorkerApproval: true } : {}),
 					isStreaming: session.isStreaming,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,
@@ -2641,6 +2816,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 			case "set_host_tools": {
 				const tools = normalizeHostToolDefinitions(command.tools);
+				if ((workerOptions || teamRunner?.desktopTeamLead) && session.isBusyForSnapshot) {
+					return error(id, command.type, "Cannot replace Desktop Team host tools during a turn");
+				}
+				if (workerOptions && tools.some(tool => !desktopTeamHostToolNames("worker").includes(tool.name))) {
+					return error(id, command.type, "Desktop Team Worker host tool registration denied");
+				}
 				const previousHostToolNames = registeredHostToolNames;
 				const rpcTools = hostToolBridge.setTools(tools);
 				await session.refreshRpcHostTools(rpcTools);
@@ -2667,6 +2848,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (desktopPlan?.enabled)
 					return error(id, command.type, "Exit Plan mode before changing the active tool set.");
 				const requested = command.tools;
+				const role = command.desktopTeamRole;
+				if (
+					(role !== undefined && role !== "lead" && role !== "worker") ||
+					(workerOptions ? role !== "worker" : role === "worker") ||
+					(role === "lead" && (!desktopPlan || !teamRunner || session.getGoalModeState()?.enabled)) ||
+					(role !== undefined && requested === null) ||
+					((role !== undefined || teamRunner?.desktopTeamLead) && session.isBusyForSnapshot)
+				) {
+					return error(id, command.type, "Desktop Team tool presentation denied");
+				}
 				if (
 					requested !== null &&
 					(!Array.isArray(requested) ||
@@ -2674,12 +2865,28 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				) {
 					return error(id, "set_active_tools", "tools must be null or an array of non-empty tool names");
 				}
+				if (
+					role !== undefined &&
+					requested !== null &&
+					!validatesTeamToolSelection(
+						requested.map(name => name.trim()),
+						role,
+						true,
+					)
+				) {
+					return error(id, command.type, "Desktop Team tools must use their native or host registry entries");
+				}
+				const roleChanged = !workerOptions && teamRunner?.desktopTeamLead !== (role === "lead");
 				if (requested === null) {
 					const saved = savedToolPresentation;
 					activeToolOverride = null;
 					savedToolPresentation = null;
 					if (saved !== null) {
 						await session.restoreNonMCPToolPresentation(saved.enabled, saved.mounted, saved.registered);
+					}
+					if (roleChanged && teamRunner) {
+						teamRunner.setDesktopTeamLead(false);
+						await emitAvailableCommandsUpdate();
 					}
 					return success(id, "set_active_tools", { toolNames: session.getActiveToolNames() });
 				}
@@ -2693,10 +2900,23 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				const nextTools = requested.map(name => name.trim());
 				try {
 					await session.setActiveToolsByName(nextTools);
+					if (role !== undefined && !validatesTeamToolSelection(session.getActiveToolNames(), role)) {
+						if (activeToolOverride !== null) {
+							await session.setActiveToolsByName(activeToolOverride);
+						} else if (savedToolPresentation !== null) {
+							const { enabled, mounted, registered } = savedToolPresentation;
+							await session.restoreNonMCPToolPresentation(enabled, mounted, registered);
+						}
+						throw new Error("Could not activate the Desktop Team tool registry");
+					}
 					activeToolOverride = nextTools;
 				} catch (err) {
 					if (activeToolOverride === null) savedToolPresentation = null;
 					throw err;
+				}
+				if (roleChanged && teamRunner) {
+					teamRunner.setDesktopTeamLead(role === "lead");
+					await emitAvailableCommandsUpdate();
 				}
 				return success(id, "set_active_tools", { toolNames: session.getActiveToolNames() });
 			}
@@ -3265,7 +3485,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const inputDispatcher = new RpcInputDispatcher({
 		deps: dispatchFrameDeps,
 		afterSerialCommand: () => shutdownCoordinator.checkShutdownRequested(),
-		acceptInput: command => inputGate.accept(command),
+		acceptInput: command => {
+			if (
+				(!workerOptions || command.type === "prompt") &&
+				(!teamRunner?.desktopTeamLead || !Object.hasOwn(TEAM_LEAD_FORBIDDEN_RPC_COMMANDS, command.type))
+			)
+				inputGate.accept(command);
+		},
 	});
 
 	// Startup is over: run the frames held back meanwhile, then every later frame, through the dispatcher.

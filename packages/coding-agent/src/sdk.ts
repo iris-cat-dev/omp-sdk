@@ -3963,7 +3963,8 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		// call site, regardless of whether any user extensions are loaded. See the runner-construction
 		// comment above for the safety invariant this enforces.
 		for (const tool of toolRegistry.values()) {
-			toolRegistry.set(tool.name, new ExtensionToolWrapper(tool, extensionRunner));
+			const origin = builtInRegistryToolNames.has(tool.name) ? "builtin" : undefined;
+			toolRegistry.set(tool.name, new ExtensionToolWrapper(tool, extensionRunner, undefined, origin));
 		}
 		// Image and speech generation are optional custom tools gated by live settings.
 		// They install here, not through the custom-tools extension, so the settings
@@ -4042,7 +4043,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				const writeTool = await logger.time("createTools:write:session", BUILTIN_TOOLS.write, toolSession);
 				if (!writeTool || toolRegistry.has("write")) return builtInRegistryToolNames.has("write");
 				const nativeWrite = wrapToolWithMetaNotice(writeTool);
-				toolRegistry.set(writeTool.name, new ExtensionToolWrapper(nativeWrite, extensionRunner) as Tool);
+				toolRegistry.set(
+					writeTool.name,
+					new ExtensionToolWrapper(nativeWrite, extensionRunner, undefined, "builtin") as Tool,
+				);
 				builtInRegistryToolNames.add(writeTool.name);
 				nativeToolsByName.set(writeTool.name, nativeWrite);
 				return true;
@@ -4123,7 +4127,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				const native = wrapToolWithMetaNotice(tool);
 				nativeToolsByName.set(name, native);
 				if (registered) continue;
-				toolRegistry.set(name, new ExtensionToolWrapper(native, extensionRunner) as Tool);
+				toolRegistry.set(name, new ExtensionToolWrapper(native, extensionRunner, undefined, "builtin") as Tool);
 				builtInRegistryToolNames.add(name);
 				// As at construction: explicit lists activate requested names, session-managed
 				// force-includes and the checkpoint/rewind pair; other auto-includes stay inactive.
@@ -5584,7 +5588,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 						session.setExtensionMCPTool(name, undefined);
 						if (native) {
 							// The suspended extension overrode a built-in: restore the native tool.
-							toolRegistry.set(name, new ExtensionToolWrapper(native, extensionRunner));
+							toolRegistry.set(name, new ExtensionToolWrapper(native, extensionRunner, undefined, "builtin"));
 							builtInRegistryToolNames.add(name);
 							session.setToolBuiltIn(name, true);
 							await session.setActiveToolPresentation(enabled, mounted, true);

@@ -523,6 +523,8 @@ export interface FollowUpOptions {
 
 /** Options for AgentSession.steer(). */
 export interface SteerOptions {
+	/** Whether to expand file-based prompt templates and recognize extension commands (default: true). */
+	expandPromptTemplates?: boolean;
 	/** Explicit billing/initiator attribution. */
 	attribution?: MessageAttribution;
 	/** Host-assigned identity retained on the native user message. */

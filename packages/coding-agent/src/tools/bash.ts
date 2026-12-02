@@ -24,6 +24,12 @@ import { isPosixShell } from "@oh-my-pi/pi-utils/procmgr";
 import { type AsyncJobDetails, raceJobSettlement, resolveAutoBackgroundWaitMs } from "../async";
 import type { Settings } from "../config/settings";
 import { applyDirenvPreflight, type BashResult, executeBash } from "../exec/bash-executor";
+import {
+	assertDesktopTeamBashTarget,
+	type DesktopTeamBashTarget,
+	getDesktopTeamBashBinding,
+	isDesktopTeamVirtualTarget,
+} from "../extensibility/extensions/desktop-team-approval";
 import { InternalUrlRouter } from "../internal-urls";
 import { sessionResolveContext } from "../internal-urls/context";
 import { InternalUrlFilesystem, UrlFsError } from "../internal-urls/url-filesystem";
@@ -137,6 +143,12 @@ function hasBashApprovalShellControl(command: string): boolean {
 	// Options such as `git -c alias.x='!...'` and `sh -c "..."` reinterpret
 	// otherwise literal quoted or escaped arguments as executable code.
 	return hasReinterpretableShellControl && BASH_APPROVAL_REINTERPRETED_ARGUMENT_RE.test(command);
+}
+
+/** Native Bash also accepts a literal leading `cd path &&`; use the same transform for approval and execution. */
+function normalizeBashExecutionInput(command: string, cwd: string | undefined): { command: string; cwd?: string } {
+	const leadingCd = cwd ? undefined : extractLeadingCdTarget(command);
+	return leadingCd ? { command: leadingCd.rest, cwd: leadingCd.path } : { command, cwd };
 }
 
 const BASH_PATTERN_APPROVAL_VALUES = new Set(["allow", "deny", "prompt"]);
@@ -606,6 +618,22 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		const rawCommand = (args as Partial<BashToolInput>).command;
 		const command = typeof rawCommand === "string" ? rawCommand : "(missing)";
 		return [`Command: ${truncateForPrompt(command)}`];
+	};
+	readonly desktopTeamBashTarget = (args: unknown): DesktopTeamBashTarget | undefined => {
+		const params = args as Partial<BashToolInput>;
+		if (typeof params.command !== "string" || (params.cwd !== undefined && typeof params.cwd !== "string")) {
+			return undefined;
+		}
+		const normalized = normalizeBashExecutionInput(params.command, params.cwd);
+		if (normalized.cwd && isDesktopTeamVirtualTarget(normalized.cwd)) return undefined;
+		return {
+			command:
+				typeof Bun !== "undefined" && cfgWorktreeClone.get(this.session.settings)
+					? rewriteGitWorktreeAdd(normalized.command, resolveCliEntryCmd())
+					: normalized.command,
+			cwd: normalized.cwd ? resolveToCwd(normalized.cwd, this.session.cwd) : this.session.cwd,
+			prefix: this.session.settings.getShellConfig().prefix,
+		};
 	};
 	readonly label = "Bash";
 	readonly loadMode = "essential";
@@ -1088,24 +1116,14 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		onUpdate?: AgentToolUpdateCallback<BashToolDetails>,
 		ctx?: AgentToolContext,
 	): Promise<AgentToolResult<BashToolDetails>> {
-		let command = rawCommand;
+		const normalized = normalizeBashExecutionInput(rawCommand, cwd);
+		let command = normalized.command;
+		cwd = normalized.cwd;
 		// Keep transcript attribution at admission; retained shell ownership is stable across branches.
 		const sessionId = this.session.getSessionId?.() ?? undefined;
 		const shellOwnerId = this.session.getEvalKernelOwnerId?.() ?? sessionId;
 		const sessionEnv = this.#sessionEnv();
 
-		// Extract a leading `cd <path> && ...` into cwd when the model ignores the
-		// cwd parameter. The scanner captures only a single path token and defers
-		// to the shell for anything else (redirects, extra args, shell expansion),
-		// so it never absorbs shell syntax like `cd /tmp 2>/dev/null && ...` into
-		// the structured cwd. Constrained to a top-level `&&` on the first line.
-		if (!cwd) {
-			const cd = extractLeadingCdTarget(command);
-			if (cd) {
-				cwd = cd.path;
-				command = cd.rest;
-			}
-		}
 		// Mode selection runs on normalized fields: a caller that materializes
 		// every optional argument with empty or placeholder values still asked
 		// for a plain command. Only `async: true` is an async request, a blank
@@ -1169,6 +1187,11 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		const router = InternalUrlRouter.instance();
 		const virtualCwd = cwd && router.canHandle(cwd) ? router.normalize(cwd) : undefined;
 		const commandCwd = virtualCwd ?? (cwd ? resolveToCwd(cwd, this.session.cwd) : this.session.cwd);
+		const teamBinding = getDesktopTeamBashBinding();
+		if (teamBinding) {
+			const prefix = this.session.settings.getShellConfig().prefix;
+			await assertDesktopTeamBashTarget(teamBinding, commandCwd, prefix ? `${prefix} ${command}` : command, signal);
+		}
 		if (virtualCwd !== undefined) {
 			if (name !== undefined || canUseInteractiveBashPty(pty === true, ctx)) {
 				throw new ToolError(

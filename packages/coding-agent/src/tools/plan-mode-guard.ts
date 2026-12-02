@@ -18,7 +18,7 @@ const HL_TRAILING_TAG_RE = new RegExp(`${HL_FILE_HASH_SEP}[0-9A-Fa-f]{${HL_FILE_
 /** Where a write to `absolutePath` lands: its deepest existing ancestor realpathed, with
  *  the missing tail re-appended. `undefined` when the path goes through a dangling
  *  symlink (the write would follow it somewhere unknowable) or cannot be inspected. */
-async function canonicalWritePath(absolutePath: string): Promise<string | undefined> {
+export async function canonicalWritePath(absolutePath: string): Promise<string | undefined> {
 	const tail: string[] = [];
 	for (let current = absolutePath; ; current = path.dirname(current)) {
 		try {

@@ -2685,7 +2685,9 @@ export class SessionTools {
 		for (const tool of rpcTools) {
 			const metaWrapped = wrapToolWithMetaNotice(tool);
 			const finalTool = (
-				extensionRunner ? new ExtensionToolWrapper(metaWrapped, extensionRunner) : metaWrapped
+				extensionRunner
+					? new ExtensionToolWrapper(metaWrapped, extensionRunner, undefined, "rpc-host")
+					: metaWrapped
 			) as AgentTool;
 			this.#toolRegistry.set(finalTool.name, finalTool);
 			this.#rpcHostToolNames.add(finalTool.name);

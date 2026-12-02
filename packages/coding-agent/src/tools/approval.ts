@@ -510,7 +510,7 @@ function resolvePolicy(
 }
 
 /** Whether `candidate` is `root` or lies below it; both are cache keys, so equally normalized. */
-function isWithinFolder(root: string, candidate: string): boolean {
+export function isWithinFolder(root: string, candidate: string): boolean {
 	const relative = path.relative(root, candidate);
 	if (relative === "") return true;
 	// `..name` is a child, not an escape: only a `..` segment leaves the root.
@@ -726,7 +726,7 @@ function approvalHeader(tool: ApprovalSubject, reason?: string): string[] {
 }
 
 /** The tool's own detail rows for `args` (command, path, content), blanks dropped. */
-function approvalDetails(tool: ApprovalSubject, args: unknown): string[] {
+export function approvalDetails(tool: ApprovalSubject, args: unknown): string[] {
 	const details = tool.formatApprovalDetails?.(args);
 	if (details !== undefined) {
 		return (typeof details === "string" ? [details] : details).filter(detail => detail.length > 0);

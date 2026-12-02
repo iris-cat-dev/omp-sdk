@@ -30,6 +30,13 @@ import { defaultLoadModeForToolName } from "../../tools/essential-tools";
 import { withFileMutationSession } from "../../tools/file-write-fallback";
 import { normalizeToolEventInput, resolveToolEventInput } from "../tool-event-input";
 import { applyToolProxy } from "../tool-proxy";
+import {
+	classifyDesktopTeamCall,
+	type DesktopTeamDecision,
+	type DesktopTeamToolOrigin,
+	isDesktopTeamTool,
+	withDesktopTeamExecution,
+} from "./desktop-team-approval";
 import type { ExtensionRunner } from "./runner";
 import type { ExtensionAgentIdentity, RegisteredTool, ToolCallEventResult } from "./types";
 
@@ -213,14 +220,27 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 	declare parameters: TParameters;
 	declare label: string;
 	declare strict: boolean;
+	declare openArgStream?: AgentTool<TParameters, TDetails>["openArgStream"];
 	readonly #agent: ExtensionAgentIdentity | undefined;
+	readonly #origin: DesktopTeamToolOrigin | undefined;
 
 	constructor(
 		private tool: AgentTool<TParameters, TDetails>,
 		private runner: ExtensionRunner,
 		agent?: ExtensionAgentIdentity,
+		origin?: DesktopTeamToolOrigin,
 	) {
 		this.#agent = agent;
+		this.#origin = origin;
+		// Edit previews may resolve internal URLs before final arguments reach execute.
+		if (tool.openArgStream) {
+			Object.defineProperty(this, "openArgStream", {
+				enumerable: true,
+				configurable: true,
+				get: () =>
+					runner.desktopTeamWorkerApproval || runner.desktopTeamLead ? undefined : tool.openArgStream?.bind(tool),
+			});
+		}
 		applyToolProxy(tool, this);
 	}
 
@@ -240,6 +260,11 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		onUpdate?: AgentToolUpdateCallback<TDetails, TParameters>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<TDetails, TParameters>> {
+		const teamWorker = this.runner.desktopTeamWorkerApproval;
+		const teamRole = teamWorker ? "worker" : this.runner.desktopTeamLead ? "lead" : undefined;
+		if (teamRole && !isDesktopTeamTool(this.tool.name, this.#origin, teamRole, teamWorker?.readOnly === true)) {
+			throw new Error(`Tool "${this.tool.name}" is not available to this Team role`);
+		}
 		// The agent loop emits `tool_call` at arg-prep time (session
 		// `beforeToolCall` wiring) so a handler revision lands before concurrency
 		// scheduling and `tool_execution_start`. Consume the marker
@@ -342,6 +367,10 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		}
 
 		// Resolve again after asynchronous hooks and whenever the operator changes a pending approval.
+		// Do not retain an extension-owned argument object across an approval wait.
+		if (teamWorker) effectiveParams = structuredClone(effectiveParams);
+		let approvedTeamCall: DesktopTeamDecision | undefined;
+		let authorizedTeamCall: DesktopTeamDecision | undefined;
 		const resolvedArgs = approvalArgs(effectiveParams, context);
 		for (;;) {
 			signal?.throwIfAborted();
@@ -350,13 +379,14 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				approvalMode === "always-ask-cached"
 					? getApprovalGrants(approvalSettings?.getAgentDir(), this.runner.sessionId)
 					: undefined;
+			const currentRestrictions = approvalRestrictions(approvalSettings, this.runner.cwd);
 			const resolved = resolveApproval(
 				this.tool,
 				resolvedArgs,
 				approvalMode,
 				userPolicies,
 				approvalGrants,
-				approvalRestrictions(approvalSettings, this.runner.cwd),
+				currentRestrictions,
 			);
 			context?.xdevTierResolved?.(resolved.tier);
 			if (resolved.policy === "deny") {
@@ -364,6 +394,60 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				throw denyError(resolved, this.tool.name);
 			}
 			const pendingSafetyChecks = computerSafetyChecks(context);
+			if (teamWorker) {
+				try {
+					if (approvalMode !== "yolo") throw new Error("Desktop Team Worker requires native yolo approval mode");
+					const decision = await classifyDesktopTeamCall({
+						tool: this.tool,
+						origin: this.#origin,
+						args: effectiveParams,
+						approvalArgs: resolvedArgs,
+						normal: resolved,
+						userPolicies,
+						restrictions: currentRestrictions,
+						providerSafety: safetyCheckLines(pendingSafetyChecks),
+						checkout: this.runner.cwd,
+						signal,
+					});
+					signal?.throwIfAborted();
+					const changed = approvedTeamCall !== undefined && approvedTeamCall.targetKey !== decision.targetKey;
+					const risk = changed && decision.risk === "auto" ? "human" : decision.risk;
+					if (
+						risk === "auto" ||
+						(approvedTeamCall &&
+							!changed &&
+							(approvedTeamCall.risk === "human" || risk === "lead") &&
+							approvedTeamCall.reason === decision.reason &&
+							approvedTeamCall.detail === decision.detail)
+					) {
+						if (pendingSafetyChecks.length > 0 && context) context.providerSafetyApproved = true;
+						authorizedTeamCall = decision;
+						break;
+					}
+					const scheduledCall = context?.toolCall?.toolCalls[context.toolCall.index];
+					if (scheduledCall?.id === toolCallId) {
+						await untilAborted(signal, () => this.runner.waitForToolApprovalPreview(toolCallId));
+					}
+					const answer = await untilAborted(signal, () =>
+						teamWorker.requestDesktopTeamApproval(
+							{
+								toolCallId,
+								toolName: this.tool.name,
+								risk,
+								reason: decision.reason || "The file target changed after approval",
+								detail: decision.detail,
+							},
+							signal,
+						),
+					);
+					if (answer !== "approve") throw new Error(`Team tool call denied: ${this.tool.name}`);
+					approvedTeamCall = decision;
+					continue;
+				} catch (error) {
+					cancelPreflight();
+					throw error;
+				}
+			}
 			// Outer approvals cover their original input, not revised arguments or provider safety checks.
 			const policyKey = resolved.policyKey ?? this.tool.name;
 			const explicitPrompt =
@@ -512,7 +596,11 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			// a runner exists.
 			result = await this.runner.runScoped(() =>
 				withFileMutationSession(this.runner.sessionId, () =>
-					this.tool.execute(toolCallId, effectiveParams, signal, onUpdate, context),
+					authorizedTeamCall
+						? withDesktopTeamExecution(authorizedTeamCall, () =>
+								this.tool.execute(toolCallId, effectiveParams, signal, onUpdate, context),
+							)
+						: this.tool.execute(toolCallId, effectiveParams, signal, onUpdate, context),
 				),
 			);
 		} catch (err) {

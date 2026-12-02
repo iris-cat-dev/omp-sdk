@@ -41,6 +41,7 @@ import type { SessionManager } from "../../session/session-manager";
 import { addFileDeleteFallback, addFileWriteFallback } from "../../tools/file-write-fallback";
 import type { BranchHandler, NavigateTreeHandler, NewSessionHandler } from "../session-handler-types";
 import { accumulateToolCallResult, buildAggregatedToolCallResult } from "../shared-events";
+import type { DesktopTeamWorkerApproval } from "./desktop-team-approval";
 import { ManagedTimers } from "./managed-timers";
 import { createExtensionModelQuery } from "./model-api";
 import { trackUserWaits, type UserWaitTracker } from "./user-wait";
@@ -517,6 +518,27 @@ export const UNAVAILABLE_ANNOTATIONS: ExtensionAnnotationsAPI = Object.freeze({
 });
 
 export class ExtensionRunner {
+	#desktopTeamWorkerApproval?: DesktopTeamWorkerApproval;
+	#desktopTeamLead = false;
+
+	get desktopTeamWorkerApproval() {
+		return this.#desktopTeamWorkerApproval;
+	}
+
+	installDesktopTeamWorkerApproval(approval: DesktopTeamWorkerApproval): void {
+		if (this.#desktopTeamWorkerApproval) throw new Error("Desktop Team Worker gate is already installed");
+		this.#desktopTeamWorkerApproval = approval;
+	}
+
+	get desktopTeamLead() {
+		return this.#desktopTeamLead;
+	}
+
+	setDesktopTeamLead(enabled: boolean): void {
+		if (this.#desktopTeamWorkerApproval) throw new Error("Cannot change the Desktop Team Worker role");
+		this.#desktopTeamLead = enabled;
+	}
+
 	#uiContext: ExtensionUIContext;
 	#mode: ExtensionMode = "print";
 	#toolApprovalPreviewWaiter?: (toolCallId: string) => Promise<void>;
