@@ -69,6 +69,7 @@ type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : n
 
 /** RpcCommand without the id field (for internal send) */
 type RpcCommandBody = DistributiveOmit<RpcCommand, "id">;
+type RpcUserMessageOptions = Pick<Extract<RpcCommand, { type: "prompt" }>, "clientMessageId" | "subagentTitleLocale">;
 
 /** Process transport consumed by {@link RpcClient}. */
 export interface RpcAgentProcess {
@@ -249,7 +250,9 @@ function isRpcPromptResultFrame(value: unknown): value is RpcPromptResultFrame {
 function isRpcDesktopPlanReviewFrame(value: unknown): value is RpcDesktopPlanReviewFrame {
 	if (!isRecord(value) || value.type !== "plan_review" || !isRecord(value.review)) return false;
 	const { id, title, path, markdown } = value.review;
-	return typeof id === "string" && typeof title === "string" && typeof path === "string" && typeof markdown === "string";
+	return (
+		typeof id === "string" && typeof title === "string" && typeof path === "string" && typeof markdown === "string"
+	);
 }
 
 function isRpcSessionSettledFrame(value: unknown): value is RpcSessionSettledFrame {
@@ -757,7 +760,7 @@ export class RpcClient {
 		message: string,
 		images?: ImageContent[],
 		streamingBehavior?: "steer" | "followUp",
-		options?: { clientMessageId?: string },
+		options?: RpcUserMessageOptions,
 	): Promise<string> {
 		const response = await this.#send({ type: "prompt", message, images, streamingBehavior, ...options });
 		this.#getData(response);
@@ -767,14 +770,14 @@ export class RpcClient {
 	/**
 	 * Queue a steering message to interrupt the agent mid-run.
 	 */
-	async steer(message: string, images?: ImageContent[], options?: { clientMessageId?: string }): Promise<void> {
+	async steer(message: string, images?: ImageContent[], options?: RpcUserMessageOptions): Promise<void> {
 		await this.#send({ type: "steer", message, images, ...options });
 	}
 
 	/**
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 */
-	async followUp(message: string, images?: ImageContent[], options?: { clientMessageId?: string }): Promise<void> {
+	async followUp(message: string, images?: ImageContent[], options?: RpcUserMessageOptions): Promise<void> {
 		await this.#send({ type: "follow_up", message, images, ...options });
 	}
 
@@ -806,8 +809,8 @@ export class RpcClient {
 	/**
 	 * Abort current operation and immediately start a new turn with the given message.
 	 */
-	async abortAndPrompt(message: string, images?: ImageContent[]): Promise<void> {
-		await this.#send({ type: "abort_and_prompt", message, images });
+	async abortAndPrompt(message: string, images?: ImageContent[], options?: RpcUserMessageOptions): Promise<void> {
+		await this.#send({ type: "abort_and_prompt", message, images, ...options });
 	}
 
 	/**
@@ -1577,7 +1580,7 @@ export class RpcClient {
 		message: string,
 		images?: ImageContent[],
 		timeout = 60000,
-		options?: { clientMessageId?: string },
+		options?: RpcUserMessageOptions,
 	): Promise<AgentEvent[]> {
 		const id = `req_${++this.#requestId}`;
 		const events: AgentEvent[] = [];

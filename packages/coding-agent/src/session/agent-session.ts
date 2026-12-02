@@ -8809,8 +8809,7 @@ export class AgentSession implements SettingsScope {
 						.filter((content): content is TextContent => content.type === "text")
 						.map(content => content.text)
 						.join("");
-		const subagentTitleLocale =
-			options?.subagentTitleLocale ?? (message.attribution === "user" ? null : undefined);
+		const subagentTitleLocale = options?.subagentTitleLocale ?? (message.attribution === "user" ? null : undefined);
 
 		let keywordNotices: CustomMessage[] = [];
 		// Queued deliveries bypass the idle-turn notice injection, so a queued user
@@ -8941,11 +8940,9 @@ export class AgentSession implements SettingsScope {
 		const promptText = text.join("\n\n");
 		const preparationImages = images.length > 0 ? images : undefined;
 		// Steering amends the running task; only a follow-up starts a new one worth routing.
-		return (
-			queue === "followUp" && userMessages.some(message => this.#isAutoPrewalkTask(message))
-				? this.#prepareQueuedAutoPrewalkTask(first, promptText, preparationImages, signal)
-				: this.#prepareAgentStart(first, promptText, preparationImages, this.#promptGeneration, signal, "queued")
-		);
+		return queue === "followUp" && userMessages.some(message => this.#isAutoPrewalkTask(message))
+			? this.#prepareQueuedAutoPrewalkTask(first, promptText, preparationImages, signal)
+			: this.#prepareAgentStart(first, promptText, preparationImages, this.#promptGeneration, signal, "queued");
 	};
 
 	/**
@@ -9163,8 +9160,7 @@ export class AgentSession implements SettingsScope {
 			);
 			if (!credential?.apiKey) {
 				throw new Error(
-					`No API key found for ${model.provider}.\n\n` +
-						"Use /login or set an API key environment variable.",
+					`No API key found for ${model.provider}.\n\n` + "Use /login or set an API key environment variable.",
 				);
 			}
 
@@ -12851,7 +12847,10 @@ export class AgentSession implements SettingsScope {
 
 		const retired: ProviderSessionState[] = [];
 		for (const [key, state] of this.#providerSessionState) {
-			if (!providerKeys.has(key) && (completionsPrefixToEvict === undefined || !key.startsWith(completionsPrefixToEvict)))
+			if (
+				!providerKeys.has(key) &&
+				(completionsPrefixToEvict === undefined || !key.startsWith(completionsPrefixToEvict))
+			)
 				continue;
 			this.#providerSessionState.delete(key);
 			this.#retiredProviderSessions.set(state, key);
