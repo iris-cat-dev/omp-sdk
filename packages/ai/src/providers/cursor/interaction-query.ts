@@ -10,6 +10,9 @@ import {
 	ExaFetchRequestResponseSchema,
 	ExaSearchRequestResponse_ApprovedSchema,
 	ExaSearchRequestResponseSchema,
+	GenerateImageRequestResponseSchema,
+	GenerateImageRequestResponse_ApprovedSchema,
+	GenerateImageRequestResponse_RejectedSchema,
 	type InteractionQuery,
 	type InteractionResponse,
 	InteractionResponseSchema,
@@ -23,6 +26,7 @@ import {
 import { create, toBinary } from "@oh-my-pi/pi-catalog/discovery/protobuf";
 import { $env, logger } from "@oh-my-pi/pi-utils";
 import { frameConnectMessage } from "../connect-frame";
+import type { CursorImageTurn } from "./image-turn";
 
 const NOT_IMPLEMENTED_SUFFIX = "not implemented by this client";
 
@@ -104,9 +108,13 @@ function sendUnknownApprovedInteractionResponse(
  * Unsupported interactive queries are rejected so the server is not stranded.
  * VM setup is left unanswered rather than reporting a fake success.
  */
-export function handleInteractionQuery(query: InteractionQuery, h2Request: CursorInteractionWriter): void {
+export function handleInteractionQuery(
+	query: InteractionQuery,
+	h2Request: CursorInteractionWriter,
+	imageTurn?: CursorImageTurn,
+): void {
 	const queryCase = query.query.case;
-	log("interactionQuery", queryCase, query.query.value);
+	log("interactionQuery", queryCase, queryCase === "generateImageRequestQuery" ? undefined : query.query.value);
 	if (!queryCase) {
 		const unknown = protoUnknownFields(query).find(field => field.wireType === 2 && field.no >= 2);
 		if (unknown) {
@@ -196,6 +204,23 @@ export function handleInteractionQuery(query: InteractionQuery, h2Request: Curso
 				}),
 			});
 			return;
+		case "generateImageRequestQuery": {
+			const approved = imageTurn?.approve(query.query.value) === true;
+			sendInteractionResponse(h2Request, query.id, {
+				case: "generateImageRequestResponse",
+				value: create(GenerateImageRequestResponseSchema, {
+					result: approved
+						? { case: "approved", value: create(GenerateImageRequestResponse_ApprovedSchema) }
+						: {
+								case: "rejected",
+								value: create(GenerateImageRequestResponse_RejectedSchema, {
+									reason: "Only an explicit Cursor managed image request can authorize image generation",
+								}),
+							},
+				}),
+			});
+			return;
+		}
 		case "setupVmEnvironmentArgs":
 			// Result oneof is success-only. Do not invent a VM; silence is better
 			// than a false SetupVmEnvironmentSuccess (review of #8047).

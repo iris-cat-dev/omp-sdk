@@ -269,6 +269,7 @@ import {
 	shellDeadlineSeconds,
 } from "./cursor/exec-modern";
 import { CursorExecOrder } from "./cursor/exec-order";
+import { CURSOR_IMAGE_MAX_FRAME_BYTES, type CursorImageTurn } from "./cursor/image-turn";
 import { handleInteractionQuery, protoUnknownFields } from "./cursor/interaction-query";
 
 export const CURSOR_API_URL = CURSOR_DEFAULT_BASE_URL;
@@ -441,6 +442,8 @@ export interface CursorOptions extends StreamOptions {
 	conversationId?: string;
 	execHandlers?: CursorExecHandlers;
 	onToolResult?: CursorToolResultHandler;
+	/** Internal, isolated turn for Cursor's native image tool. */
+	imageTurn?: CursorImageTurn;
 	/** Stop at a fully resolved tool boundary to let the host compact. */
 	compactionThreshold?: number;
 	/**
@@ -856,6 +859,7 @@ interface CursorHttp1RunTransportOptions {
 	headers: Record<string, string>;
 	requestId: string;
 	signal?: AbortSignal;
+	redirect?: "error";
 }
 
 interface CursorPendingAppend {
@@ -922,6 +926,7 @@ function createHttp1RunTransport(options: CursorHttp1RunTransportOptions): Curso
 			headers: { ...options.headers, "content-type": "application/proto" },
 			body: toBinary(BidiAppendRequestSchema, body),
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+			redirect: options.redirect,
 		});
 		if (response.ok) {
 			await response.body?.cancel();
@@ -954,6 +959,7 @@ function createHttp1RunTransport(options: CursorHttp1RunTransportOptions): Curso
 				headers: options.headers,
 				body: frameConnectMessage(toBinary(BidiRequestIdSchema, requestId)),
 				signal,
+				redirect: options.redirect,
 			});
 			const responseHeaders: http2.IncomingHttpHeaders = { ":status": String(response.status) };
 			response.headers.forEach((value, name) => {
@@ -1206,6 +1212,7 @@ function streamCursorWithWireMode(
 
 	(async () => {
 		const retryContext = timing?.retry;
+		const imageTurn = options?.imageTurn;
 		const transportMode =
 			timing?.transport ??
 			(options?.transport === "http1" ||
@@ -1433,12 +1440,12 @@ function streamCursorWithWireMode(
 			// and result, so the turn resumes where it stopped instead of replaying
 			// the last user message.
 			const rotatedFresh = retryContext ? false : freshRotatedConversationIds.has(conversationId);
-			const cachedConversation = cursorConversations.get(conversationId);
+			const cachedConversation = imageTurn ? undefined : cursorConversations.get(conversationId);
 			if (cachedConversation) knownConversation = true;
 			activeBlobStore = retryContext?.blobStore ?? cachedConversation?.blobs ?? new Map<string, Uint8Array>();
 			const blobStore = activeBlobStore;
 			const conversationEntry: CursorConversationEntry = { state: cachedConversation?.state, blobs: blobStore };
-			cursorConversations.set(conversationId, conversationEntry);
+			if (!imageTurn) cursorConversations.set(conversationId, conversationEntry);
 			const cachedState = retryContext?.checkpoint ?? (rotatedFresh ? undefined : cachedConversation?.state);
 			const builtRequest = await buildGrpcRequestForWireMode(
 				model,
@@ -1466,12 +1473,12 @@ function streamCursorWithWireMode(
 			);
 			const requestContextRules = buildCursorRequestContextRules(context.systemPrompt);
 
-			const baseUrl = model.baseUrl || CURSOR_API_URL;
+			const baseUrl = imageTurn ? CURSOR_API_URL : model.baseUrl || CURSOR_API_URL;
 			const requestPath = transportMode === "http2" ? CURSOR_RUN_PATH : CURSOR_RUN_SSE_PATH;
 			const requestId = crypto.randomUUID();
 			originalRequestId = retryContext?.originalRequestId ?? requestId;
 			turnRequestIds = [...turnRequestIds, requestId];
-			const callerHeaders = sanitizeCursorCallerHeaders(options?.headers);
+			const callerHeaders = imageTurn ? undefined : sanitizeCursorCallerHeaders(options?.headers);
 			const sharedRequestHeaders = {
 				...callerHeaders,
 				...cursorClientHeaders(apiKey, {
@@ -1484,6 +1491,7 @@ function streamCursorWithWireMode(
 				...(options?.externalToolExecutor
 					? { [CURSOR_ALLOWED_TOOLS_HEADER]: CURSOR_EXTERNAL_EXECUTOR_ALLOWED_TOOLS }
 					: undefined),
+				...(imageTurn ? { [CURSOR_ALLOWED_TOOLS_HEADER]: "generate_image_tool_call" } : undefined),
 			};
 			const requestHeaders =
 				transportMode === "http2"
@@ -1497,15 +1505,16 @@ function streamCursorWithWireMode(
 							...sharedRequestHeaders,
 							"x-cursor-streaming": "true",
 						};
-			const debugSession = isRequestDebugEnabled()
-				? await createRequestDebugSession({
-						protocol: transportMode,
-						method: "POST",
-						url: new URL(requestPath, baseUrl).toString(),
-						headers: requestHeaders,
-						bodyBase64: Buffer.from(requestBytes).toString("base64"),
-					})
-				: undefined;
+			const debugSession =
+				!imageTurn && isRequestDebugEnabled()
+					? await createRequestDebugSession({
+							protocol: transportMode,
+							method: "POST",
+							url: new URL(requestPath, baseUrl).toString(),
+							headers: requestHeaders,
+							bodyBase64: Buffer.from(requestBytes).toString("base64"),
+						})
+					: undefined;
 
 			// A failed connect can fall back before run state exists; that attempt must not emit another start.
 			if (!retryContext) stream.push({ type: "start", partial: output });
@@ -1534,10 +1543,23 @@ function streamCursorWithWireMode(
 					headers: requestHeaders,
 					requestId,
 					signal: options?.signal,
+					redirect: imageTurn ? "error" : undefined,
 				});
 			}
 
-			const frameDecoder = new ConnectFrameDecoder();
+			const frameDecoder = new ConnectFrameDecoder(
+				imageTurn
+					? {
+							limit: {
+								maxPayloadBytes: CURSOR_IMAGE_MAX_FRAME_BYTES,
+								error: () =>
+									new AIError.ProviderResponseError("Cursor image response exceeded the frame limit", {
+										kind: "envelope",
+									}),
+							},
+						}
+					: undefined,
+			);
 			const previousState = retryContext?.blockState;
 			let currentTextBlock = previousState?.currentTextBlock ?? null;
 			let currentThinkingBlock = previousState?.currentThinkingBlock ?? null;
@@ -1577,6 +1599,7 @@ function streamCursorWithWireMode(
 				},
 				onTodoSnapshot: options?.execHandlers?.todoSync?.bind(options.execHandlers),
 				onToolResult,
+				imageTurn,
 				execOrder: new CursorExecOrder(),
 				holdExternalCall: relay
 					? (execMsg, mcpCall) => {
@@ -1660,6 +1683,12 @@ function streamCursorWithWireMode(
 					onConversationCheckpoint,
 					options?.externalToolExecutor,
 				).catch(error => {
+					if (imageTurn && !h2Settled) {
+						h2Settled = true;
+						h2Completion.reject(error);
+						runTransport?.close();
+						return;
+					}
 					log("error", "handleServerMessage", { error: String(error) });
 				});
 				inFlightDispatches.add(dispatch);
@@ -1701,7 +1730,7 @@ function streamCursorWithWireMode(
 			};
 
 			runTransport.onData((chunk: Buffer) => {
-				if (stoppedForCompaction) return;
+				if (stoppedForCompaction || (imageTurn && h2Settled)) return;
 				if (debugResponseLogPromise) {
 					void debugResponseLogPromise.then(log => {
 						log?.write(chunk);
@@ -1724,9 +1753,18 @@ function streamCursorWithWireMode(
 
 					try {
 						const serverMessage = fromBinary(AgentServerMessageSchema, messageBytes);
+						imageTurn?.accountFrame(messageBytes.length);
 						const interaction =
 							serverMessage.message.case === "interactionUpdate" ? serverMessage.message.value : undefined;
 						const interactionCase = interaction?.message?.case;
+						if (imageTurn && interaction && imageTurn.observe(interaction)) {
+							// The requested image is terminal. Do not give the model another
+							// chance to run the paid tool, even if it emits more frames.
+							h2Settled = true;
+							h2Completion.resolve();
+							runTransport?.close();
+							return;
+						}
 						// A heartbeat is a pure keepalive `processInteractionUpdate` ignores;
 						// every other frame is progress or a side effect that must block the
 						// discovered-id retry.
@@ -1743,7 +1781,7 @@ function streamCursorWithWireMode(
 						) {
 							stepCompletedIsLatest = false;
 						}
-						if (serverMessage.message.case === "conversationCheckpointUpdate") {
+						if (!imageTurn && serverMessage.message.case === "conversationCheckpointUpdate") {
 							latestCheckpoint = serverMessage.message.value;
 							latestCheckpointProgressVersion = progressVersion;
 							latestCheckpointTerminal = sawTurnEnded;
@@ -1781,6 +1819,12 @@ function streamCursorWithWireMode(
 						}
 						if (serverMessage.message.case === "conversationCheckpointUpdate" && stopForCompaction()) break;
 					} catch (e) {
+						if (imageTurn) {
+							h2Settled = true;
+							h2Completion.reject(e);
+							runTransport?.close();
+							return;
+						}
 						log("error", "parseServerMessage", { error: String(e) });
 					}
 				}
@@ -2059,6 +2103,7 @@ function streamCursorWithWireMode(
 			let error = caughtError;
 			const h2Unavailable = transportMode === "http2" && (isHttp2AlpnRejected(error) || isCursorTlsReset(error));
 			if (
+				!imageTurn &&
 				h2Unavailable &&
 				options?.transport !== "http2" &&
 				!sawProgressOrSideEffect &&
@@ -2111,6 +2156,7 @@ function streamCursorWithWireMode(
 			}
 			if (h2Unavailable) error = mapH2TransportError(error, model.baseUrl || CURSOR_API_URL);
 			const fallbackWireModelId =
+				!imageTurn &&
 				wireMode === "normalized" &&
 				!sawProgressOrSideEffect &&
 				!options?.signal?.aborted &&
@@ -2169,6 +2215,7 @@ function streamCursorWithWireMode(
 			const repeatedCheckpoint = checkpointHash !== undefined && checkpointHash === retryContext?.checkpointHash;
 			const noProgressResumes = repeatedCheckpoint ? (retryContext?.noProgressResumes ?? 0) + 1 : 0;
 			const canRetryFromCheckpoint =
+				!imageTurn &&
 				replaySafe &&
 				// The host needs the completed tools, not a retry of the same
 				// over-budget checkpoint. Standalone and relayed runs own recovery.
@@ -2283,6 +2330,7 @@ function streamCursorWithWireMode(
 			const canRotate = currentRotated === undefined || successfulRotatedConversationIds.has(currentRotated);
 			let rotatedRejection = false;
 			if (
+				!imageTurn &&
 				conversationId !== undefined &&
 				baseConversationId !== undefined &&
 				usageState !== undefined &&
@@ -2481,6 +2529,7 @@ export interface BlockState {
 	 * matching result and every transcript rebuild strips it as dangling.
 	 */
 	onToolResult?: CursorToolResultHandler;
+	imageTurn?: CursorImageTurn;
 	/**
 	 * Keep an external executor's MCP exec frame open instead of handing the
 	 * call off: a relayed run answers it in-band once the client's next request
@@ -2515,10 +2564,12 @@ export async function handleServerMessage(
 ): Promise<void> {
 	const msgCase = msg.message.case;
 
-	log("serverMessage", msgCase, msg.message.value);
+	if (!state.imageTurn) log("serverMessage", msgCase, msg.message.value);
 
 	if (msgCase === "interactionUpdate") {
-		processInteractionUpdate(msg.message.value, output, stream, state, usageState);
+		if (!state.imageTurn || msg.message.value.message.case === "turnEnded") {
+			processInteractionUpdate(msg.message.value, output, stream, state, usageState);
+		}
 	} else if (msgCase === "kvServerMessage") {
 		handleKvServerMessage(msg.message.value as KvServerMessage, blobStore, runTransport);
 	} else if (msgCase === "execServerMessage") {
@@ -2541,14 +2592,19 @@ export async function handleServerMessage(
 			),
 		);
 	} else if (msgCase === "interactionQuery") {
+		if (state.imageTurn && msg.message.value.query.case !== "generateImageRequestQuery") {
+			throw new AIError.ProviderResponseError(
+				"Cursor requested an unrelated interactive action during image generation",
+			);
+		}
 		// Cursor asks the client to approve native web search / Exa fetch / etc.
 		// before it will continue the turn. Dropping the frame leaves the server
 		// waiting on a reply that never comes; the lazy idle watchdog then
 		// aborts a live stream with "Provider stream stalled while waiting for
 		// the next event" (cursor-grok-4.6-xhigh after a WebFetch/WebSearch
 		// permission prompt).
-		handleInteractionQuery(msg.message.value, runTransport);
-	} else if (msgCase === "conversationCheckpointUpdate") {
+		handleInteractionQuery(msg.message.value, runTransport, state.imageTurn);
+	} else if (!state.imageTurn && msgCase === "conversationCheckpointUpdate") {
 		handleConversationCheckpointUpdate(msg.message.value, output, onConversationCheckpoint);
 	}
 }
@@ -2984,7 +3040,7 @@ async function handleExecServerMessage(
 ): Promise<void> {
 	const order = state.execOrder;
 	const execCase = execMsg.message.case;
-	const gated = order !== undefined && execCase !== undefined && execCase !== "requestContextArgs";
+	const gated = !state.imageTurn && order !== undefined && execCase !== undefined && execCase !== "requestContextArgs";
 	const mcp = gated ? classifyMcpExecFrame(execMsg, execHandlers) : { exclusive: false };
 	const run = () =>
 		runExecServerMessage(
@@ -3031,6 +3087,7 @@ async function runExecServerMessage(
 	if (execCase === "requestContextArgs") {
 		const requestContext = create(RequestContextSchema, {
 			rules: requestContextRules,
+			env: state.imageTurn?.environment,
 			repositoryInfo: [],
 			tools: requestContextTools,
 			gitRepos: [],
@@ -3047,8 +3104,29 @@ async function runExecServerMessage(
 			},
 		});
 
-		sendExecClientMessage(runTransport, execMsg, "requestContextResult", requestContextResult);
+		sendExecClientMessage(runTransport, execMsg, "requestContextResult", requestContextResult, !state.imageTurn);
 		log("execClient", "requestContextResult");
+		return;
+	}
+	if (state.imageTurn) {
+		if (execCase === "readArgs") {
+			sendExecClientMessage(runTransport, execMsg, "readResult", state.imageTurn.read(execMsg.message.value), false);
+		} else if (execCase === "writeArgs") {
+			sendExecClientMessage(
+				runTransport,
+				execMsg,
+				"writeResult",
+				state.imageTurn.write(execMsg.message.value),
+				false,
+			);
+		} else {
+			sendExecClientThrow(
+				runTransport,
+				execMsg,
+				"Only the requested image operation is permitted",
+				"exec_variant_unsupported",
+			);
+		}
 		return;
 	}
 
@@ -4043,6 +4121,7 @@ function sendExecClientMessage<TCase extends NonNullable<ExecClientMessage["mess
 	execMsg: ExecServerMessage,
 	messageCase: TCase,
 	value: Extract<ExecClientMessage["message"], { case: TCase }>["value"],
+	logPayload = true,
 ): void {
 	const execClientMessage = create(ExecClientMessageSchema, {
 		id: execMsg.id,
@@ -4057,7 +4136,7 @@ function sendExecClientMessage<TCase extends NonNullable<ExecClientMessage["mess
 	const responseBytes = toBinary(AgentClientMessageSchema, clientMessage);
 	runTransport.write(frameConnectMessage(responseBytes));
 
-	log("execClientMessage", messageCase, value);
+	log("execClientMessage", messageCase, logPayload ? value : undefined);
 }
 
 /**
@@ -7360,6 +7439,9 @@ async function buildGrpcRequestForWireMode(
 						case: "userMessageAction",
 						value: create(UserMessageActionSchema, {
 							userMessage: createCursorUserMessage(userContent, userText),
+							...(options?.imageTurn && {
+								requestContext: create(RequestContextSchema, { env: options.imageTurn.environment }),
+							}),
 						}),
 					}
 				: {
@@ -7469,7 +7551,7 @@ async function buildGrpcRequestForWireMode(
 
 	const toolNames = context.tools?.map(tool => tool.name) ?? [];
 	const detail =
-		$env.DEBUG_CURSOR === "2"
+		!options?.imageTurn && $env.DEBUG_CURSOR === "2"
 			? ` ${JSON.stringify(clientMessage.message.value, debugReplacer, 2)?.slice(0, 2000)}`
 			: "";
 	log("info", "builtRunRequest", {

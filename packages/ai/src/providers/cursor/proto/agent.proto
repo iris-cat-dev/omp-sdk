@@ -896,6 +896,7 @@ message InteractionQuery {
       CreatePlanRequestQuery create_plan_request_query = 7;
       SetupVmEnvironmentArgs setup_vm_environment_args = 8;
       WebFetchRequestQuery web_fetch_request_query = 9;
+      GenerateImageRequestQuery generate_image_request_query = 12;
    }
 }
 
@@ -910,6 +911,7 @@ message InteractionResponse {
       CreatePlanRequestResponse create_plan_request_response = 7;
       SetupVmEnvironmentResult setup_vm_environment_result = 8;
       WebFetchRequestResponse web_fetch_request_response = 9;
+      GenerateImageRequestResponse generate_image_request_response = 12;
    }
 }
 
@@ -1865,6 +1867,7 @@ message GenerateImageArgs {
    optional string file_path = 2;
    // Optional paths to reference images to use as input for image-to-image generation
    repeated string reference_image_paths = 5;
+   optional string aspect_ratio = 6;
 }
 
 message GenerateImageResult {
@@ -1888,6 +1891,26 @@ message GenerateImageError {
 message GenerateImageToolCall {
    GenerateImageArgs args = 1;
    GenerateImageResult result = 2;
+}
+
+message GenerateImageRequestQuery {
+   GenerateImageArgs args = 1;
+   string tool_call_id = 2;
+}
+
+message GenerateImageRequestResponse {
+   oneof result {
+      GenerateImageRequestResponse_Approved approved = 1;
+      GenerateImageRequestResponse_Rejected rejected = 2;
+   }
+}
+
+message GenerateImageRequestResponse_Approved {
+   string description = 1;
+}
+
+message GenerateImageRequestResponse_Rejected {
+   string reason = 1;
 }
 
 message GrepArgs {
@@ -3393,6 +3416,11 @@ message WebSearchRequestResponse_Rejected {
    string reason = 1;
 }
 
+enum WriteStepOf {
+   UNSPECIFIED = 0;
+   GENERATE_IMAGE = 1;
+}
+
 message WriteArgs {
    string path = 1;
    string file_text = 2;
@@ -3401,6 +3429,7 @@ message WriteArgs {
    // Raw binary data to write. When set, file_text is ignored and the bytes are written directly without any text processing (e.g., line ending normalization).
    bytes file_bytes = 5;
    optional string encoding_hint = 6;
+   optional WriteStepOf part_of_another_tool_call = 1001;
 }
 
 message WriteResult {

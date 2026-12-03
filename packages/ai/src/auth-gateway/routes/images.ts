@@ -19,6 +19,7 @@ function isGatewayImageApi(api: string): boolean {
 	return (
 		api === "openai-images" ||
 		api === "openrouter-images" ||
+		api === "cursor-images" ||
 		api === "google-generative-ai" ||
 		api === "google-gemini-cli" ||
 		api === "factory-droid-agent"

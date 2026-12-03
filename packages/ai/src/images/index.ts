@@ -1,6 +1,7 @@
 import { type Api, IMAGE_GENERATION_APIS, type ImageGenerationApi, type Model } from "@oh-my-pi/pi-catalog/types";
 import * as AIError from "../error";
 import { isFactoryDroidModel } from "../providers/factory-droid";
+import { generateCursorImage } from "./cursor-images";
 import { generateFactoryDroidImage } from "./factory-droid";
 import { generateGeminiCliImage } from "./google-gemini-cli";
 import { generateGoogleImage } from "./google-generative-ai";
@@ -9,6 +10,7 @@ import { generateHostedImage } from "./openai-hosted";
 import { generateOpenRouterImage } from "./openrouter-images";
 import type { ImageGenerationOptions, ImageGenerationRequest, ImageGenerationResult } from "./types";
 
+export * from "./cursor-images";
 export * from "./factory-droid";
 export * from "./google-gemini-cli";
 export * from "./google-generative-ai";
@@ -37,6 +39,8 @@ export async function generateImage(
 			return generateOpenAIImage(model, request, options);
 		case "openrouter-images":
 			return generateOpenRouterImage(model, request, options);
+		case "cursor-images":
+			return generateCursorImage(model, request, options);
 		case "google-generative-ai":
 			return generateGoogleImage(model, request, options);
 		case "google-gemini-cli":

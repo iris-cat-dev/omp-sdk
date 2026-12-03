@@ -179,6 +179,12 @@ export enum SubagentBackgroundReason {
 	QUEUED_FOLLOW_UP = 3,
 }
 
+/** Cursor agent enum WriteStepOf. */
+export enum WriteStepOf {
+	UNSPECIFIED = 0,
+	GENERATE_IMAGE = 1,
+}
+
 /** Cursor agent message agent.v1.AfterAgentResponseRequestQuery. */
 export interface AfterAgentResponseRequestQuery extends ProtoMessage {
 }
@@ -3085,12 +3091,14 @@ export interface GenerateImageArgs extends ProtoMessage {
 	description: string;
 	filePath?: string;
 	referenceImagePaths: string[];
+	aspectRatio?: string;
 }
 
 export const GenerateImageArgsSchema: MessageCodec<GenerateImageArgs> = pb<GenerateImageArgs>("agent.v1.GenerateImageArgs", [
 	{ no: 1, name: "description", kind: "string" },
 	{ no: 2, name: "filePath", kind: "string", optional: true },
 	{ no: 5, name: "referenceImagePaths", kind: "string", repeat: true },
+	{ no: 6, name: "aspectRatio", kind: "string", optional: true },
 ]);
 
 /** Cursor agent message agent.v1.GenerateImageError. */
@@ -3100,6 +3108,54 @@ export interface GenerateImageError extends ProtoMessage {
 
 export const GenerateImageErrorSchema: MessageCodec<GenerateImageError> = pb<GenerateImageError>("agent.v1.GenerateImageError", [
 	{ no: 1, name: "error", kind: "string" },
+]);
+
+/** Cursor agent message agent.v1.GenerateImageRequestQuery. */
+export interface GenerateImageRequestQuery extends ProtoMessage {
+	args?: GenerateImageArgs;
+	toolCallId: string;
+}
+
+export const GenerateImageRequestQuerySchema: MessageCodec<GenerateImageRequestQuery> = pb<GenerateImageRequestQuery>("agent.v1.GenerateImageRequestQuery", [
+	{ no: 1, name: "args", kind: "message", T: () => GenerateImageArgsSchema },
+	{ no: 2, name: "toolCallId", kind: "string" },
+]);
+
+/** Cursor agent message agent.v1.GenerateImageRequestResponse. */
+export interface GenerateImageRequestResponse extends ProtoMessage {
+	result:
+		| { case: undefined; value?: undefined }
+		| { case: "approved"; value: GenerateImageRequestResponse_Approved }
+		| { case: "rejected"; value: GenerateImageRequestResponse_Rejected };
+}
+
+export const GenerateImageRequestResponseSchema: MessageCodec<GenerateImageRequestResponse> = pb<GenerateImageRequestResponse>("agent.v1.GenerateImageRequestResponse", [
+	{
+		kind: "oneof",
+		name: "result",
+		variants: [
+			{ no: 1, name: "approved", kind: "message", T: () => GenerateImageRequestResponse_ApprovedSchema },
+			{ no: 2, name: "rejected", kind: "message", T: () => GenerateImageRequestResponse_RejectedSchema },
+		],
+	},
+]);
+
+/** Cursor agent message agent.v1.GenerateImageRequestResponse_Approved. */
+export interface GenerateImageRequestResponse_Approved extends ProtoMessage {
+	description: string;
+}
+
+export const GenerateImageRequestResponse_ApprovedSchema: MessageCodec<GenerateImageRequestResponse_Approved> = pb<GenerateImageRequestResponse_Approved>("agent.v1.GenerateImageRequestResponse_Approved", [
+	{ no: 1, name: "description", kind: "string" },
+]);
+
+/** Cursor agent message agent.v1.GenerateImageRequestResponse_Rejected. */
+export interface GenerateImageRequestResponse_Rejected extends ProtoMessage {
+	reason: string;
+}
+
+export const GenerateImageRequestResponse_RejectedSchema: MessageCodec<GenerateImageRequestResponse_Rejected> = pb<GenerateImageRequestResponse_Rejected>("agent.v1.GenerateImageRequestResponse_Rejected", [
+	{ no: 1, name: "reason", kind: "string" },
 ]);
 
 /** Cursor agent message agent.v1.GenerateImageResult. */
@@ -3588,7 +3644,8 @@ export interface InteractionQuery extends ProtoMessage {
 		| { case: "exaFetchRequestQuery"; value: ExaFetchRequestQuery }
 		| { case: "createPlanRequestQuery"; value: CreatePlanRequestQuery }
 		| { case: "setupVmEnvironmentArgs"; value: SetupVmEnvironmentArgs }
-		| { case: "webFetchRequestQuery"; value: WebFetchRequestQuery };
+		| { case: "webFetchRequestQuery"; value: WebFetchRequestQuery }
+		| { case: "generateImageRequestQuery"; value: GenerateImageRequestQuery };
 }
 
 export const InteractionQuerySchema: MessageCodec<InteractionQuery> = pb<InteractionQuery>("agent.v1.InteractionQuery", [
@@ -3605,6 +3662,7 @@ export const InteractionQuerySchema: MessageCodec<InteractionQuery> = pb<Interac
 			{ no: 7, name: "createPlanRequestQuery", kind: "message", T: () => CreatePlanRequestQuerySchema },
 			{ no: 8, name: "setupVmEnvironmentArgs", kind: "message", T: () => SetupVmEnvironmentArgsSchema },
 			{ no: 9, name: "webFetchRequestQuery", kind: "message", T: () => WebFetchRequestQuerySchema },
+			{ no: 12, name: "generateImageRequestQuery", kind: "message", T: () => GenerateImageRequestQuerySchema },
 		],
 	},
 ]);
@@ -3621,7 +3679,8 @@ export interface InteractionResponse extends ProtoMessage {
 		| { case: "exaFetchRequestResponse"; value: ExaFetchRequestResponse }
 		| { case: "createPlanRequestResponse"; value: CreatePlanRequestResponse }
 		| { case: "setupVmEnvironmentResult"; value: SetupVmEnvironmentResult }
-		| { case: "webFetchRequestResponse"; value: WebFetchRequestResponse };
+		| { case: "webFetchRequestResponse"; value: WebFetchRequestResponse }
+		| { case: "generateImageRequestResponse"; value: GenerateImageRequestResponse };
 }
 
 export const InteractionResponseSchema: MessageCodec<InteractionResponse> = pb<InteractionResponse>("agent.v1.InteractionResponse", [
@@ -3638,6 +3697,7 @@ export const InteractionResponseSchema: MessageCodec<InteractionResponse> = pb<I
 			{ no: 7, name: "createPlanRequestResponse", kind: "message", T: () => CreatePlanRequestResponseSchema },
 			{ no: 8, name: "setupVmEnvironmentResult", kind: "message", T: () => SetupVmEnvironmentResultSchema },
 			{ no: 9, name: "webFetchRequestResponse", kind: "message", T: () => WebFetchRequestResponseSchema },
+			{ no: 12, name: "generateImageRequestResponse", kind: "message", T: () => GenerateImageRequestResponseSchema },
 		],
 	},
 ]);
@@ -8659,6 +8719,7 @@ export interface WriteArgs extends ProtoMessage {
 	returnFileContentAfterWrite: boolean;
 	fileBytes: Uint8Array;
 	encodingHint?: string;
+	partOfAnotherToolCall?: WriteStepOf;
 }
 
 export const WriteArgsSchema: MessageCodec<WriteArgs> = pb<WriteArgs>("agent.v1.WriteArgs", [
@@ -8668,6 +8729,7 @@ export const WriteArgsSchema: MessageCodec<WriteArgs> = pb<WriteArgs>("agent.v1.
 	{ no: 4, name: "returnFileContentAfterWrite", kind: "bool" },
 	{ no: 5, name: "fileBytes", kind: "bytes" },
 	{ no: 6, name: "encodingHint", kind: "string", optional: true },
+	{ no: 1001, name: "partOfAnotherToolCall", kind: "enum", optional: true },
 ]);
 
 /** Cursor agent message agent.v1.WriteError. */

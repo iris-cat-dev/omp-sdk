@@ -901,6 +901,23 @@ provider "cursor" {
 			cache-write 0
 		}
 	}
+
+	kind-apis {
+		image "cursor-images"
+	}
+	// Cursor resolves this native generation tool independently of the chat model roster.
+	seed api="cursor-images" base-url="https://api2.cursor.sh" bundle="always" {
+		model "managed-image" name="Cursor Managed Image" {
+			reasoning #false
+			input "text" "image"
+			cost input=0 output=0 cache-read=0 cache-write=0
+			limits
+			supports-tools #false
+		}
+	}
+	models "managed-image" {
+		kind "image"
+	}
 }
 
 // The same 1024px edge for targets that name only Cursor's wire (`{ api, id }`,

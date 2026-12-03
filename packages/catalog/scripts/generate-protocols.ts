@@ -21,6 +21,7 @@ const CURSOR_ENUMS = [
 	"ForceBackgroundShellStatus",
 	"ForceBackgroundSubagentStatus",
 	"ModelVendorId",
+	"WriteStepOf",
 ];
 const DEVIN_MESSAGES = [
 	"exa.api_server_pb.AssignModelRequest",

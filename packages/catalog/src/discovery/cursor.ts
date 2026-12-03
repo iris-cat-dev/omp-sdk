@@ -291,6 +291,7 @@ function normalizeCustomModelIds(customModelIds: readonly string[] | undefined):
 function createCursorReferenceMap(): Map<string, ModelSpec<"cursor-agent">> {
 	const references = new Map<string, ModelSpec<"cursor-agent">>();
 	for (const model of getBundledModels("cursor")) {
+		if (model.api !== "cursor-agent") continue;
 		references.set(model.id, toModelSpec(model as Model<"cursor-agent">));
 	}
 	return references;
