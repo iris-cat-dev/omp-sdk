@@ -21,7 +21,9 @@ import {
 	desktopTeamWorkerToolNames,
 	type DesktopTeamWorkerOptions,
 } from "./extensibility/extensions/desktop-team-role";
-import { createAgentSession } from "./sdk";
+import { cfgExtensions } from "./extensibility/settings";
+import { withOmpExtensionRootScope } from "./discovery/omp-extension-roots";
+import { createAgentSession, loadCliExtensionProviders } from "./sdk";
 import { SessionManager } from "./session/session-manager";
 import { resolveResumableSession } from "./session/session-listing";
 import { cfgContextPromotionEnabled } from "./session/context-settings";
@@ -268,7 +270,25 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 						);
 						for (const handler of handlers) await handler(undefined, { modelRegistry: registry });
 					}
-				: undefined,
+				: teamWorker
+					? async registry => {
+							// Team Workers disable extension discovery so untrusted workspace extensions, custom tools,
+							// and hooks cannot bypass read-only or approval gates. Still register user-level extension
+							// model providers (e.g. ~/.omp/agent/extensions/*.js) into ModelRegistry only.
+							const configured = settings.extensionsSourceLevel() === "user" ? cfgExtensions.get(settings) : [];
+							await withOmpExtensionRootScope([], "merge", () =>
+								loadCliExtensionProviders(registry, settings, agentDir, {
+									includeAmbientHooks: false,
+									extensionRoots: () => ({
+										explicit: [],
+										mode: "merge",
+										configured,
+										configuredLevel: "user",
+									}),
+								}),
+							);
+						}
+					: undefined,
 		cwd: options.cwd,
 		agentDir,
 		settings,
