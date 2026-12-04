@@ -1,6 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { consumeWorkerInbox } from "@oh-my-pi/pi-utils/worker-host";
 import { WorkerCore } from "./worker-core";
+import { installEvalWindowsHide } from "./shared/hide-child-windows";
 import type { Transport, WorkerInbound, WorkerOutbound } from "./worker-protocol";
 
 if (!parentPort) throw new Error("js worker-entry: missing parentPort");
@@ -34,4 +35,5 @@ const transport: Transport = {
 	},
 };
 
+installEvalWindowsHide();
 new WorkerCore(transport, { mode: "isolated" });

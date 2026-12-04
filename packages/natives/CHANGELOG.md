@@ -20,6 +20,7 @@
 - Packaged Desktop SDKs load only their own isolated native addon, even inside a checkout that has a platform leaf for the same package version.
 - Fixed Windows Desktop addon builds failing with `EPERM` during temporary-directory cleanup by validating the installed addon instead of loading the temporary DLL.
 - Fixed background Windows Git operations and native CPU probing opening console windows.
+- Fixed Windows background child processes in native builtins, Git commit hooks, and isolation worktree operations opening visible console windows ([#174](https://github.com/iris-cat-dev/omp/issues/174)).
 
 ### Removed
 

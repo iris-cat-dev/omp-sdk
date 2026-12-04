@@ -230,8 +230,10 @@ async function runDirenv(
 	const proc = runtime.spawn([bin, ...args], {
 		cwd,
 		env,
+		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
+		windowsHide: true,
 		signal: abortSignal,
 	});
 	// Drain stdout AND stderr concurrently: a cold `use devenv`/Nix load emits

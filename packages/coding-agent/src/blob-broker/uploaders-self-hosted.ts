@@ -249,6 +249,7 @@ function createFtpUploader(config: DestinationRuntimeConfig): BlobUploader {
 					stdout: "ignore",
 					stderr: "pipe",
 					cwd: getSafeProjectCwd(),
+					windowsHide: true,
 				});
 				const stderr = await new Response(process.stderr as ReadableStream<Uint8Array>).text();
 				const exitCode = await process.exited;

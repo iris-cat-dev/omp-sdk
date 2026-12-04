@@ -15,6 +15,7 @@ import type { EvalTableColumn } from "@oh-my-pi/pi-tui/tools/eval";
 import { type EvalDisplayOutput, evalImageMetadata } from "../../types";
 import type { EvalPreludeSource } from "../worker-protocol";
 import { createHelpers, type HelperBundle } from "./helpers";
+import { getPatchedChildProcessNamespace, isEvalWindowsHideInstalled } from "./hide-child-windows";
 import { awaitMaybePromise, indirectEval } from "./indirect-eval";
 import { assertNodeExecutableModule, LocalModuleLoader } from "./local-module-loader";
 import { JAVASCRIPT_PRELUDE_SOURCE } from "./prelude";
@@ -675,12 +676,18 @@ export class JsRuntime {
 				const resolved = await this.#moduleLoader.resolveForRun(baseDir, source);
 				if (resolved.mode === "local") return resolved.value;
 				const target = resolved.target;
+				if (isEvalWindowsHideInstalled() && (target === "node:child_process" || target === "child_process")) {
+					return getPatchedChildProcessNamespace();
+				}
 				return options !== undefined ? await import(target, options) : await import(target);
 			},
 			__omp_import_from__: async (moduleUrl: string, source: string, options?: ImportCallOptions) => {
 				const resolved = await this.#moduleLoader.resolveForModule(moduleUrl, source, this.#activeCwd());
 				if (resolved.mode === "local") return resolved.value;
 				const target = resolved.target;
+				if (isEvalWindowsHideInstalled() && (target === "node:child_process" || target === "child_process")) {
+					return getPatchedChildProcessNamespace();
+				}
 				return options !== undefined ? await import(target, options) : await import(target);
 			},
 			__omp_get_require__: (moduleUrl?: string) => this.#activeRequire(moduleUrl),

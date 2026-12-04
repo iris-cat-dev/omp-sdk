@@ -76,8 +76,21 @@ fn is_git_worktree(path: &Path) -> bool {
 	std::fs::symlink_metadata(path.join(".git")).is_ok()
 }
 
+fn hidden_command(program: &Path) -> std::process::Command {
+	#[cfg(windows)]
+	{
+		let mut cmd = std::process::Command::new(program);
+		std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+		cmd
+	}
+	#[cfg(not(windows))]
+	{
+		std::process::Command::new(program)
+	}
+}
+
 fn git_worktree_add(lower: &Path, merged: &Path) -> IsoResult<()> {
-	let output = std::process::Command::new("git")
+	let output = hidden_command(Path::new("git"))
 		.arg("-C")
 		.arg(lower)
 		.args(["worktree", "add", "--detach"])
@@ -103,7 +116,7 @@ fn git_worktree_add(lower: &Path, merged: &Path) -> IsoResult<()> {
 }
 
 fn git_worktree_remove(merged: &Path) -> IsoResult<()> {
-	let output = std::process::Command::new("git")
+	let output = hidden_command(Path::new("git"))
 		.arg("-C")
 		.arg(merged)
 		.args(["worktree", "remove", "--force"])
@@ -167,7 +180,7 @@ fn seed_dirty_state(lower: &Path, merged: &Path) -> IsoResult<()> {
 }
 
 fn git_capture(cwd: &Path, args: &[&str]) -> IsoResult<Vec<u8>> {
-	let output = std::process::Command::new("git")
+	let output = hidden_command(Path::new("git"))
 		.arg("-C")
 		.arg(cwd)
 		.args(args)
@@ -205,7 +218,7 @@ fn git_apply_with_program(
 	extra: &[&str],
 ) -> IsoResult<()> {
 	use std::io::{Read as _, Write as _};
-	let mut child = std::process::Command::new(program)
+	let mut child = hidden_command(program)
 		.arg("-C")
 		.arg(cwd)
 		.args(["apply", "--binary", "--whitespace=nowarn"])

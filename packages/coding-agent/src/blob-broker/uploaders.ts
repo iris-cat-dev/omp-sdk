@@ -105,7 +105,13 @@ export function createCommandUploader(template: string): BlobUploader {
 				if (!directoryIsEnterableSync(cwd)) {
 					throw new Error(`Project directory is not accessible: ${cwd}`);
 				}
-				const proc = runtime.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", cwd });
+				const proc = runtime.spawn(argv, {
+					stdin: "ignore",
+					stdout: "pipe",
+					stderr: "pipe",
+					cwd,
+					windowsHide: true,
+				});
 				const timeout = setTimeout(() => proc.kill(), UPLOAD_TIMEOUT_MS);
 				const [stdout, stderr, exitCode] = await Promise.all([
 					new Response(proc.stdout as ReadableStream<Uint8Array>).text(),

@@ -181,6 +181,8 @@ async fn git_spawn(cwd: &Path, args: &[&str]) -> IsoResult<std::process::Output>
 	let mut cmd = Command::new("git");
 	cmd.arg("-C").arg(cwd).args(args);
 	cmd.stdin(std::process::Stdio::null());
+	#[cfg(windows)]
+	cmd.creation_flags(0x0800_0000);
 	cmd.output().await.map_err(|err| {
 		if err.kind() == std::io::ErrorKind::NotFound {
 			IsoError::unavailable("`git` not on PATH; cannot capture diff for git-tracked tree")

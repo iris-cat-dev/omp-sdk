@@ -100,6 +100,97 @@ try:
 except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
     _CONTROL_IN = sys.__stdin__
 
+# ---------------------------------------------------------------------------
+# Windows console-window suppression
+# ---------------------------------------------------------------------------
+
+_WINDOWS_CREATE_NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_WINDOWS_CREATE_NEW_CONSOLE: int = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+_WINDOWS_DETACHED_PROCESS: int = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+_WINDOWS_CONSOLE_FLAGS: int = (
+    _WINDOWS_CREATE_NO_WINDOW | _WINDOWS_CREATE_NEW_CONSOLE | _WINDOWS_DETACHED_PROCESS
+)
+_WINDOWS_POPEN_CREATIONFLAGS_INDEX: int | None = None
+try:
+    _WINDOWS_POPEN_CREATIONFLAGS_INDEX = (
+        list(inspect.signature(subprocess.Popen.__init__).parameters).index("creationflags") - 1
+    )
+except (ValueError, TypeError):
+    _WINDOWS_POPEN_CREATIONFLAGS_INDEX = 13
+
+
+def _apply_windows_no_window_flags(creationflags: Any) -> Any:
+    """Add CREATE_NO_WINDOW unless a console-mode creation flag is already set."""
+    if isinstance(creationflags, bool) or not isinstance(creationflags, int):
+        return creationflags
+    if creationflags & _WINDOWS_CONSOLE_FLAGS:
+        return creationflags
+    return creationflags | _WINDOWS_CREATE_NO_WINDOW
+
+
+def _windows_subprocess_kwargs() -> dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": _WINDOWS_CREATE_NO_WINDOW}
+    return {}
+
+
+def _install_windows_subprocess_hiding(
+    *,
+    platform_name: str | None = None,
+    hide_env: str | None = None,
+) -> bool:
+    """Default CREATE_NO_WINDOW for child processes spawned inside a hidden Windows kernel.
+
+    When OMP Desktop (a console-less GUI host) starts the Python kernel with
+    `windowsHide: true`, user/library `subprocess`, `os.popen`, `os.system`,
+    and `asyncio.create_subprocess_*` calls otherwise allocate visible console
+    windows on Windows. Preserves explicit `CREATE_NEW_CONSOLE` /
+    `DETACHED_PROCESS` / `CREATE_NO_WINDOW` flags.
+    """
+    effective_platform = os.name if platform_name is None else platform_name
+    effective_hide = os.environ.get("PI_EVAL_HIDE_WINDOWS") if hide_env is None else hide_env
+    if effective_platform != "nt" or effective_hide != "1":
+        return False
+    if getattr(subprocess.Popen.__init__, "__omp_windows_hide_wrapped__", False):
+        return True
+
+    orig_popen_init = subprocess.Popen.__init__
+    creationflags_index = _WINDOWS_POPEN_CREATIONFLAGS_INDEX
+
+    @functools.wraps(orig_popen_init)
+    def _hidden_popen_init(self: subprocess.Popen, *args: Any, **kwargs: Any) -> None:
+        if "creationflags" in kwargs:
+            kwargs["creationflags"] = _apply_windows_no_window_flags(kwargs["creationflags"])
+        elif creationflags_index is not None and len(args) > creationflags_index:
+            arg_list = list(args)
+            arg_list[creationflags_index] = _apply_windows_no_window_flags(arg_list[creationflags_index])
+            args = tuple(arg_list)
+        else:
+            kwargs["creationflags"] = _WINDOWS_CREATE_NO_WINDOW
+        orig_popen_init(self, *args, **kwargs)
+
+    setattr(_hidden_popen_init, "__omp_windows_hide_wrapped__", True)
+    subprocess.Popen.__init__ = _hidden_popen_init  # type: ignore[method-assign]
+
+    if not getattr(os.system, "__omp_windows_hide_wrapped__", False):
+        def _hidden_os_system(command: str | os.PathLike[str]) -> int:
+            cmd = os.fspath(command)
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                stdin=subprocess.DEVNULL,
+                creationflags=_WINDOWS_CREATE_NO_WINDOW,
+            )
+            return proc.returncode
+
+        setattr(_hidden_os_system, "__omp_windows_hide_wrapped__", True)
+        os.system = _hidden_os_system  # type: ignore[assignment]
+
+    return True
+
+
+_install_windows_subprocess_hiding()
+
 
 def _json_default(o: Any) -> Any:
     try:
@@ -1371,6 +1462,7 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            **_windows_subprocess_kwargs(),
         )
         proc.kill()
         proc.wait()
@@ -1408,6 +1500,7 @@ def _run_installer(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         env=env,
+        **_windows_subprocess_kwargs(),
     )
     try:
         _stream_process_output(proc, on_text)
@@ -1679,6 +1772,7 @@ def _run_shell_body(body: str, *, shell_arg: str) -> int:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        **_windows_subprocess_kwargs(),
     )
     _stream_process_output(proc)
     proc.wait()
@@ -1728,6 +1822,7 @@ def __omp_shell(cmd: str) -> _ShellResult:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        **_windows_subprocess_kwargs(),
     )
     capture = _BoundedTextCapture(
         _SHELL_RESULT_CAPTURE_BYTES, _SHELL_OUTPUT_MAX_LINES, _process_output_encoding()

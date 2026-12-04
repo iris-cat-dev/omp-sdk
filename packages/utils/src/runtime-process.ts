@@ -726,6 +726,42 @@ export interface RuntimeShellPromise extends PromiseLike<RuntimeShellResult> {
 	json(): Promise<unknown>;
 }
 
+/** Build argv and spawn options for Node's `$` shell adapter. */
+export function buildNodeShellSpawnSpec(options: {
+	command: string;
+	platform: NodeJS.Platform;
+	cwd?: string;
+	env: Record<string, string | undefined>;
+	comSpec?: string;
+}): {
+	argv: string[];
+	spawnOptions: {
+		cwd?: string;
+		env: Record<string, string | undefined>;
+		windowsHide: boolean;
+		windowsVerbatimArguments: boolean;
+		stdin: "ignore" | "inherit";
+		stdout: "pipe";
+		stderr: "pipe";
+	};
+} {
+	const windows = options.platform === "win32";
+	return {
+		argv: windows
+			? [options.comSpec ?? "cmd.exe", "/d", "/v:on", "/s", "/c", `"${options.command}"`]
+			: ["/bin/sh", "-c", options.command],
+		spawnOptions: {
+			cwd: options.cwd,
+			env: options.env,
+			windowsHide: windows,
+			windowsVerbatimArguments: windows,
+			stdin: windows ? "ignore" : "inherit",
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	};
+}
+
 class NodeShell implements RuntimeShellPromise {
 	#cwd: string | undefined;
 	#env: Record<string, string | undefined> | undefined;
@@ -773,18 +809,14 @@ class NodeShell implements RuntimeShellPromise {
 		return this.#promise.then(yes, no);
 	}
 	async #run(): Promise<RuntimeShellResult> {
-		const windows = process.platform === "win32";
-		const argv = windows
-			? [process.env.ComSpec ?? "cmd.exe", "/d", "/v:on", "/s", "/c", `"${this.command}"`]
-			: ["/bin/sh", "-c", this.command];
-		const proc = nodeProcess(argv, {
+		const { argv, spawnOptions } = buildNodeShellSpawnSpec({
+			command: this.command,
+			platform: process.platform,
 			cwd: this.#cwd,
 			env: { ...(this.#env ?? process.env), ...this.variables },
-			windowsVerbatimArguments: windows,
-			stdin: "inherit",
-			stdout: "pipe",
-			stderr: "pipe",
+			comSpec: process.env.ComSpec,
 		});
+		const proc = nodeProcess(argv, spawnOptions);
 		const capture = async (stream: ReadableStream<Uint8Array>, destination: NodeJS.WriteStream): Promise<Buffer> => {
 			const chunks: Buffer[] = [];
 			for await (const chunk of stream) {

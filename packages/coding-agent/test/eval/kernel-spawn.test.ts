@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { consoleAttached, shouldDetachKernel, shouldHideKernelWindow } from "../../src/eval/py/spawn-options";
+import {
+	consoleAttached,
+	resolveHostInheritableConsole,
+	shouldDetachKernel,
+	shouldHideKernelWindow,
+} from "../../src/eval/py/spawn-options";
 
 describe("shouldDetachKernel", () => {
 	it("starts POSIX kernels in a new session", () => {
@@ -83,6 +88,47 @@ describe("consoleAttached", () => {
 				stderrIsTTY: false,
 			}),
 		).toBe(false);
+	});
+});
+
+describe("resolveHostInheritableConsole", () => {
+	it("does not invent a console for an Electron host when native probing fails without TTY stdio", () => {
+		expect(
+			resolveHostInheritableConsole({
+				platform: "win32",
+				isBun: false,
+				isElectron: true,
+				nativeConsole: null,
+				stdinIsTTY: false,
+				stdoutIsTTY: false,
+				stderrIsTTY: false,
+			}),
+		).toBe(false);
+	});
+
+	it("keeps plain Windows Node probe-failure fallback and Electron TTY detection intact", () => {
+		expect(
+			resolveHostInheritableConsole({
+				platform: "win32",
+				isBun: false,
+				isElectron: false,
+				nativeConsole: null,
+				stdinIsTTY: false,
+				stdoutIsTTY: false,
+				stderrIsTTY: false,
+			}),
+		).toBe(true);
+		expect(
+			resolveHostInheritableConsole({
+				platform: "win32",
+				isBun: false,
+				isElectron: true,
+				nativeConsole: null,
+				stdinIsTTY: false,
+				stdoutIsTTY: true,
+				stderrIsTTY: false,
+			}),
+		).toBe(true);
 	});
 });
 

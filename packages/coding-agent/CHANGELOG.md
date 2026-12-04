@@ -49,6 +49,7 @@
 
 ### Fixed
 
+- Fixed Windows `eval` sessions and background SDK helpers opening visible console windows in GUI hosts: isolated JavaScript eval workers now default `windowsHide: true` on `node:child_process` and `Bun.spawn`, Python eval kernels pass `CREATE_NO_WINDOW` to internal shell/installer/cleanup children and default it for nested subprocesses under hidden hosts, Electron hosts no longer invent an inheritable console when native probing fails without TTY stdio, and background media/direnv/tunnel/package-install helpers set `windowsHide: true` ([#174](https://github.com/iris-cat-dev/omp/issues/174)).
 - Fixed delayed MCP discovery causing the Desktop Team tool registry to reject a prompt. Connected MCP tools stay off the model's tool list in Team and become available again when the normal RPC tool set is restored.
 - Fixed Desktop Team Workers rejecting host Stop. Workers accept the stop-and-restore command without allowing raw shell execution or replacement prompts.
 - Saved `google-antigravity` selectors, custom provider declarations, and discovery caches cannot re-enable the retired route. Gemini CLI and `.gemini` discovery remain available.

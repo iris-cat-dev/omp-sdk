@@ -1777,6 +1777,8 @@ impl ChildEnv {
 			.stderr(std::process::Stdio::piped());
 		#[cfg(unix)]
 		std::os::unix::process::CommandExt::setsid(&mut command, true);
+		#[cfg(windows)]
+		std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
 		Ok(command)
 	}
 

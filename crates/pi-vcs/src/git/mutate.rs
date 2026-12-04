@@ -985,6 +985,7 @@ fn run_commit_hook(repository: &GitRepo, name: &str, args: &[&OsStr]) -> Result<
 		let _ = hook;
 		let mut command = Command::new("git");
 		command.args(["hook", "run", "--ignore-missing", name, "--"]);
+		std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
 		command
 	};
 	#[cfg(not(windows))]

@@ -128,7 +128,12 @@ function ffmpegRelease(): Promise<FfmpegRelease | undefined> {
 
 async function probeFfmpegRelease(binary: string): Promise<FfmpegRelease | undefined> {
 	try {
-		const child = runtime.spawn([binary, "-version"], { stdout: "pipe", stderr: "pipe" });
+		const child = runtime.spawn([binary, "-version"], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+			windowsHide: true,
+		});
 		const [stdout] = await Promise.all([readStream(child.stdout), readStream(child.stderr), child.exited]);
 		const match = /^ffmpeg version n?(\d+)\.(\d+)/.exec(stdout);
 		return match ? { major: Number(match[1]), minor: Number(match[2]) } : undefined;
@@ -206,7 +211,7 @@ export async function probeVideo(absolutePath: string, signal?: AbortSignal): Pr
 			"json",
 			absolutePath,
 		],
-		{ stdout: "pipe", stderr: "pipe" },
+		{ stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true },
 	);
 	const killOnAbort = () => {
 		child.kill();
@@ -330,8 +335,10 @@ export async function runFfmpeg(args: string[], signal?: AbortSignal): Promise<v
 	const ffmpeg = requireMediaBinary("ffmpeg");
 	if (signal?.aborted) throw new VideoError("Video operation aborted.");
 	const child = runtime.spawn([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", ...args], {
+		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
+		windowsHide: true,
 	});
 	const killOnAbort = () => {
 		child.kill();

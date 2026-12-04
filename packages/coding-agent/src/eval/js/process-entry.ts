@@ -1,3 +1,4 @@
+import { installEvalWindowsHide } from "./shared/hide-child-windows";
 import { type RejectionInterceptor, WorkerCore } from "./worker-core";
 import type { WorkerInbound, WorkerOutbound } from "./worker-protocol";
 
@@ -9,6 +10,7 @@ export function startJsEvalProcess(
 	},
 	interceptUnhandledRejections: RejectionInterceptor,
 ): void {
+	installEvalWindowsHide();
 	new WorkerCore(
 		{
 			send: message => transport.send(message),

@@ -332,6 +332,15 @@ export class PythonKernel extends BaseKernel<PythonKernelExecuteOptions> {
 		}
 		spawnEnv.PYTHONUNBUFFERED = "1";
 		spawnEnv.PYTHONIOENCODING = "utf-8";
+		const hideWindow = shouldHideKernelWindow({
+			platform: process.platform,
+			hostHasInheritableConsole: hostHasInheritableConsole(),
+		});
+		if (hideWindow) {
+			spawnEnv.PI_EVAL_HIDE_WINDOWS = "1";
+		} else {
+			delete spawnEnv.PI_EVAL_HIDE_WINDOWS;
+		}
 
 		const scriptPath = await stageRunnerScript("omp-python-runner", "py", RUNNER_SCRIPT);
 		const kernel = new PythonKernel(Snowflake.next(), runtime.pythonPath);
@@ -343,10 +352,7 @@ export class PythonKernel extends BaseKernel<PythonKernelExecuteOptions> {
 			stdin: "pipe",
 			stdout: "pipe",
 			stderr: "pipe",
-			windowsHide: shouldHideKernelWindow({
-				platform: process.platform,
-				hostHasInheritableConsole: hostHasInheritableConsole(),
-			}),
+			windowsHide: hideWindow,
 		});
 
 		kernel.setProcess(proc);

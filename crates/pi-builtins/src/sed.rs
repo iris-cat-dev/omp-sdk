@@ -8008,6 +8008,7 @@ fn shell_command(cmd: &str, host: &Host) -> io::Result<ProcessCommand> {
 	c.arg("/C").arg(cmd);
 	c.current_dir(host.native_cwd()?);
 	c.env_clear().envs(host.env());
+	std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
 	Ok(c)
 }
 

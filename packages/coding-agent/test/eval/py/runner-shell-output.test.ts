@@ -217,4 +217,77 @@ describe("Python runner shell output streaming", () => {
 		// The cell's trailing value (the magic's exit status) is echoed to stdout after the stream.
 		expect(stdout.join("")).toStartWith("firstsecond");
 	});
+
+	it("applies CREATE_NO_WINDOW defaults in hidden Windows mode while preserving explicit console flags", async () => {
+		const frames = await runCell(
+			[
+				"import json, os, subprocess, sys",
+				"main = sys.modules['__main__']",
+				"CREATE_NO_WINDOW = main._WINDOWS_CREATE_NO_WINDOW",
+				"CREATE_NEW_CONSOLE = main._WINDOWS_CREATE_NEW_CONSOLE",
+				"DETACHED_PROCESS = main._WINDOWS_DETACHED_PROCESS",
+				"CREATE_NEW_PROCESS_GROUP = 0x00000200",
+				"flag_results = {",
+				"    'zero': main._apply_windows_no_window_flags(0),",
+				"    'group': main._apply_windows_no_window_flags(CREATE_NEW_PROCESS_GROUP),",
+				"    'new_console': main._apply_windows_no_window_flags(CREATE_NEW_CONSOLE),",
+				"    'detached': main._apply_windows_no_window_flags(DETACHED_PROCESS),",
+				"    'already_hidden': main._apply_windows_no_window_flags(CREATE_NO_WINDOW),",
+				"}",
+				"assert not main._install_windows_subprocess_hiding(platform_name='nt', hide_env='0')",
+				"assert not main._install_windows_subprocess_hiding(platform_name='posix', hide_env='1')",
+				"recorded = []",
+				"orig_init = subprocess.Popen.__init__",
+				"orig_system = os.system",
+				"def fake_init(self, *args, **kwargs):",
+				"    recorded.append((args, kwargs))",
+				"subprocess.Popen.__init__ = fake_init",
+				"try:",
+				"    assert main._install_windows_subprocess_hiding(platform_name='nt', hide_env='1')",
+				"    subprocess.Popen(['echo', 'default'])",
+				"    subprocess.Popen(['echo', 'group'], creationflags=CREATE_NEW_PROCESS_GROUP)",
+				"    subprocess.Popen(['echo', 'console'], creationflags=CREATE_NEW_CONSOLE)",
+				"    subprocess.Popen(['echo', 'detached'], creationflags=DETACHED_PROCESS)",
+				"    # Positional creationflags (index 13 after self)",
+				"    pos_args = ['echo', -1, None, None, None, None, None, True, False, None, None, None, None, CREATE_NEW_PROCESS_GROUP]",
+				"    subprocess.Popen(*pos_args)",
+				"finally:",
+				"    subprocess.Popen.__init__ = orig_init",
+				"    os.system = orig_system",
+				"popen_flags = [",
+				"    kw.get('creationflags', a[13] if len(a) > 13 else None)",
+				"    for a, kw in recorded",
+				"]",
+				"print(json.dumps({'flags': flag_results, 'popen': popen_flags}))",
+			].join("\n"),
+		);
+		const stdout = frames
+			.filter(frame => frame.type === "stdout")
+			.map(frame => frame.data)
+			.join("")
+			.trim();
+		expect(frames.at(-1)?.status).toBe("ok");
+		const parsed = JSON.parse(stdout) as {
+			flags: Record<string, number>;
+			popen: number[];
+		};
+		const CREATE_NO_WINDOW = 0x08000000;
+		const CREATE_NEW_CONSOLE = 0x00000010;
+		const DETACHED_PROCESS = 0x00000008;
+		const CREATE_NEW_PROCESS_GROUP = 0x00000200;
+		expect(parsed.flags).toEqual({
+			zero: CREATE_NO_WINDOW,
+			group: CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+			new_console: CREATE_NEW_CONSOLE,
+			detached: DETACHED_PROCESS,
+			already_hidden: CREATE_NO_WINDOW,
+		});
+		expect(parsed.popen).toEqual([
+			CREATE_NO_WINDOW,
+			CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+			CREATE_NEW_CONSOLE,
+			DETACHED_PROCESS,
+			CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+		]);
+	});
 });

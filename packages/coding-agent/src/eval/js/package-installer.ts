@@ -166,7 +166,11 @@ export async function installJsPackages(options: InstallJsPackagesOptions): Prom
 								hostHasInheritableConsole: hostHasInheritableConsole(),
 							},
 						)
-					: { cmd: command, detached: process.platform !== "darwin" && process.platform !== "win32" };
+					: {
+							cmd: command,
+							windowsHide: true,
+							detached: process.platform !== "darwin" && process.platform !== "win32",
+						};
 			const tracker = trackDownload("npm packages", { detail: packages.join(" ") });
 			const result = await ptree
 				.exec(spawnCommand.cmd, {

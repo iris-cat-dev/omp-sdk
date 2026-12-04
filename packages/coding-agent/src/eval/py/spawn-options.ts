@@ -128,6 +128,35 @@ export function __resetWindowsConsoleProbeCache(): void {
 }
 
 /**
+ * Pure host-console decision combining platform, runtime kind, native Win32
+ * probe outcome, and stdio TTY evidence.
+ *
+ * Plain Node hosts fall back to `true` if native probing fails so a redirected
+ * CLI console is not detached. Electron hosts run a GUI-subsystem binary, so a
+ * failed probe with non-TTY stdio must not invent a console and expose visible
+ * child terminal windows.
+ */
+export function resolveHostInheritableConsole(opts: {
+	platform: NodeJS.Platform;
+	isBun: boolean;
+	isElectron: boolean;
+	nativeConsole: boolean | null;
+	stdinIsTTY: boolean;
+	stdoutIsTTY: boolean;
+	stderrIsTTY: boolean;
+}): boolean {
+	if (opts.platform === "win32" && !opts.isBun && !opts.isElectron && opts.nativeConsole === null) {
+		return true;
+	}
+	return consoleAttached({
+		nativeConsole: opts.nativeConsole,
+		stdinIsTTY: opts.stdinIsTTY,
+		stdoutIsTTY: opts.stdoutIsTTY,
+		stderrIsTTY: opts.stderrIsTTY,
+	});
+}
+
+/**
  * Whether the host process owns a console its children can inherit.
  *
  * On Windows, `GetConsoleWindow()` detects classic consoles and all-stdio-
@@ -137,9 +166,10 @@ export function __resetWindowsConsoleProbeCache(): void {
  */
 export function hostHasInheritableConsole(): boolean {
 	const nativeConsole = process.platform === "win32" ? probeWindowsConsoleWindow() : null;
-	// If native probing is unavailable, preserve a potentially redirected console.
-	if (process.platform === "win32" && typeof Bun === "undefined" && nativeConsole === null) return true;
-	return consoleAttached({
+	return resolveHostInheritableConsole({
+		platform: process.platform,
+		isBun: typeof Bun !== "undefined",
+		isElectron: Boolean(process.versions.electron),
 		nativeConsole,
 		stdinIsTTY: !!process.stdin.isTTY,
 		stdoutIsTTY: !!process.stdout.isTTY,
