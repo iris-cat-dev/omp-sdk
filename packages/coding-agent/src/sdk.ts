@@ -2045,7 +2045,6 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				cacheDbPath: getModelDbPath(agentDir),
 			},
 		);
-	await options.setupModelRegistry?.(modelRegistry);
 	let prewalk = options.prewalk;
 	let deferredPrewalk = options.deferredPrewalk;
 	// Track whether we internally created the authStorage so we can close it
@@ -2056,6 +2055,12 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		throw new Error(
 			"options.authStorage and options.modelRegistry.authStorage must be the same instance when both are provided",
 		);
+	}
+	try {
+		await options.setupModelRegistry?.(modelRegistry);
+	} catch (error) {
+		if (ownsAuthStorage) authStorage.close();
+		throw error;
 	}
 	// Subscribe before any getApiKey() call so startup model probes can't fire a
 	// credential_disabled event past us. An embedder's constructor handler makes the
@@ -3306,7 +3311,9 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					return resolved.model !== undefined && !disabledProviders.has(resolved.model.provider);
 				}),
 			);
-			if (!runtimeResolved && modelRegistry.getDiscoverableProviders().length > 0) {
+			if (!runtimeResolved && authStorage.hasStrictCodexOAuthCredential("openai-codex")) {
+				await modelRegistry.awaitBackgroundRefresh();
+			} else if (!runtimeResolved && modelRegistry.getDiscoverableProviders().length > 0) {
 				await logger.time("resolveModelDiscoveryFallbackNonRuntime", () =>
 					modelRegistry.refresh("online-if-uncached"),
 				);
@@ -3424,6 +3431,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				const usageReservePolicy = cfgRetryUsageReservePolicy.get(settings);
 				const modelFallbackEnabled = cfgRetryModelFallback.get(settings);
 				if (
+					!authStorage.hasStrictCodexOAuthCredential(primary.model.provider) &&
 					((modelFallbackEnabled && (hasUsageFallbackCandidate || usageFallbackTriggered)) ||
 						usageReservePolicy === "fail-closed") &&
 					cfgRetryUsageAwareFallback.get(settings)
@@ -5717,7 +5725,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		}
 
 		const prewarmModel = session.model;
-		if (prewarmModel?.api === "openai-codex-responses") {
+		if (
+			prewarmModel?.api === "openai-codex-responses" &&
+			!authStorage.hasStrictCodexOAuthCredential(prewarmModel.provider)
+		) {
 			// `.api` equality doesn't narrow the generic; the guard makes this cast sound.
 			const codexModel = prewarmModel as Model<"openai-codex-responses">;
 			if (isOpenAICodexWebSocketPreferred(codexModel, { preferWebsockets: session.preferWebsockets })) {

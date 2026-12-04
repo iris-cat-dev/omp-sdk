@@ -218,7 +218,23 @@ export class UsageService implements UsageApi {
 			signal: timeoutSignal,
 		};
 
+		const binding = this.#deps.affinity.strictCodexBinding(request.provider);
+		if (binding) {
+			// Advisory probes must not mint a token or use a row that was removed or rebound while queued.
+			this.#deps.pool.reloadProvider(request.provider);
+			const credential = this.#deps.affinity.strictCodexCredential(request.provider);
+			if (
+				request.credential.type !== "oauth" ||
+				!credential ||
+				credential.expires <= Date.now() ||
+				credential.access !== request.credential.accessToken
+			) {
+				return null;
+			}
+		}
+
 		if (
+			!binding &&
 			request.credential.type === "oauth" &&
 			request.credential.expiresAt !== undefined &&
 			Date.now() + OAUTH_REFRESH_SKEW_MS >= request.credential.expiresAt
@@ -600,6 +616,15 @@ export class UsageService implements UsageApi {
 			const providerImpl = this.providerFor(provider);
 			if (!providerImpl) continue;
 			const baseUrl = options?.baseUrlResolver?.(provider);
+			if (this.#deps.affinity.strictCodexBinding(providerId)) {
+				if (this.#deps.overrides.configKey(providerId) !== undefined) continue;
+				this.#deps.pool.reloadProvider(providerId);
+				const credential = this.#deps.affinity.strictCodexCredential(providerId);
+				if (!credential) continue;
+				const request = oauthUsageRequest(provider, credential, baseUrl);
+				if (!providerImpl.supports || providerImpl.supports(request)) requests.push(request);
+				continue;
+			}
 			let entries = this.#deps.pool.entries(providerId);
 			if (entries.length > 0) {
 				const dedupedEntries = await this.#deps.pool.pruneDuplicates(providerId, entries);

@@ -2306,6 +2306,19 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		}
 
 		switch (command.type) {
+			case "set_desktop_team_account": {
+				if (!desktopPlan || !teamRunner?.desktopTeamLead) {
+					return error(id, command.type, "Only a Desktop Team lead can change its Codex account");
+				}
+				return inputGate.enqueue(async () => {
+					// Do not acknowledge a new binding while startup discovery still uses the previous policy.
+					if (!session.isBusyForSnapshot && !session.hasAdmittedSubmission) {
+						await session.modelRegistry.awaitBackgroundRefresh();
+					}
+					session.setDesktopTeamCodexOAuthCredential(command.credentialId);
+					return success(id, command.type, { credentialId: command.credentialId });
+				});
+			}
 			case "get_plan_state":
 			case "set_plan_mode":
 			case "resolve_plan_review": {

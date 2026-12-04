@@ -87,6 +87,23 @@ export class RateLimits implements LimitsApi {
 				latestRows.map(row => ({ id: row.id, credential: row.credential })),
 			);
 		}
+		const binding = this.#deps.affinity.strictCodexBinding(provider);
+		if (binding) {
+			if (options?.credentialId !== undefined && options.credentialId !== binding.credentialId) return undefined;
+			const index = this.#deps.pool.entries(provider).findIndex(entry => entry.id === binding.credentialId);
+			const target = this.#deps.pool.entries(provider)[index];
+			if (!target || !this.#deps.affinity.matchesStrictCodexBinding(binding, target.id, target.credential)) {
+				return undefined;
+			}
+			if (
+				options?.apiKey !== undefined &&
+				this.#deps.pool.idForBearer(provider, options.apiKey) !== target.id &&
+				!(await this.#credentialMatchesApiKey(target.credential, options.apiKey))
+			) {
+				return undefined;
+			}
+			return { type: "oauth", index, explicit };
+		}
 		if (options?.credentialId !== undefined) {
 			const stored = this.#deps.pool.entries(provider);
 			const index = stored.findIndex(entry => entry.id === options.credentialId);

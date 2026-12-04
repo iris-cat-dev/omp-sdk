@@ -1795,6 +1795,11 @@ class AppendSessionAnnotationResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SetDesktopTeamAccountResult:
+    credential_id: int | None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class LiveConnectResult:
     voice: str
     sdp_answer: str
@@ -3436,6 +3441,13 @@ def parse_append_session_annotation_result(value: object, path: str = "AppendSes
     )
 
 
+def parse_set_desktop_team_account_result(value: object, path: str = "SetDesktopTeamAccountResult") -> SetDesktopTeamAccountResult:
+    payload = expect_object(value, path)
+    return SetDesktopTeamAccountResult(
+        credential_id=required(payload, "credentialId", nullable(decode_int), path),
+    )
+
+
 def parse_live_connect_result(value: object, path: str = "LiveConnectResult") -> LiveConnectResult:
     payload = expect_object(value, path)
     return LiveConnectResult(
@@ -3768,6 +3780,12 @@ class WireClient:
         if desktop_team_role is not None:
             params["desktopTeamRole"] = desktop_team_role
         return required(expect_object(self._command("set_active_tools", params), "set_active_tools"), "toolNames", array(decode_str), "set_active_tools")
+
+    def set_desktop_team_account(self, credential_id: int | None) -> SetDesktopTeamAccountResult:
+        """Change the idle Desktop Team lead's Codex OAuth row, or clear the binding with null."""
+        params: dict[str, object] = {}
+        params["credentialId"] = credential_id
+        return parse_set_desktop_team_account_result(self._command("set_desktop_team_account", params), "set_desktop_team_account")
 
     def set_subagent_subscription(self, level: SubagentSubscriptionLevel) -> SubagentSubscriptionLevel:
         """Select which subagent frames are forwarded."""
@@ -4490,6 +4508,7 @@ __all__ = [
     "SessionState",
     "SessionStats",
     "SessionTree",
+    "SetDesktopTeamAccountResult",
     "SetEditorTextUiRequest",
     "SetStatusUiRequest",
     "SetTitleUiRequest",
@@ -4683,6 +4702,7 @@ __all__ = [
     "parse_session_state",
     "parse_session_stats",
     "parse_session_tree",
+    "parse_set_desktop_team_account_result",
     "parse_set_editor_text_ui_request",
     "parse_set_status_ui_request",
     "parse_set_title_ui_request",

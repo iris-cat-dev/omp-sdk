@@ -7923,6 +7923,27 @@ export class AgentSession implements SettingsScope {
 	#assertIdleForSnapshot(action: string): void {
 		if (this.isBusyForSnapshot) throw new SessionBusyError(action);
 	}
+	/** @internal Idle, host-authorized account changes must also reset cached Codex transport state. */
+	setDesktopTeamCodexOAuthCredential(credentialId: number | null): void {
+		if (
+			this.isBusyForSnapshot ||
+			this.hasAdmittedSubmission ||
+			this.hasPostPromptWork ||
+			this.isSessionTransitioning ||
+			this.queuedMessageCount > 0
+		) {
+			throw new Error("Cannot change the Desktop Team Codex account while the session is active");
+		}
+		if (
+			credentialId !== null &&
+			(this.model?.provider !== "openai-codex" || this.model.api !== "openai-codex-responses")
+		) {
+			throw new Error("Desktop Team Codex account binding requires an active Codex model");
+		}
+		this.#modelRegistry.authStorage.setStrictCodexOAuthCredential(credentialId);
+		if (credentialId !== null) this.#recovery.clearActiveRetryFallback();
+		this.#closeCodexProviderSessionsForHistoryRewrite();
+	}
 
 	get goalRuntime(): GoalRuntime {
 		return this.#goalRuntime;
@@ -8985,6 +9006,8 @@ export class AgentSession implements SettingsScope {
 	/** A new top-level task the user authored: a typed prompt or a user-invoked skill, never injected or delegated. */
 	#isAutoPrewalkTask(message: AgentMessage): boolean {
 		if (this.#agentKind !== "main") return false;
+		if (this.model && this.#modelRegistry.authStorage.hasStrictCodexOAuthCredential(this.model.provider))
+			return false;
 		if (message.role === "user") return !message.synthetic && message.attribution !== "agent";
 		return message.role === "custom" && isUserInvokedSkillPrompt(message);
 	}

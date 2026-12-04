@@ -19,7 +19,7 @@
  * const apiKey = await auth.keys.get("anthropic", sessionId, { modelId });
  */
 import * as logger from "@oh-my-pi/pi-utils/logger";
-import { SessionAffinity, type SessionRestrictions } from "./auth/affinity";
+import { SessionAffinity, type SessionRestrictions, type StrictCodexRouting } from "./auth/affinity";
 import { BlockStoreHealth, CredentialBlocks, credentialBlockScopesForRequest } from "./auth/blocks";
 import { KeyCascade, KeyOverrides } from "./auth/cascade";
 import { CredentialHealth } from "./auth/health";
@@ -90,6 +90,7 @@ export class AuthStorage {
 	readonly #overrides: KeyOverrides;
 	readonly #policies: AccountPolicies;
 	readonly #restrictions: SessionRestrictions = new Map();
+	readonly #strictCodex: StrictCodexRouting = {};
 	#modules: AuthStorageModules;
 
 	constructor(store: AuthCredentialStore, options: AuthStorageOptions = {}) {
@@ -132,6 +133,21 @@ export class AuthStorage {
 	get sessions(): SessionsApi {
 		return this.#modules.sessions;
 	}
+	/** @internal Strict Codex OAuth routing for one trusted Desktop RPC host. */
+	setStrictCodexOAuthCredential(credentialId: number | null): void {
+		this.#modules.sessions.setStrictCodexOAuthCredential(credentialId);
+	}
+
+	/** @internal The local durable row used by this host, including when unavailable. */
+	getStrictCodexOAuthCredentialId(provider: string): number | undefined {
+		return this.#modules.sessions.strictCodexBinding(provider)?.credentialId;
+	}
+
+	/** @internal Whether this host's Codex requests are bound to one durable row. */
+	hasStrictCodexOAuthCredential(provider: string): boolean {
+		return this.getStrictCodexOAuthCredentialId(provider) !== undefined;
+	}
+
 	/** Usage reports, header ingestion, history. */
 	get usage(): UsageApi {
 		return this.#modules.usage;
@@ -217,7 +233,7 @@ export class AuthStorage {
 			override: options.refreshOAuthCredential,
 			overrideMints: options.refreshOAuthCredentialMints,
 		});
-		const affinity = new SessionAffinity(store, pool, overrides, this.#restrictions);
+		const affinity = new SessionAffinity(store, pool, overrides, this.#restrictions, this.#strictCodex);
 		const usage = new UsageService({
 			store,
 			pool,

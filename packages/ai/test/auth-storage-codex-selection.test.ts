@@ -351,6 +351,32 @@ describe("AuthStorage codex oauth ranking", () => {
 		}
 	});
 
+	test("limits catalog and quota probes to the bound row when the SQLite pool changes", async () => {
+		if (!authStorage) throw new Error("test setup failed");
+		const provider = "openai-codex";
+		await authStorage.credentials.set(provider, [
+			{ type: "oauth", ...createCredential("acct-sibling", "sibling@example.com") },
+			{ type: "oauth", ...createCredential("acct-selected", "selected@example.com") },
+		]);
+		const selected = authStorage.credentials
+			.list(provider)
+			.find(row => row.credential.type === "oauth" && row.credential.accountId === "acct-selected");
+		if (!selected) throw new Error("test setup failed: no bound row");
+		authStorage.setStrictCodexOAuthCredential(selected.id);
+		const probes = vi.spyOn(usageProvider, "fetchUsage");
+		expect((await authStorage.oauth.accessAll(provider)).map(row => row.credentialId)).toEqual([selected.id]);
+		await authStorage.usage.reports({ provider });
+		expect(probes.mock.calls.map(([request]) => request.credential.accountId)).toEqual(["acct-selected"]);
+
+		await authStorage.credentials.removeById(provider, selected.id);
+		expect(await authStorage.oauth.accessAll(provider)).toEqual([]);
+		await expect(authStorage.keys.getWithCredential(provider)).rejects.toThrow("is unavailable");
+		expect(probes.mock.calls.map(([request]) => request.credential.accountId)).toEqual(["acct-selected"]);
+
+		authStorage.setStrictCodexOAuthCredential(null);
+		expect(await authStorage.keys.get(provider)).toBe("api-acct-sibling");
+	});
+
 	test("prefers near-reset weekly account over lower-used far-reset account", async () => {
 		if (!authStorage) throw new Error("test setup failed");
 
@@ -910,6 +936,7 @@ describe("AuthStorage codex oauth ranking", () => {
 	test("applies deterministic priority without a usage ranking strategy", async () => {
 		if (!store) throw new Error("test setup failed");
 		authStorage = new AuthStorage(store, {
+			usageProviderResolver: provider => (provider === "openai-codex" ? usageProvider : undefined),
 			rankingStrategyResolver: () => undefined,
 			accountPolicies: [
 				{ provider: "openai-codex", account: { accountId: "acct-preferred" }, priority: 10 },

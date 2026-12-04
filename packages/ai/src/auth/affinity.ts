@@ -5,7 +5,7 @@ import type { AuthCredential, OAuthCredential, SessionRestrictionLease, Sessions
 import type { AuthCredentialStore } from "./store";
 import type { CredentialPool } from "./pool";
 import type { KeyOverrides } from "./cascade";
-import { resolveCredentialIdentityKey } from "./sqlite-credential-store";
+import { resolveCredentialIdentityKey, SqliteAuthCredentialStore } from "./sqlite-credential-store";
 
 /** Prefix for persisted session-to-credential affinity. */
 export const SESSION_STICKY_CACHE_PREFIX = "session:sticky:";
@@ -53,6 +53,19 @@ type SessionRestriction = { readonly allowed: ReadonlySet<string>; readonly leas
  */
 export type SessionRestrictions = Map<string, Map<string, SessionRestriction>>;
 
+const CODEX_PROVIDER = "openai-codex";
+
+interface StrictCodexBinding {
+	readonly credentialId: number;
+	readonly storeEpoch: string;
+	readonly identityKey: string | null;
+}
+
+/** Owned by AuthStorage so replacing its store invalidates rather than drops the binding. */
+export interface StrictCodexRouting {
+	binding?: StrictCodexBinding;
+}
+
 /** Session → credential affinity (pins), persisted in the store cache. */
 export class SessionAffinity implements SessionsApi {
 	/** Tracks the last used credential per provider for a session (used for rate-limit switching). */
@@ -63,17 +76,20 @@ export class SessionAffinity implements SessionsApi {
 	#pool: CredentialPool;
 	#overrides: KeyOverrides;
 	#restrictions: SessionRestrictions;
+	#strictCodex: StrictCodexRouting;
 
 	constructor(
 		store: AuthCredentialStore,
 		pool: CredentialPool,
 		overrides: KeyOverrides,
 		restrictions: SessionRestrictions,
+		strictCodex: StrictCodexRouting,
 	) {
 		this.#store = store;
 		this.#pool = pool;
 		this.#overrides = overrides;
 		this.#restrictions = restrictions;
+		this.#strictCodex = strictCodex;
 	}
 
 	restrict(provider: string, sessionId: string, identityKeys: readonly string[]): SessionRestrictionLease {
@@ -92,9 +108,65 @@ export class SessionAffinity implements SessionsApi {
 		if (sessions.size === 0) this.#restrictions.delete(provider);
 	}
 
+	/** The Node RPC host owns this storage instance, including side-channel requests. */
+	setStrictCodexOAuthCredential(credentialId: number | null): void {
+		if (credentialId === null) {
+			this.#strictCodex.binding = undefined;
+			return;
+		}
+		if (!Number.isSafeInteger(credentialId) || credentialId <= 0) {
+			throw new Error("Invalid Desktop Team Codex credential ID");
+		}
+		if (!(this.#store instanceof SqliteAuthCredentialStore)) {
+			throw new Error("Desktop Team Codex authentication requires the local credential store");
+		}
+		const credential = this.#pool.reloadProvider(CODEX_PROVIDER).find(row => row.id === credentialId)?.credential;
+		if (credential?.type !== "oauth") throw new Error("Assigned Desktop Team Codex OAuth credential is unavailable");
+		const identityKey = resolveCredentialIdentityKey(CODEX_PROVIDER, credential);
+		const previous = this.#strictCodex.binding;
+		if (
+			previous?.credentialId === credentialId &&
+			(previous.storeEpoch !== this.#pool.storeEpoch || previous.identityKey !== identityKey)
+		) {
+			throw new Error("Assigned Desktop Team Codex OAuth credential has changed identity");
+		}
+		this.#strictCodex.binding = { credentialId, storeEpoch: this.#pool.storeEpoch, identityKey };
+	}
+
+	strictCodexBinding(provider: string): StrictCodexBinding | undefined {
+		return provider === CODEX_PROVIDER ? this.#strictCodex.binding : undefined;
+	}
+
+	/** Match both the durable row and its observed identity; indices are not stable across reloads. */
+	matchesStrictCodexBinding(
+		binding: StrictCodexBinding,
+		credentialId: number | undefined,
+		credential: AuthCredential,
+	): boolean {
+		return (
+			this.#strictCodex.binding === binding &&
+			binding.credentialId === credentialId &&
+			binding.storeEpoch === this.#pool.storeEpoch &&
+			credential.type === "oauth" &&
+			resolveCredentialIdentityKey(CODEX_PROVIDER, credential) === binding.identityKey
+		);
+	}
+
+	strictCodexCredential(provider: string): OAuthCredential | undefined {
+		const binding = this.strictCodexBinding(provider);
+		if (!binding) return undefined;
+		const row = this.#pool.entries(provider).find(entry => entry.id === binding.credentialId);
+		return row?.credential.type === "oauth" && this.matchesStrictCodexBinding(binding, row.id, row.credential)
+			? row.credential
+			: undefined;
+	}
+
 	/** True when {@link restrict} limits `sessionId` for `provider`. */
 	isRestricted(provider: string, sessionId: string | undefined): boolean {
-		return sessionId !== undefined && this.#restrictions.get(provider)?.has(sessionId) === true;
+		return (
+			this.strictCodexBinding(provider) !== undefined ||
+			(sessionId !== undefined && this.#restrictions.get(provider)?.has(sessionId) === true)
+		);
 	}
 
 	/**
@@ -102,6 +174,7 @@ export class SessionAffinity implements SessionsApi {
 	 * session, otherwise only an OAuth credential whose identity key is allowed.
 	 */
 	allows(provider: string, sessionId: string | undefined, credential: AuthCredential): boolean {
+		if (this.strictCodexBinding(provider) && this.strictCodexCredential(provider) !== credential) return false;
 		const allowed = sessionId === undefined ? undefined : this.#restrictions.get(provider)?.get(sessionId)?.allowed;
 		if (allowed === undefined) return true;
 		if (credential.type !== "oauth") return false;
@@ -170,6 +243,7 @@ export class SessionAffinity implements SessionsApi {
 		lastUsedAtMs?: number,
 		explicit = false,
 	): void {
+		if (this.strictCodexBinding(provider)) return;
 		if (!sessionId || !this.#permits(provider, sessionId, index)) return;
 		const nowMs = lastUsedAtMs ?? Date.now();
 		const credentialId = this.#pool.entries(provider)[index]?.id;

@@ -106,11 +106,17 @@ export class CredentialHealth implements HealthApi {
 			return { state: "unknown", accounts: [] };
 		}
 
+		const strict = this.#deps.affinity.strictCodexBinding(provider) !== undefined;
+		if (strict) this.#deps.pool.reloadProvider(provider);
 		const stored = this.#deps.pool.entries(provider).map((entry, index) => ({
 			entry,
 			index,
 		}));
-		const oauthPool = stored.filter(({ entry }) => entry.credential.type === "oauth");
+		const oauthPool = stored.filter(
+			({ entry }) =>
+				entry.credential.type === "oauth" &&
+				(!strict || this.#deps.affinity.allows(provider, options.sessionId, entry.credential)),
+		);
 		const apiKeyPool = stored.filter(({ entry }) => entry.credential.type === "api_key");
 		const loginApiKeyPool = apiKeyPool.filter(
 			({ entry }) => entry.credential.type === "api_key" && entry.credential.source === "login",

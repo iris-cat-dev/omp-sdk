@@ -217,6 +217,7 @@ export class KeyCascade implements KeysApi {
 	 */
 	source(provider: string, { env = "dedicated" }: AuthSourceOptions = {}): AuthSource | undefined {
 		if (AIError.isProviderAccessRetired(provider)) return undefined;
+		if (this.#deps.affinity.strictCodexBinding(provider)) return { kind: "oauth", concrete: true };
 		if (this.#deps.overrides.runtimeKey(provider) !== undefined) return { kind: "runtime", concrete: true };
 		if (this.#deps.overrides.configKey(provider) !== undefined) return { kind: "config", concrete: true };
 		const bearing = this.#getAuthBearingCredentials(provider);
@@ -259,6 +260,14 @@ export class KeyCascade implements KeysApi {
 	 */
 	async peek(provider: string, options?: AuthPeekOptions): Promise<string | undefined> {
 		if (AIError.isProviderAccessRetired(provider)) return undefined;
+		if (this.#deps.affinity.strictCodexBinding(provider)) {
+			if (this.#deps.overrides.configKey(provider) !== undefined) return undefined;
+			this.#deps.pool.reloadProvider(provider);
+			const credential = this.#deps.affinity.strictCodexCredential(provider);
+			return credential && (options?.includeExpired || credential.expires > Date.now())
+				? credential.access
+				: undefined;
+		}
 		const runtimeKey = this.#deps.overrides.runtimeKey(provider);
 		if (runtimeKey) {
 			return runtimeKey;
@@ -377,6 +386,7 @@ export class KeyCascade implements KeysApi {
 	/** Warm selection metadata during session startup without choosing or pinning an account. */
 	async prefetchUsage(provider: string, sessionId?: string, options?: AuthApiKeyOptions): Promise<void> {
 		options?.signal?.throwIfAborted();
+		if (this.#deps.affinity.strictCodexBinding(provider)) return;
 		if (this.source(provider)?.kind !== "oauth") return;
 		await this.#deps.selector.prefetchUsage(provider, sessionId, options);
 	}
@@ -388,6 +398,7 @@ export class KeyCascade implements KeysApi {
 		onCredentialId?: (id: number, identity?: OAuthRequestIdentity, oauthAccess?: string) => void,
 	): Promise<string | undefined> {
 		if (AIError.isProviderAccessRetired(provider)) return undefined;
+		const binding = this.#deps.affinity.strictCodexBinding(provider);
 		const restricted = this.#deps.affinity.isRestricted(provider, sessionId);
 		// Runtime override takes highest priority
 		const runtimeKey = restricted ? undefined : this.#deps.overrides.runtimeKey(provider);
@@ -403,7 +414,9 @@ export class KeyCascade implements KeysApi {
 		if (restricted && this.#deps.overrides.configKey(provider) !== undefined) {
 			throw new AIError.MissingApiKeyError(
 				provider,
-				`No API key for provider: ${provider} (session ${sessionId} is restricted to its OAuth account pool, but models.yml configures an apiKey for this provider, and pooled OAuth tokens are never sent past it)`,
+				binding
+					? "The assigned Desktop Team Codex OAuth credential cannot be used with a configured API key for Codex"
+					: `No API key for provider: ${provider} (session ${sessionId} is restricted to its OAuth account pool, but models.yml configures an apiKey for this provider, and pooled OAuth tokens are never sent past it)`,
 			);
 		}
 		const configKey = restricted ? undefined : this.#deps.overrides.configKey(provider);
@@ -436,7 +449,9 @@ export class KeyCascade implements KeysApi {
 			if (oauthRefreshFailure) throw oauthRefreshFailure;
 			throw new AIError.MissingApiKeyError(
 				provider,
-				`No API key for provider: ${provider} (session ${sessionId} is restricted to its OAuth account pool and none of those accounts is available)`,
+				binding
+					? `Assigned Desktop Team Codex OAuth credential #${binding.credentialId} is unavailable`
+					: `No API key for provider: ${provider} (session ${sessionId} is restricted to its OAuth account pool and none of those accounts is available)`,
 			);
 		}
 		const loginApiKeySelection = await this.#deps.selector.selectApiKey(
@@ -561,6 +576,8 @@ export class KeyCascade implements KeysApi {
 	 */
 	describe(provider: string, sessionId?: string): string | undefined {
 		if (AIError.isProviderAccessRetired(provider)) return undefined;
+		const binding = this.#deps.affinity.strictCodexBinding(provider);
+		if (binding) return `Desktop Team · Codex OAuth #${binding.credentialId}`;
 		if (this.#deps.overrides.runtimeKey(provider) !== undefined) {
 			return "runtime override (--api-key)";
 		}

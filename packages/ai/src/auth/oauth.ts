@@ -221,6 +221,7 @@ export class OAuthAccounts implements OAuthApi {
 
 	/** Stored OAuth credentials for `provider` in stable order, paired with their full-list index and row id. */
 	#getStoredOAuthSelections(provider: string): StoredOAuthSelection[] {
+		if (this.#deps.affinity.strictCodexBinding(provider)) this.#deps.pool.reloadProvider(provider);
 		return this.#deps.pool
 			.entries(provider)
 			.map((entry, index) => ({
@@ -228,7 +229,10 @@ export class OAuthAccounts implements OAuthApi {
 				credential: entry.credential,
 				index,
 			}))
-			.filter((entry): entry is StoredOAuthSelection => entry.credential.type === "oauth");
+			.filter(
+				(entry): entry is StoredOAuthSelection =>
+					entry.credential.type === "oauth" && this.#deps.affinity.allows(provider, undefined, entry.credential),
+			);
 	}
 
 	/** Refresh one stored OAuth selection and shape it as an {@link OAuthAccessResolution}. */
@@ -239,9 +243,10 @@ export class OAuthAccounts implements OAuthApi {
 		options: AuthApiKeyOptions | undefined,
 	): Promise<OAuthAccessResolution> {
 		try {
+			const bound = this.#deps.affinity.strictCodexBinding(provider) !== undefined;
 			// tryOAuth refreshes only expired tokens; it resyncs this row from the store after a forced re-mint.
 			let index = selection.index;
-			if (options?.forceRefresh) {
+			if (options?.forceRefresh && !bound) {
 				await this.refresh(selection.credentialId, options.signal, {
 					reuseRecentMint: options.refreshReason === "auth-recovery",
 					reason: options.refreshReason,
@@ -257,7 +262,7 @@ export class OAuthAccounts implements OAuthApi {
 				providerKey,
 				undefined,
 				options,
-				{ checkUsage: false, allowBlocked: true, allowFallback: false },
+				{ checkUsage: false, allowBlocked: !bound, allowFallback: false },
 			);
 			if (!resolved) {
 				return {
@@ -346,7 +351,10 @@ export class OAuthAccounts implements OAuthApi {
 	 * exercise each stored account exactly once.
 	 */
 	async accessAll(provider: string, options?: AuthApiKeyOptions): Promise<OAuthAccessResolution[]> {
-		if (AIError.isProviderAccessRetired(provider) || this.#deps.overrides.has(provider)) {
+		if (
+			AIError.isProviderAccessRetired(provider) ||
+			this.#deps.overrides.suppressesOAuth(provider, this.#deps.affinity.isRestricted(provider, undefined))
+		) {
 			return [];
 		}
 		const providerKey = providerTypeKey(provider, "oauth");
@@ -374,7 +382,10 @@ export class OAuthAccounts implements OAuthApi {
 		credentialId: number,
 		options?: AuthApiKeyOptions,
 	): Promise<OAuthAccessResolution | undefined> {
-		if (AIError.isProviderAccessRetired(provider) || this.#deps.overrides.has(provider)) {
+		if (
+			AIError.isProviderAccessRetired(provider) ||
+			this.#deps.overrides.suppressesOAuth(provider, this.#deps.affinity.isRestricted(provider, undefined))
+		) {
 			return undefined;
 		}
 		const selection = this.#getStoredOAuthSelections(provider).find(

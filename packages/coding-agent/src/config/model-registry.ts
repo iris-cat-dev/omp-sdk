@@ -1386,12 +1386,19 @@ export class ModelRegistry {
 			this.#runtimeProviderOverrides.get(providerId)?.baseUrl ??
 			this.#providerOverrides.get(providerId)?.baseUrl ??
 			(this.#hasFullSnapshot ? this.getProviderBaseUrl(providerId) : undefined);
-		return resolveModelCacheProviderId(providerId, { baseUrl });
+		return this.#accountBoundCacheProviderId(providerId, resolveModelCacheProviderId(providerId, { baseUrl }));
+	}
+
+	#accountBoundCacheProviderId(provider: string, cacheProviderId: string): string {
+		const credentialId = this.authStorage.getStrictCodexOAuthCredentialId(provider);
+		return credentialId === undefined ? cacheProviderId : `${cacheProviderId}:desktop-team:${credentialId}`;
 	}
 
 	#accountDiscoveryScope(provider: string): string | undefined {
 		if (!ACCOUNT_SCOPED_DISCOVERY_PROVIDER_IDS.includes(provider)) return undefined;
 		if (this.#discoverableProviders.some(config => config.provider === provider)) return undefined;
+		const boundId = this.authStorage.getStrictCodexOAuthCredentialId(provider);
+		if (boundId !== undefined) return `desktop-team:${boundId}`;
 		const generation = this.authStorage.credentials.generation;
 		const cached = this.#accountPoolScopes.get(provider);
 		if (cached?.generation === generation) return cached.scope;
@@ -2516,6 +2523,7 @@ export class ModelRegistry {
 					// fallback behind a live OAuth token, which `peek` returns first.
 					const configuredBaseUrl = this.#descriptorBaseUrl("openai-codex");
 					const officialCredential =
+						this.authStorage.hasStrictCodexOAuthCredential("openai-codex") ||
 						accessToken === getEnvApiKey("openai-codex") ||
 						getOAuthCredentialsForProvider(this.authStorage, "openai-codex").some(
 							credential => credential.access === accessToken,
@@ -2619,7 +2627,14 @@ export class ModelRegistry {
 				continue;
 			}
 			const managerOptions = descriptor.createOptions(key, specialKeys[i]);
-			options.push({ ...managerOptions, cacheScope: this.#accountDiscoveryScope(descriptor.providerId) });
+			options.push({
+				...managerOptions,
+				cacheProviderId: this.#accountBoundCacheProviderId(
+					descriptor.providerId,
+					managerOptions.cacheProviderId ?? descriptor.providerId,
+				),
+				cacheScope: this.#accountDiscoveryScope(descriptor.providerId),
+			});
 		}
 
 		// Catalog-only providers have no endpoint manager. Give their bundled

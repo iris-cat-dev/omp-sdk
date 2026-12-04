@@ -5612,6 +5612,18 @@ pub struct SetActiveToolsResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDesktopTeamAccountParams {
+	#[serde(rename = "credentialId", deserialize_with = "Deserialize::deserialize")]
+	pub credential_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDesktopTeamAccountResult {
+	#[serde(rename = "credentialId", deserialize_with = "Deserialize::deserialize")]
+	pub credential_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetHostUriSchemesParams {
 	pub schemes: Vec<HostUriSchemeDefinition>,
 }
@@ -7107,6 +7119,23 @@ impl Command for SetActiveToolsCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<SetActiveToolsResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.tool_names)
+	}
+}
+
+/// Change the idle Desktop Team lead's Codex OAuth row, or clear the binding with null.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SetDesktopTeamAccountCommand {
+	#[serde(rename = "credentialId", deserialize_with = "Deserialize::deserialize")]
+	pub credential_id: Option<i64>,
+}
+
+impl Command for SetDesktopTeamAccountCommand {
+	const NAME: &'static str = "set_desktop_team_account";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = SetDesktopTeamAccountResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<SetDesktopTeamAccountResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

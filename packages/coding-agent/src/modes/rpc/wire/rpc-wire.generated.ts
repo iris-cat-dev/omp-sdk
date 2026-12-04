@@ -1802,6 +1802,14 @@ export interface SetActiveToolsResult {
 	toolNames: string[];
 }
 
+export interface SetDesktopTeamAccountParams {
+	credentialId: number | null;
+}
+
+export interface SetDesktopTeamAccountResult {
+	credentialId: number | null;
+}
+
 export interface SetHostUriSchemesParams {
 	schemes: HostUriSchemeDefinition[];
 }
@@ -2111,6 +2119,7 @@ export interface RpcWireCommands {
 	set_todos: { params: SetTodosParams; result: SetTodosResult };
 	set_host_tools: { params: SetHostToolsParams; result: SetHostToolsResult };
 	set_active_tools: { params: SetActiveToolsParams; result: SetActiveToolsResult };
+	set_desktop_team_account: { params: SetDesktopTeamAccountParams; result: SetDesktopTeamAccountResult };
 	set_host_uri_schemes: { params: SetHostUriSchemesParams; result: SetHostUriSchemesResult };
 	set_subagent_subscription: { params: SetSubagentSubscriptionParams; result: SetSubagentSubscriptionResult };
 	set_event_filter: { params: SetEventFilterParams; result: SetEventFilterResult };
