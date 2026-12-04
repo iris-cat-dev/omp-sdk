@@ -5,6 +5,7 @@ import { generateCursorImage } from "./cursor-images";
 import { generateFactoryDroidImage } from "./factory-droid";
 import { generateGeminiCliImage } from "./google-gemini-cli";
 import { generateGoogleImage } from "./google-generative-ai";
+import { generateCodexImage } from "./openai-codex-images";
 import { generateOpenAIImage } from "./openai-images";
 import { generateHostedImage } from "./openai-hosted";
 import { generateOpenRouterImage } from "./openrouter-images";
@@ -14,6 +15,7 @@ export * from "./cursor-images";
 export * from "./factory-droid";
 export * from "./google-gemini-cli";
 export * from "./google-generative-ai";
+export * from "./openai-codex-images";
 export * from "./openai-hosted";
 export * from "./openai-images";
 export * from "./openrouter-images";
@@ -37,6 +39,8 @@ export async function generateImage(
 	switch (model.api) {
 		case "openai-images":
 			return generateOpenAIImage(model, request, options);
+		case "openai-codex-images":
+			return generateCodexImage(model, request, options);
 		case "openrouter-images":
 			return generateOpenRouterImage(model, request, options);
 		case "cursor-images":

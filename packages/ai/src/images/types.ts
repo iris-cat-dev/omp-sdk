@@ -40,6 +40,6 @@ export interface ImageGenerationOptions {
 	signal?: AbortSignal;
 	/** Chat model that carries a Responses `image_generation` tool call. */
 	carrier?: Model<Api>;
-	/** Stable provider session id, used by the Codex Responses carrier. */
+	/** Stable provider session id, used by the Codex image transports. */
 	sessionId?: string;
 }

@@ -55,6 +55,7 @@ export const RUNNER_APIS = [
 	"openai-decisions",
 	"workers-ai-systemone",
 	"openai-images",
+	"openai-codex-images",
 	"openrouter-images",
 	"cursor-images",
 	"xai-tts",
@@ -72,6 +73,7 @@ export const RUNNER_API_KINDS: Record<Exclude<(typeof RUNNER_APIS)[number], "loc
 	"openai-decisions": "judge",
 	"workers-ai-systemone": "judge",
 	"openai-images": "image",
+	"openai-codex-images": "image",
 	"openrouter-images": "image",
 	"cursor-images": "image",
 	"xai-tts": "tts",
@@ -92,6 +94,7 @@ export function runnerApiKind(api: Api): ModelKind | undefined {
 /** Catalog APIs `generate_image` runs through a pi-ai image client; the hosted Responses pair needs a carrier model. */
 export const IMAGE_GENERATION_APIS = [
 	"openai-images",
+	"openai-codex-images",
 	"openrouter-images",
 	"cursor-images",
 	"google-generative-ai",

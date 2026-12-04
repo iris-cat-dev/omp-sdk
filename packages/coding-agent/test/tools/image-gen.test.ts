@@ -5,6 +5,7 @@ import { type Api, type FetchImpl, type Model } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { factoryDroidRegistry } from "@oh-my-pi/pi-catalog/compat/factory-droid";
 import { buildFactoryDroidModel } from "@oh-my-pi/pi-catalog/discovery";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -505,6 +506,65 @@ describe("imageGenTool catalog routing", () => {
 		collectPaths(result);
 
 		expect(sessionHeaders).toEqual([ctx.sessionManager.getSessionId()]);
+	});
+
+	it.each([
+		{ id: "gpt-image-2.6-sunburst", edit: false },
+		{ id: "gpt-image-2.6-flare", edit: true },
+	])("runs $id on the native Codex Images endpoint without a chat carrier", async ({ id, edit }) => {
+		const image = getBundledModel("openai-codex", id);
+		if (!image) throw new Error(`Missing built-in Codex image model: ${id}`);
+		const reference = `data:image/png;base64,${PNG_DATA}`;
+		const endpoint = `https://chatgpt.com/backend-api/codex/images/${edit ? "edits" : "generations"}`;
+		const ctx = createContext({
+			models: [image],
+			settings: Settings.isolated(),
+			fetch: async (url, init) => {
+				expect(String(url)).toBe(endpoint);
+				const body = JSON.parse(String(init?.body));
+				expect(body.model).toBe(id);
+				expect(body.images).toEqual(edit ? [{ image_url: reference }] : undefined);
+				return imageResponse();
+			},
+		});
+		const result = await imageGenTool.execute(
+			"codex-native-image",
+			{
+				subject: "a lighthouse",
+				model: `openai-codex/${id}`,
+				...(edit ? { input: [{ data: reference }] } : {}),
+			},
+			undefined,
+			ctx,
+		);
+		collectPaths(result);
+		expect(result.details?.model).toBe(id);
+		expect(result.details?.images).toEqual([{ data: PNG_DATA, mimeType: "image/png" }]);
+	});
+
+	it("does not substitute the hosted model when a selected Codex Images endpoint is unavailable", async () => {
+		const id = "gpt-image-2.6-sunburst";
+		const image = getBundledModel("openai-codex", id);
+		if (!image) throw new Error(`Missing built-in Codex image model: ${id}`);
+		const hosted = getBundledModel("openai-codex", "gpt-image-2");
+		const carrier = catalogModel("openai-codex", "gpt-5.5", "openai-codex-responses", "chat");
+		const endpoints: string[] = [];
+		const ctx = createContext({
+			models: [image, hosted, carrier],
+			settings: Settings.isolated(),
+			fetch: async url => {
+				endpoints.push(String(url));
+				return Response.json({ error: { message: "Images endpoint unavailable" } }, { status: 404 });
+			},
+		});
+		const result = imageGenTool.execute(
+			"codex-native-unavailable",
+			{ subject: "a lighthouse", model: `openai-codex/${id}` },
+			undefined,
+			ctx,
+		);
+		await expect(result).rejects.toMatchObject({ errors: [{ status: 404 }] });
+		expect(endpoints).toEqual(["https://chatgpt.com/backend-api/codex/images/generations"]);
 	});
 
 	it("omits the image tool model for Codex hosted image requests", async () => {

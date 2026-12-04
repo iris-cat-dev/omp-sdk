@@ -29,13 +29,23 @@ The custom tool is registered only when `generate_image.enabled=true` (default `
 | `input`        | `Array<{ path?: string; data?: string; mime_type?: string }>`   |       No | Input images by local path or inline base64 data.                                                                                                                               |
 | `model`        | `string`                                                        |       No | Image-model selector for this request, for example `openrouter/google/gemini-3-pro-image` or `xai/grok-imagine-image`. When omitted, the configured `image` role chain is used. |
 
+### Pin a GPT Image 2.6 model with a ChatGPT subscription
+
+Sign in with `omp login openai-codex`. Pass the full selector in `model`, for example:
+
+```json
+{"subject":"A lighthouse at dusk","model":"openai-codex/gpt-image-2.6-sunburst"}
+```
+
+Use `openai-codex/gpt-image-2.6-flare` for Flare, or set `modelRoles.image` to either selector to prefer it for the image role. Both generate and edit over the native Codex Images API, using the connected subscription without a separate API key or chat carrier. Availability depends on the account. An explicitly selected 2.6 model is not substituted with the hosted image model if the native request fails.
+
 ## Outputs
 
 - Success with image data:
    - `content[0].type = "text"`
    - `content[0].text` summarizes provider/model and saved image paths, with each image's reported size/quality when the provider returns them.
    - `details = { provider, model, imageCount, imagePaths, images, responseText?, usage? }`; each image includes base64 `data` and `mimeType`.
-   - `model` is the image model the provider reports having run when it echoes one (hosted OpenAI transports), otherwise the selected catalog model id. When they differ, the text shows both, e.g. `Model: gpt-image-2-codex (catalog entry openai-codex/gpt-image-2)`. Each `images[]` entry may carry the provider-reported `size` and `quality`.
+   - `model` is the image model the provider reports having run when it echoes one, otherwise the selected catalog model id. When they differ, the text shows both, e.g. `Model: gpt-image-2-codex (catalog entry openai-codex/gpt-image-2)`. Each `images[]` entry may carry the provider-reported `size` and `quality`.
 - Model responses with no image data return `No image data returned.`, `imageCount: 0`, empty `imagePaths` / `images`, and any response text/usage available. No image content blocks are returned; open the saved paths with `read`.
 
 ## Flow
@@ -46,11 +56,12 @@ The custom tool is registered only when `generate_image.enabled=true` (default `
 4. Input images are resolved once, after the first usable model is found. A `path` is resolved relative to session cwd, checked to be a regular file, size-checked, and content-sniffed. Inline `data` may be raw base64 (requiring `mime_type`) or a `data:<mime>;base64,...` URL.
 5. The selected catalog model's `api` determines the transport:
    - `openai-images`: OpenAI-compatible `/images/generations` and `/images/edits` requests, including xAI/xAI OAuth and DeepInfra. OpenAI edits use multipart image uploads; other providers use JSON references. A `404` from the edit endpoint retries the generation endpoint with the edit payload.
+   - `openai-codex-images`: Native Codex `/codex/images/generations` and `/codex/images/edits`. The selected model is sent at the top level, and edits send inline JSON image references. Errors do not switch the request to the hosted Responses transport.
    - `openrouter-images`: OpenRouter's native `/images` endpoint, not chat completions. The catalog's request model id is sent directly, for example `google/gemini-3-pro-image` for selector `openrouter/google/gemini-3-pro-image`.
    - `google-generative-ai`: Gemini `:generateContent` with `responseModalities: ["IMAGE"]`.
    - `google-gemini-cli`: Cloud Code Assist SSE for an image model available to the Gemini CLI account.
    - `openai-responses`: OpenAI hosted Responses image generation.
-   - `openai-codex-responses`: ChatGPT/Codex hosted Responses image generation through a connected subscription.
+   - `openai-codex-responses`: Legacy hosted ChatGPT/Codex image generation through a connected subscription. The backend chooses the model.
    - `cursor-images`: `cursor/managed-image` runs the native `GenerateImage` tool in a single isolated Cursor Agent turn through a connected account. Reads are restricted to the supplied references; the tool cannot run commands or access the caller's workspace. Only a completed native tool result produces an image.
    - `factory-droid-agent`: Factory Droid image models through Factory's proxy with the same client identity as chat. GPT Image models use Factory's `/images/generations`, or `/images/edits` with the reference images inline as JSON; Gemini 3 Pro Image uses Factory's Gemini route with `responseModalities: ["TEXT", "IMAGE"]` and Factory's generate or edit instruction.
 6. Hosted Responses transports use a model with the catalog's `hostedImage` capability as carrier. A selected hosted-capable model carries its own request; otherwise the active model is preferred only when it has that capability and the same provider, then the available same-provider carrier with the lowest input cost. For an `openai-responses` image-kind entry, the image tool names the selected image model. For Codex, or a chat model carrying its own image request, the host chooses the image model. The request always selects `image_generation` and requests WebP; a resolved size is sent for both hosted transports.

@@ -16,6 +16,7 @@
 - Added optional host-assigned user-message identities for correlating submissions with native records.
 - Added image-input rejection classification that distinguishes invalid images and explicit media budgets from authentication, model-capability, and service failures.
 - Added local Codex CLI refresh-token import to AuthStorage for headless hosts, with normal workspace identity, credential deduplication, and token rotation.
+- Added direct Codex subscription image generation and editing with `openai-codex/gpt-image-2.6-sunburst` and `openai-codex/gpt-image-2.6-flare`, without a Responses carrier or fallback.
 
 ### Changed
 

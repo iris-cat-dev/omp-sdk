@@ -37,9 +37,23 @@ provider "openai-codex" {
 			limits
 			supports-tools #false
 		}
+		model "gpt-image-2.6-sunburst" name="GPT Image 2.6 Sunburst" api="openai-codex-images" {
+			reasoning #false
+			input "text" "image"
+			cost input=0 output=0 cache-read=0 cache-write=0
+			limits
+			supports-tools #false
+		}
+		model "gpt-image-2.6-flare" name="GPT Image 2.6 Flare" api="openai-codex-images" {
+			reasoning #false
+			input "text" "image"
+			cost input=0 output=0 cache-read=0 cache-write=0
+			limits
+			supports-tools #false
+		}
 	}
 
-	models "gpt-image-2" {
+	models "gpt-image-2" "gpt-image-2.6-sunburst" "gpt-image-2.6-flare" {
 		kind "image"
 	}
 

@@ -1,7 +1,7 @@
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import { classifyGatewayError } from "../../error/gateway";
-import { generateImage } from "../../images";
+import { generateImage, isImageGenerationApi } from "../../images";
 import { validateImageInput } from "../../images/shared";
 import * as imagesServer from "../../providers/images-server";
 import { deterministicUuid } from "../../utils/deterministic-id";
@@ -14,17 +14,6 @@ import {
 	resolveGatewayApiKey,
 } from "../dispatch";
 import { gatewayResponseHeaders, json, resolveClientIdentity } from "../http";
-
-function isGatewayImageApi(api: string): boolean {
-	return (
-		api === "openai-images" ||
-		api === "openrouter-images" ||
-		api === "cursor-images" ||
-		api === "google-generative-ai" ||
-		api === "google-gemini-cli" ||
-		api === "factory-droid-agent"
-	);
-}
 
 async function handleImages(
 	bootOpts: AuthGatewayRouteOptions,
@@ -70,7 +59,7 @@ async function handleImages(
 			`Model ${parsed.modelId} requires a hosted image carrier, which the auth gateway cannot resolve`,
 		);
 	}
-	if (!isGatewayImageApi(model.api)) {
+	if (!isImageGenerationApi(model.api)) {
 		return imagesServer.formatError(
 			400,
 			"invalid_request_error",
