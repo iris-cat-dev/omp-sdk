@@ -40,6 +40,7 @@ import { openSandboxImageSettings } from "./sandbox-image-settings";
 export * from "./modes/rpc/rpc-mode";
 export const NODE_RPC_SANDBOX_VERSION = 3;
 export const NODE_RPC_DESKTOP_TEAM_WORKER_VERSION = 1;
+export const NODE_RPC_DESKTOP_TEAM_ACCOUNT_VERSION = 1;
 export { openSandboxFs, type SandboxFs } from "./sandbox-fs";
 
 initializeNodeSdk(import.meta.url);
@@ -66,6 +67,8 @@ export interface NodeRpcHostOptions {
 	desktopPlanMode?: boolean;
 	/** Trusted Desktop worker startup only; never a CLI option. */
 	desktopTeamWorker?: DesktopTeamWorkerOptions;
+	/** Trusted Desktop Team startup; local SQLite OAuth row ID, not an account ordinal. */
+	desktopTeamAccountId?: number;
 	/** Trusted Desktop local-model provider adapter, never a model extension. */
 	modelBridgeExtension?: string;
 	/** Trusted Desktop native image settings adapter; no model extension APIs. */
@@ -118,6 +121,18 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 	) {
 		throw new Error("Invalid Desktop Team Worker startup options");
 	}
+	const desktopTeamAccountId = options.desktopTeamAccountId;
+	if (
+		desktopTeamAccountId !== undefined &&
+		(!Number.isSafeInteger(desktopTeamAccountId) ||
+			desktopTeamAccountId <= 0 ||
+			options.sandbox ||
+			options.noSession ||
+			options.protocolMode !== "rpc-ui" ||
+			(!teamWorker && !options.desktopPlanMode))
+	) {
+		throw new Error("Invalid Desktop Team Codex account startup options");
+	}
 	const proxyController = new ProxyPolicyController(options.proxyPolicy);
 	setDefaultProxyPolicyController(proxyController);
 	const parsed = parseArgs([
@@ -135,6 +150,15 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 	}
 	if (teamWorker && (parsed.noSession || parsed.noUi)) {
 		throw new Error("Desktop Team Workers require saved sessions with host dialogs");
+	}
+	if (desktopTeamAccountId !== undefined && (parsed.noSession || parsed.noUi)) {
+		throw new Error("Desktop Team Codex account binding requires saved sessions with host dialogs");
+	}
+	const modelPattern = parsed.provider && parsed.model ? `${parsed.provider}/${parsed.model}` : parsed.model;
+	const boundModelId =
+		desktopTeamAccountId === undefined ? undefined : modelPattern?.match(/^openai-codex[/:]([^,]+)$/u)?.[1];
+	if (desktopTeamAccountId !== undefined && !boundModelId) {
+		throw new Error("Desktop Team Codex account binding requires an explicit Codex model");
 	}
 	for (const [key, value] of Object.entries(parsed)) {
 		if (value !== undefined && value !== false && !supportedParsedOptions[key]) {
@@ -272,6 +296,9 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 					}
 				: teamWorker
 					? async registry => {
+							if (desktopTeamAccountId !== undefined) {
+								registry.authStorage.setStrictCodexOAuthCredential(desktopTeamAccountId);
+							}
 							// Team Workers disable extension discovery so untrusted workspace extensions, custom tools,
 							// and hooks cannot bypass read-only or approval gates. Still register user-level extension
 							// model providers (e.g. ~/.omp/agent/extensions/*.js) into ModelRegistry only.
@@ -288,14 +315,16 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 								}),
 							);
 						}
-					: undefined,
+					: desktopTeamAccountId !== undefined
+						? async registry => registry.authStorage.setStrictCodexOAuthCredential(desktopTeamAccountId)
+						: undefined,
 		cwd: options.cwd,
 		agentDir,
 		settings,
 		sessionManager,
 		autoTitle: !teamWorker && options.autoTitle === true,
 		serviceOwnerId: process.env.OMP_DESKTOP_SERVICE_OWNER || undefined,
-		modelPattern: parsed.provider && parsed.model ? `${parsed.provider}/${parsed.model}` : parsed.model,
+		modelPattern,
 		thinkingLevel: parsed.thinking,
 		systemPrompt: options.sandbox ? options.systemPrompt : (options.systemPrompt ?? parsed.systemPrompt),
 		appendSystemPrompt: parsed.appendSystemPrompt,
@@ -346,11 +375,20 @@ export async function startNodeRpcHost(options: NodeRpcHostOptions): Promise<nev
 			`Node SDK extensions failed: ${result.extensionsResult.errors.map(error => `${error.path}: ${error.error}`).join("; ")}`,
 		);
 	}
-	if (teamWorker) {
+	if (teamWorker || boundModelId !== undefined) {
 		const model = result.session.model;
-		if (!model || `${model.provider}/${model.id}` !== options.model) {
+		if (
+			!model ||
+			(boundModelId !== undefined
+				? model.provider !== "openai-codex" || model.id !== boundModelId || model.api !== "openai-codex-responses"
+				: `${model.provider}/${model.id}` !== options.model)
+		) {
 			await result.session.dispose();
-			throw new Error("The assigned Desktop Team Worker model is unavailable");
+			throw new Error(
+				boundModelId !== undefined
+					? "The assigned Desktop Team Codex model is unavailable"
+					: "The assigned Desktop Team Worker model is unavailable",
+			);
 		}
 	}
 	const daemonPresence = options.sandbox ? undefined : await registerDaemonProjectPresence(options.cwd);

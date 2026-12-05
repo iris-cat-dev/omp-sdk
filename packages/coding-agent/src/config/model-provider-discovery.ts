@@ -166,12 +166,17 @@ export async function resolveOAuthDiscoveryAccounts(
 	resolvedAccessToken: string,
 ): Promise<OAuthAccess[] | null> {
 	const accesses = await authStorage.oauth.accessAll(provider);
+	// A lost or blocked Team binding is not permission to reuse the preflight token.
+	if (authStorage.hasStrictCodexOAuthCredential(provider) && accesses.length === 0) return null;
 	const accounts: OAuthAccess[] = [];
 	for (const access of accesses) {
 		if (!access.ok) return null;
 		accounts.push(access);
 	}
-	if (!accounts.some(account => account.accessToken === resolvedAccessToken)) {
+	if (
+		!authStorage.hasStrictCodexOAuthCredential(provider) &&
+		!accounts.some(account => account.accessToken === resolvedAccessToken)
+	) {
 		const matchingCredential = getOAuthCredentialsForProvider(authStorage, provider).find(
 			credential => credential.access === resolvedAccessToken,
 		);

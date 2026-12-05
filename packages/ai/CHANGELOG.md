@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- Desktop Team Codex bindings constrain credential refreshes, model discovery, and usage probes to one local SQLite OAuth row; removing or disabling the row fails the bound request instead of unlocking sibling or API-key selection.
 - Vertex API-key requests honor configured projects and explicit locations while preserving the project-less Express route.
 - Official Gemini API and project-scoped Vertex can resume Gemini 4 Long Decode streams within one assistant turn and aggregate usage across segments.
 - Gemini 4 on OpenRouter and Neon folds tool results and a following queued user message into one wire turn without changing saved history.

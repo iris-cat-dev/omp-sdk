@@ -351,6 +351,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "set_desktop_team_account",
+				"doc": "Change the idle Desktop Team lead's Codex OAuth row, or clear the binding with null.",
+				"params": "SetDesktopTeamAccountParams",
+				"result": "SetDesktopTeamAccountResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "set_host_uri_schemes",
 				"doc": "Replace the host-owned URI schemes.",
 				"params": "SetHostUriSchemesParams",
@@ -7096,6 +7107,44 @@
 			},
 			"required": [
 				"toolNames"
+			]
+		},
+		"SetDesktopTeamAccountParams": {
+			"type": "object",
+			"properties": {
+				"credentialId": {
+					"anyOf": [
+						{
+							"type": "integer",
+							"exclusiveMinimum": 0
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"credentialId"
+			]
+		},
+		"SetDesktopTeamAccountResult": {
+			"type": "object",
+			"properties": {
+				"credentialId": {
+					"anyOf": [
+						{
+							"type": "integer",
+							"exclusiveMinimum": 0
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"credentialId"
 			]
 		},
 		"SetHostUriSchemesParams": {

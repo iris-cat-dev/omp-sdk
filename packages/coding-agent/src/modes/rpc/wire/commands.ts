@@ -215,6 +215,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		unwrap: "toolNames",
 	},
 	{
+		name: "set_desktop_team_account",
+		doc: "Change the idle Desktop Team lead's Codex OAuth row, or clear the binding with null.",
+		params: { credentialId: "number.integer > 0 | null" },
+		result: { credentialId: "number.integer > 0 | null" },
+	},
+	{
 		name: "set_host_uri_schemes",
 		doc: "Replace the host-owned URI schemes.",
 		params: { schemes: "HostUriSchemeDefinition[]" },

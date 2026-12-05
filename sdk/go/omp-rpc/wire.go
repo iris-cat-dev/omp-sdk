@@ -7898,6 +7898,25 @@ func (v *SetActiveToolsResult) decodeFrom(raw map[string]json.RawMessage) error 
 	return nil
 }
 
+type SetDesktopTeamAccountResult struct {
+	CredentialID *int64 `json:"credentialId"`
+}
+
+func (v *SetDesktopTeamAccountResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SetDesktopTeamAccountResult", v.decodeFrom)
+}
+
+func (v *SetDesktopTeamAccountResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SetDesktopTeamAccountResult
+	d := fieldDecoder{raw: raw, owner: "SetDesktopTeamAccountResult"}
+	d.nullable("credentialId", &out.CredentialID)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SetHostUriSchemesResult struct {
 	Schemes []string `json:"schemes"`
 }
@@ -8747,6 +8766,18 @@ func (v *SetActiveToolsCommandDesktopTeamRole) UnmarshalJSON(data []byte) error 
 		return nil
 	}
 	return unknownValue("SetActiveToolsCommandDesktopTeamRole", s)
+}
+
+// SetDesktopTeamAccountCommand holds the parameters of "set_desktop_team_account".
+type SetDesktopTeamAccountCommand struct {
+	CredentialID *int64 `json:"credentialId"`
+}
+
+// SetDesktopTeamAccount sends "set_desktop_team_account": Change the idle Desktop Team lead's Codex OAuth row, or clear the binding with null.
+func (c Commands) SetDesktopTeamAccount(ctx context.Context, p SetDesktopTeamAccountCommand) (SetDesktopTeamAccountResult, error) {
+	var out SetDesktopTeamAccountResult
+	err := c.call(ctx, "set_desktop_team_account", p, 0, &out)
+	return out, err
 }
 
 // SetHostURISchemesCommand holds the parameters of "set_host_uri_schemes".

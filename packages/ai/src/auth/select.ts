@@ -590,6 +590,26 @@ export class CredentialSelector {
 		options: AuthApiKeyOptions | undefined,
 		sessionBasis: SessionCredential | undefined,
 	): Promise<OAuthResolutionResult | undefined> {
+		const binding = this.#deps.affinity.strictCodexBinding(provider);
+		if (binding) {
+			options?.signal?.throwIfAborted();
+			this.#reloadProviderRows(provider);
+			const rows = this.#deps.pool.entries(provider);
+			const index = rows.findIndex(row => row.id === binding.credentialId);
+			const credential = rows[index]?.credential;
+			if (credential?.type !== "oauth" || !this.#deps.affinity.allows(provider, sessionId, credential)) {
+				return undefined;
+			}
+			const providerKey = providerTypeKey(provider, "oauth");
+			const strategy = this.#deps.strategies(provider);
+			const context = { modelId: options?.modelId };
+			return this.tryOAuth(provider, { credential, index }, providerKey, sessionId, options, {
+				checkUsage: false,
+				allowBlocked: false,
+				allowFallback: false,
+				blockScopes: credentialBlockScopesForRequest(provider, strategy, context, strategy?.blockScope?.(context)),
+			});
+		}
 		await this.#deps.pool.adoptExternalChanges();
 		const stored = this.#deps.pool
 			.credentials(provider)
@@ -1119,6 +1139,7 @@ export class CredentialSelector {
 			blockScopes,
 			allowFallback = true,
 		} = usageOptions;
+		const binding = this.#deps.affinity.strictCodexBinding(provider);
 		if (
 			!allowBlocked &&
 			this.#deps.blocks.isBlocked(provider, providerKey, selection.index, blockScopes ?? blockScope)
@@ -1134,8 +1155,14 @@ export class CredentialSelector {
 		// usage/refresh awaits below can shift positional indices, so every later
 		// refresh / persist / CAS-disable addresses the row by this stable id.
 		const credentialId = this.#deps.pool.entries(provider)[selection.index]?.id;
+		if (binding && !this.#deps.affinity.matchesStrictCodexBinding(binding, credentialId, selection.credential)) {
+			return undefined;
+		}
 
-		const planGate = providedPlanGate ?? this.#deps.strategies(provider)?.planGate?.({ modelId: options?.modelId });
+		// Explicit Desktop assignment lets the selected account's server decide model access.
+		const planGate = binding
+			? undefined
+			: (providedPlanGate ?? this.#deps.strategies(provider)?.planGate?.({ modelId: options?.modelId }));
 		const hasPlanRequirement = planGate !== undefined;
 		const applyPlanFilter = enforcePlanRequirement ?? hasPlanRequirement;
 		let usage: UsageReport | null = null;
@@ -1176,7 +1203,18 @@ export class CredentialSelector {
 			// Refresh through the broker-aware single-flight before deriving a key:
 			// a broker returns new token fields, not all the provider's routing metadata.
 			const current = selection.credential;
-			const tokens = await this.#deps.refresher.refresh(provider, current, credentialId, options?.signal);
+			const force = binding !== undefined && options?.forceRefresh === true;
+			const tokens = await this.#deps.refresher.refresh(
+				provider,
+				force ? { ...current, expires: 0 } : current,
+				credentialId,
+				options?.signal,
+				force ? options?.refreshReason : undefined,
+				force ? options?.rejectedAccessToken : undefined,
+				binding
+					? candidate => this.#deps.affinity.matchesStrictCodexBinding(binding, credentialId, candidate)
+					: undefined,
+			);
 			const refreshed = tokens === current ? current : mergeRefreshedCredential(current, tokens);
 			const customProvider = getOAuthProvider(provider);
 			const result = customProvider
@@ -1187,9 +1225,22 @@ export class CredentialSelector {
 				: await getOAuthApiKey(provider as OAuthProvider, { [provider]: refreshed });
 			if (!result) return undefined;
 			const updated =
-				result.newCredentials === refreshed
-					? refreshed
-					: mergeRefreshedCredential(current, result.newCredentials);
+				result.newCredentials === refreshed ? refreshed : mergeRefreshedCredential(current, result.newCredentials);
+			if (binding) {
+				// Do not publish a stale result after removal, identity replacement, or a host rebind.
+				const active = this.#reloadProviderRows(provider).find(row => row.id === binding.credentialId);
+				if (
+					!result.apiKey.trim() ||
+					!updated.access.trim() ||
+					!active ||
+					!this.#deps.affinity.matchesStrictCodexBinding(binding, credentialId, updated) ||
+					active.credential.type !== "oauth" ||
+					active.credential.access !== updated.access ||
+					!this.#deps.affinity.matchesStrictCodexBinding(binding, active.id, active.credential)
+				) {
+					return undefined;
+				}
+			}
 			if (credentialId !== undefined) {
 				const idx = this.#deps.pool.replaceById(provider, credentialId, updated);
 				if (idx !== -1) selection.index = idx;

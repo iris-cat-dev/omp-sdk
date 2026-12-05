@@ -1983,6 +1983,9 @@ export class TurnRecovery {
 		currentModel: Model | null | undefined = this.#host.model(),
 		options?: { wrapAround?: boolean },
 	): RetryFallbackSelector[] {
+		if (currentModel && this.#host.modelRegistry.authStorage.hasStrictCodexOAuthCredential(currentModel.provider)) {
+			return [];
+		}
 		return findRetryFallbackCandidates(
 			this.#getRetryFallbackResolutionContext(),
 			role,
@@ -1996,6 +1999,7 @@ export class TurnRecovery {
 		if (!cfgRetryUsageAwareFallback.get(this.#host.settings)) return false;
 		const currentModel = this.#host.model();
 		if (!currentModel) return false;
+		if (this.#host.modelRegistry.authStorage.hasStrictCodexOAuthCredential(currentModel.provider)) return false;
 		const sessionId = this.#host.sessionManager.getSessionId();
 		const currentSelector = formatRetryFallbackSelector(currentModel, this.#host.thinkingLevel());
 		let health: ModelUsageHealth;
@@ -2194,6 +2198,10 @@ export class TurnRecovery {
 		currentSelector: string,
 		options?: { pinFallback?: boolean; apiKey?: string; signal?: AbortSignal; reason?: string },
 	): Promise<boolean> {
+		const activeModel = this.#host.model();
+		if (activeModel && this.#host.modelRegistry.authStorage.hasStrictCodexOAuthCredential(activeModel.provider)) {
+			return false;
+		}
 		const resolved = resolveModelOverride([selector.raw], this.#host.modelRegistry, this.#host.settings);
 		const candidate = resolved.model ?? this.#host.modelRegistry.find(selector.provider, selector.id);
 		if (!candidate) {
@@ -2567,6 +2575,7 @@ export class TurnRecovery {
 
 		const currentModel = this.#host.model();
 		if (!currentModel) return false;
+		if (this.#host.modelRegistry.authStorage.hasStrictCodexOAuthCredential(currentModel.provider)) return false;
 		const currentSelector = formatRetryFallbackSelector(currentModel, this.#host.thinkingLevel());
 		if (currentSelector === originalSelector.raw) {
 			if (!this.isRetryFallbackSelectorSuppressed(originalSelector)) {

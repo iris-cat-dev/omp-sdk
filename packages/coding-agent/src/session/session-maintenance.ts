@@ -3648,6 +3648,7 @@ export class SessionMaintenance {
 		if (!cfgContextPromotionEnabled.get(this.#host.settings)) return false;
 		const currentModel = this.#model;
 		if (!currentModel) return false;
+		if (this.#host.modelRegistry.authStorage.hasStrictCodexOAuthCredential(currentModel.provider)) return false;
 		const contextWindow = currentModel.contextWindow ?? 0;
 		if (contextWindow <= 0) return false;
 		const targetModel = await this.resolveContextPromotionTarget(currentModel, contextWindow);
@@ -3701,6 +3702,9 @@ export class SessionMaintenance {
 		// Shared catalog rows carry the registry's extended-window opt-ins; judge
 		// and compact with the window this session's settings select.
 		const registry = this.#host.modelRegistry;
+		if (preferredModel && registry.authStorage.hasStrictCodexOAuthCredential(preferredModel.provider)) {
+			return !filter || filter(preferredModel) ? [preferredModel] : [];
+		}
 		const settings = this.#host.settings;
 		availableModels = availableModels.map(model => registry.fitContextWindow(model, settings));
 		const candidates: Model[] = [];

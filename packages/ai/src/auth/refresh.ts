@@ -902,14 +902,17 @@ export class OAuthRefresher {
 		signal?: AbortSignal,
 		reason?: OAuthRefreshReason,
 		rejectedAccess?: string,
+		accept?: (credential: OAuthCredential) => boolean,
 	): Promise<OAuthCredentials> {
 		const authRecovery = reason === "auth-recovery";
 		if (authRecovery && credentialId !== undefined && !this.#oauthCredentialRefreshInFlight.has(credentialId)) {
 			const recent = this.#recentMint(credentialId);
 			// A token the provider has just rejected is not a usable recent mint.
-			if (recent && recent.credential.access !== rejectedAccess) return recent.credential;
+			if (recent && recent.credential.access !== rejectedAccess && (!accept || accept(recent.credential))) {
+				return recent.credential;
+			}
 		}
-		return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess);
+		return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess, accept);
 	}
 
 	/** Refresh without recent-mint reuse; still shares the per-credential in-flight request. */
@@ -920,6 +923,7 @@ export class OAuthRefresher {
 		signal?: AbortSignal,
 		reason?: OAuthRefreshReason,
 		rejectedAccess?: string,
+		accept?: (credential: OAuthCredential) => boolean,
 	): Promise<OAuthCredentials> {
 		credential = normalizeOAuthCredentialExpiry(provider, credential);
 		if (credentialId !== undefined) {
@@ -929,7 +933,7 @@ export class OAuthRefresher {
 				// A refresh started for another request may adopt the very token this
 				// request was refused with; refresh again instead of returning it.
 				if (rejectedAccess === undefined || joined.access !== rejectedAccess) return joined;
-				return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess);
+				return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess, accept);
 			}
 		}
 		if (Date.now() + OAUTH_REFRESH_SKEW_MS < credential.expires) return credential;
@@ -948,6 +952,7 @@ export class OAuthRefresher {
 			signal,
 			reason,
 			rejectedAccess,
+			accept,
 		)
 			.then(refreshed => {
 				// A delegated refresh may have returned a broker-cached token rather
@@ -971,6 +976,7 @@ export class OAuthRefresher {
 		signal?: AbortSignal,
 		reason?: OAuthRefreshReason,
 		rejectedAccess?: string,
+		accept?: (credential: OAuthCredential) => boolean,
 	): Promise<OAuthCredentials> {
 		if (credentialId !== undefined && hasRefreshLeases(this.#deps.store)) {
 			const forceRefresh = credential.expires === 0;
@@ -979,7 +985,7 @@ export class OAuthRefresher {
 				// A forced refresh still names the tokens it wants replaced: when the
 				// row already holds newer ones, another process refreshed first.
 				observedCredential: credential,
-				credentialFromRow: row => row,
+				credentialFromRow: row => (!accept || accept(row) ? row : undefined),
 				forceRefresh,
 				rejectedAccess: reason === "auth-recovery" ? rejectedAccess : undefined,
 				signal,
