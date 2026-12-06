@@ -2393,6 +2393,61 @@ describe("AgentSession retry delay cap", () => {
 		expect(last.content).toContainEqual({ type: "text", text: "recovered after sibling account" });
 	});
 
+	it.each([
+		{ code: "model_not_found", maxRetries: 10, recovers: false, expectedRequests: 3 },
+		{ code: "model_not_found", maxRetries: 10, recovers: true, expectedRequests: 3 },
+		{ code: "model_not_found", maxRetries: 1, recovers: false, expectedRequests: 2 },
+		{ code: "invalid_request_error", maxRetries: 10, recovers: false, expectedRequests: 1 },
+	])("bounds Codex $code retries (budget=$maxRetries, recovers=$recovers)", async row => {
+		const { code, maxRetries, recovers, expectedRequests } = row;
+		const model = getBundledModel("openai-codex", "gpt-5.6-sol");
+		if (!model) throw new Error("Expected a bundled Codex model");
+		const errorMessage = `Codex error event: The '${model.id}' model is not supported when using Codex with a ChatGPT account. (code=${code})`;
+		let requests = 0;
+		const mock = createMockModel({
+			id: model.id,
+			provider: model.provider,
+			handler: () => {
+				requests++;
+				return recovers && requests === 3
+					? { stopReason: "stop", content: ["recovered"] }
+					: { stopReason: "error", errorMessage };
+			},
+		});
+		registerMockApi(RETRY_CAP_MOCK_API_SOURCE);
+		await authStorage.credentials.set(model.provider, [{ type: "api_key", key: "codex-test-key" }]);
+		const providerSessionId = `codex-entitlement-${code}-${maxRetries}-${recovers}`;
+		const agent = new Agent({
+			getApiKey: requestedModel => modelRegistry.resolver(requestedModel, providerSessionId),
+			sessionId: providerSessionId,
+			initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] },
+			streamFn: (_model, context, options) => aiStream.streamSimple(mock.model, context, options),
+		});
+		session = new AgentSession({
+			agent,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({
+				"compaction.enabled": false,
+				"retry.baseDelayMs": 1,
+				"retry.maxRetries": maxRetries,
+			}),
+			modelRegistry,
+			providerSessionId,
+		});
+
+		await session.prompt("Say hello");
+		await session.waitForIdle();
+
+		expect(requests).toBe(expectedRequests);
+		const last = lastAssistant(session);
+		expect(last.stopReason).toBe(recovers ? "stop" : "error");
+		if (recovers) {
+			expect(last.content).toContainEqual({ type: "text", text: "recovered" });
+		} else {
+			expect(last.errorMessage).toContain(errorMessage);
+		}
+	});
+
 	it("tries every Codex account before the configured model fallback on cyber-policy denials", async () => {
 		const primaryModel = getBundledModel("openai-codex", "gpt-5.6-sol");
 		const fallbackModel = getBundledModel("openai", "gpt-5.5");

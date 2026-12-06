@@ -107,6 +107,7 @@ const UNEXPECTED_STOP_MAX_RETRIES = 3;
 const UNEXPECTED_STOP_TIMEOUT_MS = 15_000;
 const EMPTY_STOP_MAX_RETRIES = 3;
 const MALFORMED_FUNCTION_CALL_MAX_RETRIES = 3;
+const CODEX_MODEL_NOT_FOUND_MAX_RETRIES = 2;
 const STREAM_STALL_CONTINUE_MAX_RETRIES = 3;
 const SIBLING_UNBLOCK_BUFFER_MS = 1_000;
 const NON_WHITESPACE_RE = /\S/;
@@ -392,6 +393,7 @@ export class TurnRecovery {
 	readonly #unexpectedStopJudgeTimeoutMs: number;
 	#retryAbortController: AbortController | undefined;
 	#retryAttempt = 0;
+	#codexModelNotFoundRetries = 0;
 	/**
 	 * Selectors a classifier refusal has already moved off in the current retry saga; see the walk
 	 * bound below. Cleared in `resolveRetry()`, which every end of a saga goes through (an answer,
@@ -908,9 +910,10 @@ export class TurnRecovery {
 		return parsed ? formatRetryFallbackBaseSelector(parsed) : selector;
 	}
 
-	/** Resolve the pending retry promise; the saga is over, and so is its refusal walk. */
+	/** Resolve the pending retry promise and reset the per-saga recovery state. */
 	resolveRetry(): void {
 		this.#refusalWalkTried.clear();
+		this.#codexModelNotFoundRetries = 0;
 		if (this.#retryResolve) {
 			this.#retryResolve();
 			this.#retryResolve = undefined;
@@ -3065,7 +3068,22 @@ export class TurnRecovery {
 			// same-route budget: every distinct account must be tried first.
 			if (switchedModel) this.#retryAttempt = 1;
 		}
-		if ((classifierRefusal || accountPolicyDenial) && !switchedCredential && !switchedModel) {
+		// Keep the denial account-scoped so better routes still win. Only the
+		// explicit model_not_found variant gets a bounded last-resort replay.
+		const retryCodexModelNotFound =
+			!switchedCredential &&
+			!switchedModel &&
+			!classifierRefusal &&
+			accountPolicyDenial &&
+			this.#codexModelNotFoundRetries < CODEX_MODEL_NOT_FOUND_MAX_RETRIES &&
+			/\(code=model_not_found(?:, status=[^)]*)?\)$/.test(errorMessage) &&
+			AIError.isCodexChatGPTAccountPolicyError(message, message.provider, message.model);
+		if (
+			(classifierRefusal || accountPolicyDenial) &&
+			!switchedCredential &&
+			!switchedModel &&
+			!retryCodexModelNotFound
+		) {
 			// A prior attempt in this saga already announced `auto_retry_start`
 			// (retryAttempt was incremented for each call to this method, so > 1
 			// means at least one earlier attempt started the loop) but this
@@ -3122,6 +3140,7 @@ export class TurnRecovery {
 			return false;
 		}
 
+		if (retryCodexModelNotFound) this.#codexModelNotFoundRetries++;
 		await this.#recordPendingRetryError(message, id, { switchedCredential, switchedModel, delayMs });
 
 		await this.#host.emitSessionEvent({
