@@ -373,6 +373,28 @@ export class CredentialSelector {
 		};
 	}
 
+	#quarantinedUntilMs(provider: string, index: number): number | undefined {
+		if (provider !== "openai-codex") return undefined;
+		const entry = this.#deps.pool.entries(provider)[index];
+		if (!entry) return undefined;
+		const profile = this.#deps.store.getCredentialProfile?.(entry.id);
+		if (!profile?.quarantinedReason) return undefined;
+		if (profile.quarantinedUntilMs === null) return Number.MAX_SAFE_INTEGER;
+		return profile.quarantinedUntilMs > Date.now() ? profile.quarantinedUntilMs : undefined;
+	}
+
+	#isOAuthBlockedOrQuarantined(
+		provider: string,
+		providerKey: string,
+		index: number,
+		blockScopes?: string | readonly string[],
+	): boolean {
+		return (
+			this.#quarantinedUntilMs(provider, index) !== undefined ||
+			this.#deps.blocks.isBlocked(provider, providerKey, index, blockScopes)
+		);
+	}
+
 	async #fetchOAuthSelectionUsage(
 		provider: string,
 		providerKey: string,
@@ -380,6 +402,10 @@ export class CredentialSelector {
 		blockScopes: string | readonly string[] | undefined,
 		options?: AuthApiKeyOptions,
 	): Promise<UsageRankingResult<OAuthCredential>> {
+		const quarantinedUntil = this.#quarantinedUntilMs(provider, selection.index);
+		if (quarantinedUntil !== undefined) {
+			return { selection, usage: null, usageChecked: false, blockedUntil: quarantinedUntil };
+		}
 		let blockedUntil = this.#deps.blocks.blockedUntil(provider, providerKey, selection.index, blockScopes);
 		let usage: UsageReport | null = null;
 		let usageChecked = false;
@@ -680,7 +706,7 @@ export class CredentialSelector {
 		const sessionPreferredIsAvailable =
 			sessionPreferredIndex !== undefined &&
 			sessionPreferredCanRefreshOrUse &&
-			!this.#deps.blocks.isBlocked(provider, providerKey, sessionPreferredIndex, blockScopes);
+			!this.#isOAuthBlockedOrQuarantined(provider, providerKey, sessionPreferredIndex, blockScopes);
 		const sessionPinIsExplicit = sessionCredential?.type === "oauth" && sessionCredential.explicit === true;
 		const rankDespitePin =
 			!sessionPreferredIsAvailable ||
@@ -766,7 +792,7 @@ export class CredentialSelector {
 
 		const sessionPreferredCandidate = candidates.findIndex(
 			candidate =>
-				!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes) &&
+				!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes) &&
 				candidate.selection.index === sessionPreferredIndex,
 		);
 		const preferredCandidate = sessionPreferredCandidate === -1 ? undefined : candidates[sessionPreferredCandidate];
@@ -781,7 +807,7 @@ export class CredentialSelector {
 				candidate =>
 					candidate !== preferredCandidate &&
 					!(excludePreflightFailures && preflightFailures.has(candidate)) &&
-					!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes),
+					!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes),
 			);
 			if (
 				rankedWinner?.reclaimReady === true &&
@@ -803,7 +829,7 @@ export class CredentialSelector {
 					preferredCandidate.allowanceSpent === true &&
 					candidate.usage !== null &&
 					candidate.allowanceSpent === false &&
-					!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes)
+					!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes)
 				);
 			});
 		};
@@ -1142,7 +1168,7 @@ export class CredentialSelector {
 		const binding = this.#deps.affinity.strictCodexBinding(provider);
 		if (
 			!allowBlocked &&
-			this.#deps.blocks.isBlocked(provider, providerKey, selection.index, blockScopes ?? blockScope)
+			this.#isOAuthBlockedOrQuarantined(provider, providerKey, selection.index, blockScopes ?? blockScope)
 		) {
 			return undefined;
 		}

@@ -9,6 +9,11 @@ import {
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 import { isRecord, USER_AGENT } from "@oh-my-pi/pi-utils";
 import { withAuth } from "../auth-retry";
+import {
+	resolveCodexAccountIdentity,
+	scopeCodexSessionId,
+} from "../providers/openai-codex/account-identity";
+import { withProxyAccount } from "../utils/proxy";
 import { transportFetch } from "../utils/transport-fetch";
 import { decodeImageResponse, modelHeaders, parseImageApiResponse, resolveOpenAIImageSize, toDataUrl } from "./shared";
 import type { ImageGenerationOptions, ImageGenerationRequest, ImageGenerationResult } from "./types";
@@ -49,11 +54,16 @@ export async function generateCodexImage(
 			headers.set("User-Agent", USER_AGENT);
 			headers.set(OPENAI_HEADERS.ORIGINATOR, OPENAI_HEADER_VALUES.ORIGINATOR_CODEX);
 			headers.set(OPENAI_HEADERS.VERSION, getCodexClientVersion());
-			if (sessionId) headers.set(OPENAI_HEADERS.SESSION_ID, sessionId);
 			const accountId = getCodexAccountId(key);
+			const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey: key });
+			if (sessionId) {
+				headers.set(OPENAI_HEADERS.SESSION_ID, scopeCodexSessionId(sessionId, accountIdentity.namespace));
+			}
 			if (accountId) headers.set(OPENAI_HEADERS.ACCOUNT_ID, accountId);
 			applyCodexResidencyHeader(headers, key);
-			const response = await fetchImpl(url, { method: "POST", headers, body, signal });
+			const response = await withProxyAccount(model.provider, accountIdentity.accountKey, () =>
+				fetchImpl(url, { method: "POST", headers, body, signal }),
+			);
 			return parseImageApiResponse(model, response);
 		},
 		{ signal },

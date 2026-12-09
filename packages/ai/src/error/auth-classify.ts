@@ -1,6 +1,12 @@
 import { extractHttpStatusFromError } from "@oh-my-pi/pi-utils";
 import { ProviderDisabledError } from "./auth";
-import { isAccountPolicyError, isClinePassSurfaceGateMessage, isOAuthExpiry, isUsageLimit } from "./flags";
+import {
+	isAccountPolicyError,
+	isClinePassSurfaceGateMessage,
+	isCodexCyberPolicyError,
+	isOAuthExpiry,
+	isUsageLimit,
+} from "./flags";
 import { OAuthError } from "./oauth";
 import { isConcurrencyCapExclusion, isUsageLimitOutcome } from "./rate-limit";
 
@@ -39,6 +45,8 @@ export function isInvalidatedOAuthTokenError(error: unknown): boolean {
  */
 export function isAuthRetryableError(error: unknown): boolean {
 	if (error instanceof ProviderDisabledError) return false;
+	// Never replay a `cyber_policy` flagged prompt onto sibling accounts.
+	if (isCodexCyberPolicyError(error)) return false;
 	if (error instanceof OAuthError && error.kind === "token-refresh") return true;
 	if (isUsageLimit(error)) return true;
 	if (isAccountPolicyError(error)) return true;

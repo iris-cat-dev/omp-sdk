@@ -26,6 +26,12 @@ import {
 	resolveOpenAIRequestSetup,
 } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { captureOpenAIHttpError } from "@oh-my-pi/pi-ai/utils/openai-http";
+import {
+	resolveCodexAccountIdentity,
+	scopeCodexPromptCacheKey,
+	scopeCodexSessionId,
+} from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
+import { withProxyAccount } from "@oh-my-pi/pi-ai/utils/proxy";
 import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { isBedrockOpenAIUrl } from "@oh-my-pi/pi-catalog/hosts";
@@ -301,11 +307,29 @@ export async function requestCompactionV2Streaming(
 
 	const retryWait = options?.retryWait ?? ((delayMs: number) => runtime.sleep(delayMs));
 	const isCodexResponses = compactionV2Api(model) === "openai-codex-responses" || model.provider === "openai-codex";
+	const codexAccountKey = isCodexResponses
+		? resolveCodexAccountIdentity({ accountId: getCodexAccountId(apiKey), apiKey }).accountKey
+		: undefined;
 	let codexMetadata: OpenAICodexCompatibilityMetadata | undefined;
 	if (isCodexResponses && !shouldUseCodexProviderTransport(model)) {
 		// Metadata generation is request work; importing compaction policy must not load the Codex transport.
 		const { createOpenAICodexCompatibilityMetadata } =
 			await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
+		const accountId = getCodexAccountId(apiKey);
+		const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey });
+		if (typeof request.body.prompt_cache_key === "string" && accountIdentity.namespace) {
+			request = {
+				...request,
+				body: {
+					...request.body,
+					prompt_cache_key: scopeCodexPromptCacheKey(
+						request.body.prompt_cache_key,
+						request.sessionId,
+						accountIdentity.namespace,
+					),
+				},
+			};
+		}
 		codexMetadata = createOpenAICodexCompatibilityMetadata({
 			sessionId: request.sessionId,
 			providerSessionState: options?.providerSessionState,
@@ -314,6 +338,8 @@ export async function requestCompactionV2Streaming(
 				context: options?.codexCompaction,
 				implementation: "responses_compaction_v2",
 			}),
+			accountId,
+			apiKey,
 		});
 	}
 	let lastError: Error | undefined;
@@ -321,12 +347,16 @@ export async function requestCompactionV2Streaming(
 	for (let attempt = 0; attempt <= V2_COMPACTION_MAX_RETRIES; attempt++) {
 		const timeoutSignal = ptree.combineSignals(signal, options?.timeoutMs ?? V2_COMPACTION_TIMEOUT_MS);
 		try {
-			return await attemptCompactionV2Streaming(endpoint, apiKey, model, request, fetchImpl, timeoutSignal, {
-				codexMetadata,
-				providerSessionState: options?.providerSessionState,
-				codexCompaction: options?.codexCompaction,
-				preferWebsockets: options?.preferWebsockets,
-			});
+			const runAttempt = () =>
+				attemptCompactionV2Streaming(endpoint, apiKey, model, request, fetchImpl, timeoutSignal, {
+					codexMetadata,
+					providerSessionState: options?.providerSessionState,
+					codexCompaction: options?.codexCompaction,
+					preferWebsockets: options?.preferWebsockets,
+				});
+			return codexAccountKey
+				? await withProxyAccount(model.provider, codexAccountKey, runAttempt)
+				: await runAttempt();
 		} catch (err) {
 			const error = err instanceof Error ? err : new Error(String(err));
 			if (signal?.aborted) throw error;
@@ -469,13 +499,16 @@ function buildCompactionV2Headers(
 				};
 	if (api === "openai-codex-responses" || model.provider === "openai-codex") {
 		const accountId = getCodexAccountId(apiKey);
+		const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey });
 		if (accountId) {
 			headers[OPENAI_HEADERS.ACCOUNT_ID] = accountId;
 		}
 		applyCodexResidencyHeader(headers, apiKey);
 		if (routingSessionId) {
-			headers[OPENAI_HEADERS.SESSION_ID] = routingSessionId;
-			headers["x-client-request-id"] = routingSessionId;
+			const scopedRoutingSessionId =
+				codexMetadata?.scopedSessionId ?? scopeCodexSessionId(routingSessionId, accountIdentity.namespace);
+			headers[OPENAI_HEADERS.SESSION_ID] = scopedRoutingSessionId;
+			headers["x-client-request-id"] = scopedRoutingSessionId;
 		}
 		headers[OPENAI_HEADERS.BETA] = OPENAI_HEADER_VALUES.BETA_RESPONSES;
 		headers[OPENAI_HEADERS.ORIGINATOR] = OPENAI_HEADER_VALUES.ORIGINATOR_CODEX;

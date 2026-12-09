@@ -3,6 +3,10 @@ import type { ModelWebSocket } from "@oh-my-pi/pi-ai/utils/model-websocket";
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { type AuthStorage, type OAuthAccess, withOAuthAccess } from "@oh-my-pi/pi-ai";
 import { getProxyForUrl, wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
+import {
+	resolveCodexAccountIdentity,
+	scopeCodexSessionId,
+} from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
 import { CODEX_BASE_URL, getCodexAccountId, OPENAI_HEADERS } from "@oh-my-pi/pi-catalog/wire/codex";
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 import { LiveWebRtcPeer } from "@oh-my-pi/pi-natives";
@@ -89,6 +93,9 @@ function liveSessionHeaders(
 	realtimeSessionId: string,
 	attestation: string | undefined,
 ): Record<string, string> {
+	const accountId = access.accountId ?? getCodexAccountId(access.accessToken);
+	const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey: access.accessToken });
+	const scopedSessionId = scopeCodexSessionId(sessionId, accountIdentity.namespace);
 	const headers: Record<string, string> = {
 		Authorization: `Bearer ${access.accessToken}`,
 		"OpenAI-Alpha": "quicksilver=v2",
@@ -96,10 +103,9 @@ function liveSessionHeaders(
 		"x-session-id": realtimeSessionId,
 		[OPENAI_HEADERS.ORIGINATOR]: LIVE_ORIGINATOR,
 		[OPENAI_HEADERS.VERSION]: getCodexClientVersion(),
-		[OPENAI_HEADERS.SESSION_ID]: sessionId,
-		[OPENAI_HEADERS.THREAD_ID]: sessionId,
+		[OPENAI_HEADERS.SESSION_ID]: scopedSessionId,
+		[OPENAI_HEADERS.THREAD_ID]: scopedSessionId,
 	};
-	const accountId = access.accountId ?? getCodexAccountId(access.accessToken);
 	if (accountId) headers[OPENAI_HEADERS.ACCOUNT_ID] = accountId;
 	if (attestation) headers["x-oai-attestation"] = attestation;
 	return headers;

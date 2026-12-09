@@ -246,6 +246,9 @@ const PROVIDER_FINISH_ERROR_PATTERN = /\bProvider (?:returned error finish_reaso
 const EMPTY_RESPONSE_PATTERN = /\bthought-only response without final output\b/i;
 const CONTENT_FILTER_PATTERN = /\b(?:incomplete:\s*)?content_filter\b/i;
 const ACCOUNT_POLICY_PATTERN = /\bcyber_policy\b|trusted access for cyber/i;
+const CODEX_DEACTIVATED_WORKSPACE_PATTERN = /\bdeactivated_workspace\b/i;
+const CODEX_ACCOUNT_DEACTIVATED_PATTERN =
+	/\b(?:account_deactivated|account_suspended|account_terminated|user_deactivated)\b/i;
 export const ANTHROPIC_ACCOUNT_POLICY_PATTERN =
 	/\b(?:oauth_not_allowed_for_organization|permission_error)\b|\bOAuth authentication is currently not allowed for this organization\b/i;
 
@@ -1294,4 +1297,48 @@ export function isStreamEnvelopeError(error: unknown): boolean {
 /** Stream-envelope errors safe to retry against the provider (event ordering only). */
 export function isRetryableStreamEnvelopeError(error: unknown): boolean {
 	return error instanceof Error && STREAM_EVENT_ORDER_PATTERN.test(error.message);
+}
+
+function matchesPatternInErrorChain(error: unknown, pattern: RegExp): boolean {
+	const seen = new Set<object>();
+	let current: unknown = error;
+	while (current !== undefined && current !== null) {
+		if (typeof current === "string") return pattern.test(current);
+		if (typeof current !== "object") return false;
+		if (seen.has(current)) return false;
+		seen.add(current);
+		const record = current as Record<string, unknown>;
+		for (const field of ["code", "errorClassificationMessage", "errorMessage", "message"] as const) {
+			const value = record[field];
+			if (typeof value === "string" && pattern.test(value)) return true;
+		}
+		if ("info" in record && record.info && typeof record.info === "object") {
+			const info = record.info as Record<string, unknown>;
+			for (const field of ["code", "message", "friendlyMessage", "raw"] as const) {
+				const value = info[field];
+				if (typeof value === "string" && pattern.test(value)) return true;
+			}
+		}
+		current = "cause" in record ? record.cause : undefined;
+	}
+	return false;
+}
+
+/**
+ * Whether an upstream refusal is a Codex `cyber_policy` / Trusted Access for Cyber
+ * content-security block. Never auto-rotate across sibling accounts on this error,
+ * because replaying the same flagged prompt across the account pool risks chain-bans.
+ */
+export function isCodexCyberPolicyError(error: unknown): boolean {
+	return matchesPatternInErrorChain(error, ACCOUNT_POLICY_PATTERN);
+}
+
+/** Whether Codex reported a deactivated ChatGPT Team/Enterprise workspace (`402 deactivated_workspace`). */
+export function isCodexDeactivatedWorkspaceError(error: unknown): boolean {
+	return matchesPatternInErrorChain(error, CODEX_DEACTIVATED_WORKSPACE_PATTERN);
+}
+
+/** Whether Codex explicitly reported that the account itself is deactivated/suspended/terminated. */
+export function isCodexAccountDeactivatedError(error: unknown): boolean {
+	return matchesPatternInErrorChain(error, CODEX_ACCOUNT_DEACTIVATED_PATTERN);
 }

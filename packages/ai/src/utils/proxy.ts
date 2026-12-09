@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { portableFetch } from "./node-fetch";
+import { evictProxyDispatchers, portableFetch } from "./node-fetch";
 import * as net from "node:net";
 import * as tls from "node:tls";
 import * as logger from "@oh-my-pi/pi-utils/logger";
@@ -7,12 +7,23 @@ import { AbortError } from "../error/abort";
 import { StreamTimeoutError, ValidationError } from "../error/validation";
 import type { FetchImpl } from "../types";
 
+export class ProxyStrictError extends Error {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = "ProxyStrictError";
+	}
+}
+
 export type ProxyRoute = { mode: "direct" } | { mode: "proxy"; url: string };
 
 export interface ProxyPolicy {
 	enabled: boolean;
+	/** Fail closed instead of silently falling back to direct when proxy routing fails. Defaults to true when enabled. */
+	strictMode?: boolean;
 	default?: ProxyRoute;
 	providers?: Record<string, ProxyRoute>;
+	/** Optional per-account proxy override keyed by accountKey or `${provider}:${accountId}`. */
+	accounts?: Record<string, ProxyRoute>;
 	noProxy?: string[];
 }
 
@@ -42,6 +53,12 @@ function validateRoute(route: ProxyRoute): ProxyRoute {
 function validatePolicy(policy: ProxyPolicy): ProxyPolicy {
 	if (!policy || typeof policy.enabled !== "boolean") throw new ValidationError("Proxy policy requires enabled");
 	const result: ProxyPolicy = { enabled: policy.enabled };
+	if (policy.strictMode !== undefined) {
+		if (typeof policy.strictMode !== "boolean") {
+			throw new ValidationError("Proxy strictMode must be a boolean");
+		}
+		result.strictMode = policy.strictMode;
+	}
 	if (policy.default !== undefined) result.default = validateRoute(policy.default);
 	if (policy.providers !== undefined) {
 		if (!policy.providers || typeof policy.providers !== "object" || Array.isArray(policy.providers)) {
@@ -49,6 +66,14 @@ function validatePolicy(policy: ProxyPolicy): ProxyPolicy {
 		}
 		result.providers = Object.freeze(
 			Object.fromEntries(Object.entries(policy.providers).map(([id, route]) => [id, validateRoute(route)])),
+		);
+	}
+	if (policy.accounts !== undefined) {
+		if (!policy.accounts || typeof policy.accounts !== "object" || Array.isArray(policy.accounts)) {
+			throw new ValidationError("Proxy accounts must be an account route map");
+		}
+		result.accounts = Object.freeze(
+			Object.fromEntries(Object.entries(policy.accounts).map(([id, route]) => [id, validateRoute(route)])),
 		);
 	}
 	if (policy.noProxy !== undefined) {
@@ -72,14 +97,26 @@ export class ProxyPolicyController {
 	setPolicy(policy: ProxyPolicy): void {
 		this.#policy = validatePolicy(policy);
 		this.#revision++;
+		evictProxyDispatchers();
 	}
 	get revision(): number {
 		return this.#revision;
 	}
 }
 
-const proxyContext = new AsyncLocalStorage<{ controller?: ProxyPolicyController; provider?: string }>();
+const proxyContext = new AsyncLocalStorage<{
+	controller?: ProxyPolicyController;
+	provider?: string;
+	accountKey?: string;
+}>();
 let defaultController = new ProxyPolicyController();
+let accountProxyRouteResolver: ((provider: string | undefined, accountKey: string) => ProxyRoute | undefined) | undefined;
+
+export function setAccountProxyRouteResolver(
+	resolver: ((provider: string | undefined, accountKey: string) => ProxyRoute | undefined) | undefined,
+): void {
+	accountProxyRouteResolver = resolver;
+}
 
 export function getProxyPolicyController(): ProxyPolicyController {
 	return proxyContext.getStore()?.controller ?? defaultController;
@@ -88,6 +125,10 @@ export function getProxyPolicyController(): ProxyPolicyController {
 /** Active session controller only, for nested SDK session construction. */
 export function getScopedProxyPolicyController(): ProxyPolicyController | undefined {
 	return proxyContext.getStore()?.controller;
+}
+
+export function getProxyAccountKey(): string | undefined {
+	return proxyContext.getStore()?.accountKey;
 }
 
 export function setDefaultProxyPolicyController(controller: ProxyPolicyController): void {
@@ -100,6 +141,26 @@ export function withProxyPolicy<T>(controller: ProxyPolicyController, callback: 
 
 export function withProxyProvider<T>(provider: string, callback: () => T): T {
 	return proxyContext.run({ ...proxyContext.getStore(), provider }, callback);
+}
+
+export function withProxyAccount<T>(
+	provider: string | undefined,
+	accountKey: string | undefined,
+	callback: () => T,
+): T {
+	const store = proxyContext.getStore();
+	return proxyContext.run(
+		{
+			...store,
+			...(provider !== undefined ? { provider } : {}),
+			...(accountKey !== undefined ? { accountKey } : {}),
+		},
+		callback,
+	);
+}
+
+export function isStrictProxyMode(policy: ProxyPolicy = getProxyPolicyController().getPolicy()): boolean {
+	return policy.enabled && policy.strictMode !== false;
 }
 
 /**
@@ -190,18 +251,40 @@ export function shouldBypassProxy(urlObj: URL): boolean {
 	return false;
 }
 
-/** Resolve the current policy at request time, preserving provider IDs verbatim. */
-export function getProxyForProvider(provider?: string): string | undefined {
+function resolveProxyRoute(provider?: string, accountKey?: string): ProxyRoute | undefined {
 	const policy = getProxyPolicyController().getPolicy();
 	if (!policy.enabled) return undefined;
-	const id = provider ?? proxyContext.getStore()?.provider;
-	const route =
-		(id && Object.hasOwn(policy.providers ?? {}, id) ? policy.providers?.[id] : undefined) ?? policy.default;
+	const store = proxyContext.getStore();
+	const id = provider ?? store?.provider;
+	const effectiveAccountKey = accountKey ?? store?.accountKey;
+	if (effectiveAccountKey) {
+		if (policy.accounts) {
+			if (Object.hasOwn(policy.accounts, effectiveAccountKey)) {
+				return policy.accounts[effectiveAccountKey];
+			}
+			if (id) {
+				const qualified = `${id}:${effectiveAccountKey}`;
+				if (Object.hasOwn(policy.accounts, qualified)) {
+					return policy.accounts[qualified];
+				}
+			}
+		}
+		const resolvedFromProfile = accountProxyRouteResolver?.(id, effectiveAccountKey);
+		if (resolvedFromProfile) {
+			return validateRoute(resolvedFromProfile);
+		}
+	}
+	return (id && Object.hasOwn(policy.providers ?? {}, id) ? policy.providers?.[id] : undefined) ?? policy.default;
+}
+
+/** Resolve the current policy at request time, preserving provider IDs verbatim. */
+export function getProxyForProvider(provider?: string, accountKey?: string): string | undefined {
+	const route = resolveProxyRoute(provider, accountKey);
 	return route?.mode === "proxy" ? route.url : undefined;
 }
 
-export function getProxyForUrl(provider: string | undefined, url: URL): string | undefined {
-	return shouldBypassProxy(url) ? undefined : getProxyForProvider(provider);
+export function getProxyForUrl(provider: string | undefined, url: URL, accountKey?: string): string | undefined {
+	return shouldBypassProxy(url) ? undefined : getProxyForProvider(provider, accountKey);
 }
 
 /** Always stamp direct explicitly: Bun must never consult ambient proxy variables. */
@@ -209,30 +292,56 @@ export function withProxyInit(
 	input: string | URL | Request,
 	init: RequestInit | undefined,
 	proxyUrl?: string,
+	options?: { strict?: boolean; accountKey?: string },
 ): RequestInit {
 	let proxy = proxyUrl ?? "";
 	if (init && "unix" in init && init.unix) proxy = "";
+	const strict = options?.strict ?? isStrictProxyMode();
 	try {
 		if (shouldBypassProxy(new URL(input instanceof Request ? input.url : input.toString()))) proxy = "";
-	} catch {
+	} catch (error) {
+		if (proxy && strict) {
+			throw new ProxyStrictError(
+				`Strict proxy mode refused request with invalid target URL: ${error instanceof Error ? error.message : String(error)}`,
+				{ cause: error },
+			);
+		}
 		proxy = "";
 	}
-	return { ...init, proxy } as RequestInit;
+	const accountKey = options?.accountKey ?? proxyContext.getStore()?.accountKey;
+	return {
+		...init,
+		proxy,
+		...(accountKey ? { accountKey } : {}),
+		...(strict ? { strictProxy: true } : {}),
+	} as RequestInit;
 }
 
-export function wrapFetchForProxy(fetchImpl: FetchImpl, provider?: string): FetchImpl {
+export function wrapFetchForProxy(fetchImpl: FetchImpl, provider?: string, accountKey?: string): FetchImpl {
 	const base = portableFetch(fetchImpl);
 	const wrapped: FetchImpl = (input, init) => {
-		const dispatch = () => base(input, withProxyInit(input, init, getProxyForProvider(provider)));
-		return provider === undefined ? dispatch() : withProxyProvider(provider, dispatch);
+		const dispatch = () => {
+			const effectiveAccountKey = accountKey ?? proxyContext.getStore()?.accountKey;
+			return base(
+				input,
+				withProxyInit(input, init, getProxyForProvider(provider, effectiveAccountKey), {
+					strict: isStrictProxyMode(),
+					accountKey: effectiveAccountKey,
+				}),
+			);
+		};
+		if (provider !== undefined || accountKey !== undefined) {
+			return withProxyAccount(provider, accountKey, dispatch);
+		}
+		return dispatch();
 	};
 	return wrapped;
 }
 
 /** Dynamic provider-aware SDK fetch, backed by native Bun fetch or undici on Node. */
-export function proxyFetch(provider?: string): FetchImpl {
+export function proxyFetch(provider?: string, accountKey?: string): FetchImpl {
 	const base = globalThis.fetch === installedPolicyFetch ? installedPortableFetch! : portableFetch(globalThis.fetch);
-	return wrapFetchForProxy(base, provider);
+	return wrapFetchForProxy(base, provider, accountKey);
 }
 
 let installedPolicyFetch: FetchImpl | undefined;
@@ -246,7 +355,9 @@ export function installProxyFetch(): void {
 	installedPolicyFetch = (input, init) => {
 		const explicitProxy =
 			init && typeof init === "object" && "proxy" in init && typeof init.proxy === "string" ? init.proxy : undefined;
-		const provider = proxyContext.getStore()?.provider;
+		const store = proxyContext.getStore();
+		const provider = store?.provider;
+		const accountKey = store?.accountKey;
 		return base(
 			input,
 			withProxyInit(
@@ -256,7 +367,8 @@ export function installProxyFetch(): void {
 					? explicitProxy
 					: provider === undefined
 						? undefined
-						: getProxyForProvider(provider),
+						: getProxyForProvider(provider, accountKey),
+				{ strict: isStrictProxyMode(), accountKey },
 			),
 		);
 	};

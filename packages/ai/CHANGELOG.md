@@ -17,6 +17,7 @@
 - Added image-input rejection classification that distinguishes invalid images and explicit media budgets from authentication, model-capability, and service failures.
 - Added local Codex CLI refresh-token import to AuthStorage for headless hosts, with normal workspace identity, credential deduplication, and token rotation.
 - Added direct Codex subscription image generation and editing with `openai-codex/gpt-image-2.6-sunburst` and `openai-codex/gpt-image-2.6-flare`, without a Responses carrier or fallback.
+- Added SQLite Schema v9 per-account Codex isolation profiles (`auth_credential_profiles`) with unique `installation_id` and `identity_seed` namespace scoping, per-account isolated undici/WebSocket connection pools with strict fail-closed HTTP/HTTPS proxy routing, disabled cross-account DeviceCheck attestation by default, blocked `cyber_policy` sibling-account rotation, and linked Team `402 deactivated_workspace` quarantine.
 
 ### Changed
 
