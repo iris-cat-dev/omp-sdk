@@ -6,9 +6,11 @@ import { decodeBase64Bytes } from "@oh-my-pi/pi-utils";
  * share the same interface.
  */
 import type { Database, Statement } from "@oh-my-pi/pi-utils/sqlite-driver";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
+import { getCodexAccountId } from "@oh-my-pi/pi-catalog/wire/codex";
 import { parseAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
 import { parseCloudflareCredential } from "@oh-my-pi/pi-catalog/wire/cloudflare";
 import {
@@ -19,6 +21,13 @@ import {
 	logger,
 	openSqliteDatabase,
 } from "@oh-my-pi/pi-utils";
+import {
+	normalizeCodexAttestationPolicy,
+	syncCodexAccountProfiles,
+	type CodexAttestationPolicy,
+	type CodexCredentialProfile,
+	type CodexRegisteredAccountProfile,
+} from "../providers/openai-codex/account-identity";
 import type { AuthCredentialStore, CredentialRefreshLeaseFence, CredentialRefreshLeaseHolder } from "./store";
 import type {
 	AuthCredential,
@@ -83,6 +92,18 @@ type CredentialBlockRow = {
 	updated_at: number;
 };
 
+type CredentialProfileRow = {
+	credential_id: number;
+	installation_id: string;
+	identity_seed: string;
+	attestation_policy: string;
+	proxy_route_json: string | null;
+	quarantined_reason: string | null;
+	quarantined_until_ms: number | null;
+	created_at: number;
+	updated_at: number;
+};
+
 type SerializedCredentialRecord = {
 	credentialType: AuthCredential["type"];
 	data: string;
@@ -106,7 +127,7 @@ function storesSerializedCredential(row: CredentialStateRow, serialized: Seriali
 	);
 }
 
-const AUTH_SCHEMA_VERSION = 8;
+const AUTH_SCHEMA_VERSION = 9;
 const SQLITE_NOW_EPOCH = "CAST(strftime('%s','now') AS INTEGER)";
 const LEGACY_CODEX_BLOCK_PROVIDER_KEY = "openai-codex:oauth";
 const LEGACY_CODEX_BLOCK_SCOPE = "shared";
@@ -354,9 +375,10 @@ function extractOAuthTokenIdentifiers(token: string | undefined): string[] | und
 	const parts = token.split(".");
 	if (parts.length !== 3) return undefined;
 	try {
-		const payload = JSON.parse(
-			new TextDecoder("utf-8").decode(decodeBase64Bytes(parts[1], "base64url")),
-		) as Record<string, unknown>;
+		const payload = JSON.parse(new TextDecoder("utf-8").decode(decodeBase64Bytes(parts[1], "base64url"))) as Record<
+			string,
+			unknown
+		>;
 		const identifiers = new Set<string>();
 		const directEmail = normalizeStoredEmail(typeof payload.email === "string" ? payload.email : undefined);
 		if (directEmail) identifiers.add(`email:${directEmail}`);
@@ -441,6 +463,15 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#lastUsageHistoryStmt: Statement;
 	#listUsageHistoryStmt: Statement;
 	#updateUsageHistoryStmt: Statement;
+	#getCredentialProfileStmt: Statement;
+	#listCredentialProfilesStmt: Statement;
+	#listCredentialProfilesByProviderStmt: Statement;
+	#insertCredentialProfileStmt: Statement;
+	#updateCredentialQuarantineStmt: Statement;
+	#updateCredentialProxyRouteStmt: Statement;
+	#updateCredentialAttestationPolicyStmt: Statement;
+	#deleteCredentialProfileStmt: Statement;
+	readonly #codexProfileOwner = Symbol();
 	#dataVersion: number;
 	#authRevision: number;
 	#localAuthRevision: number;
@@ -583,6 +614,33 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#listUsageHistoryStmt = this.#db.prepare(
 			"SELECT recorded_at, provider, account_key, email, account_id, limit_id, label, window_label, used_fraction, status, resets_at FROM usage_history WHERE recorded_at >= ? AND (? IS NULL OR provider = ?) ORDER BY recorded_at ASC",
 		);
+		this.#getCredentialProfileStmt = this.#db.prepare(
+			"SELECT credential_id, installation_id, identity_seed, attestation_policy, proxy_route_json, quarantined_reason, quarantined_until_ms, created_at, updated_at FROM auth_credential_profiles WHERE credential_id = ?",
+		);
+		this.#listCredentialProfilesStmt = this.#db.prepare(
+			"SELECT p.credential_id, p.installation_id, p.identity_seed, p.attestation_policy, p.proxy_route_json, p.quarantined_reason, p.quarantined_until_ms, p.created_at, p.updated_at FROM auth_credential_profiles AS p JOIN auth_credentials AS c ON c.id = p.credential_id WHERE c.disabled_cause IS NULL ORDER BY p.credential_id ASC",
+		);
+		this.#listCredentialProfilesByProviderStmt = this.#db.prepare(
+			"SELECT p.credential_id, p.installation_id, p.identity_seed, p.attestation_policy, p.proxy_route_json, p.quarantined_reason, p.quarantined_until_ms, p.created_at, p.updated_at FROM auth_credential_profiles AS p JOIN auth_credentials AS c ON c.id = p.credential_id WHERE c.provider = ? AND c.disabled_cause IS NULL ORDER BY p.credential_id ASC",
+		);
+		this.#insertCredentialProfileStmt = this.#db.prepare(
+			`INSERT OR IGNORE INTO auth_credential_profiles (
+				credential_id, installation_id, identity_seed, attestation_policy, proxy_route_json, quarantined_reason, quarantined_until_ms, created_at, updated_at
+			) VALUES (?, ?, ?, 'disabled', NULL, NULL, NULL, ${SQLITE_NOW_EPOCH}, ${SQLITE_NOW_EPOCH})`,
+		);
+		this.#updateCredentialQuarantineStmt = this.#db.prepare(
+			`UPDATE auth_credential_profiles SET quarantined_reason = ?, quarantined_until_ms = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE credential_id = ?`,
+		);
+		this.#updateCredentialProxyRouteStmt = this.#db.prepare(
+			`UPDATE auth_credential_profiles SET proxy_route_json = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE credential_id = ?`,
+		);
+		this.#updateCredentialAttestationPolicyStmt = this.#db.prepare(
+			`UPDATE auth_credential_profiles SET attestation_policy = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE credential_id = ?`,
+		);
+		this.#deleteCredentialProfileStmt = this.#db.prepare(
+			"DELETE FROM auth_credential_profiles WHERE credential_id = ?",
+		);
+		this.#syncCodexProfilesToRegistry();
 	}
 
 	/** Opens credential storage with bounded busy retries and one-shot corruption recovery. */
@@ -700,6 +758,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			this.#createAuthCredentialsTable();
 			this.#createAuthCredentialBlocksTable();
 			this.#createAuthCredentialRefreshLeasesTable();
+			this.#createAuthCredentialProfilesTable();
 			this.#createAuthCredentialBlockCompatibilityObjects();
 			this.#createAuthChangeTrackingObjects();
 			this.#writeAuthSchemaVersion(AUTH_SCHEMA_VERSION);
@@ -720,11 +779,13 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#createAuthCredentialIndexes();
 		this.#createAuthCredentialBlocksTable();
 		this.#createAuthCredentialRefreshLeasesTable();
+		this.#createAuthCredentialProfilesTable();
 		if (schemaVersion <= AUTH_SCHEMA_VERSION) {
 			this.#createAuthCredentialBlockCompatibilityObjects();
 		}
 		this.#createAuthChangeTrackingObjects();
 		this.#backfillCredentialIdentityKeys();
+		this.#backfillCodexCredentialProfiles();
 		// Rewriting an already-current version row is a no-op write transaction
 		// on every boot; only persist when the recorded version actually changes.
 		if (recordedVersion !== AUTH_SCHEMA_VERSION && schemaVersion <= AUTH_SCHEMA_VERSION) {
@@ -842,7 +903,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			);
 			INSERT OR IGNORE INTO auth_local_change_revision (id, revision) VALUES (1, 0);
 		`);
-		for (const table of ["auth_credentials", "auth_credential_blocks"] as const) {
+		for (const table of ["auth_credentials", "auth_credential_blocks", "auth_credential_profiles"] as const) {
 			for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
 				this.#db.run(`
 					CREATE TRIGGER IF NOT EXISTS auth_change_revision_${table}_${event.toLowerCase()}
@@ -1035,6 +1096,33 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		SqliteAuthCredentialStore.#ensureAuthCredentialRefreshLeasesTable(this.#db);
 	}
 
+	#createAuthCredentialProfilesTable(): void {
+		this.#db.run(`
+			CREATE TABLE IF NOT EXISTS auth_credential_profiles (
+				credential_id INTEGER PRIMARY KEY REFERENCES auth_credentials(id) ON DELETE CASCADE,
+				installation_id TEXT NOT NULL,
+				identity_seed TEXT NOT NULL,
+				attestation_policy TEXT NOT NULL DEFAULT 'disabled',
+				proxy_route_json TEXT DEFAULT NULL,
+				quarantined_reason TEXT DEFAULT NULL,
+				quarantined_until_ms INTEGER DEFAULT NULL,
+				created_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH}),
+				updated_at INTEGER NOT NULL DEFAULT (${SQLITE_NOW_EPOCH})
+			);
+			CREATE TRIGGER IF NOT EXISTS auth_credential_profiles_cleanup_on_disable
+			AFTER UPDATE OF disabled_cause ON auth_credentials
+			WHEN NEW.disabled_cause IS NOT NULL
+			BEGIN
+				DELETE FROM auth_credential_profiles WHERE credential_id = NEW.id;
+			END;
+			CREATE TRIGGER IF NOT EXISTS auth_credential_profiles_cleanup_on_delete
+			AFTER DELETE ON auth_credentials
+			BEGIN
+				DELETE FROM auth_credential_profiles WHERE credential_id = OLD.id;
+			END;
+		`);
+	}
+
 	#migrateAuthSchema(fromVersion: number): void {
 		if (fromVersion < 1) {
 			this.#migrateAuthSchemaV0ToV1();
@@ -1053,6 +1141,9 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		}
 		if (fromVersion < 7) {
 			this.#migrateAuthSchemaV6ToV7();
+		}
+		if (fromVersion < 9) {
+			this.#migrateAuthSchemaV8ToV9();
 		}
 	}
 
@@ -1225,6 +1316,153 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		migrate.immediate();
 	}
 
+	#migrateAuthSchemaV8ToV9(): void {
+		const migrate = this.#db.transaction(() => {
+			this.#createAuthCredentialProfilesTable();
+			this.#backfillCodexCredentialProfiles();
+			this.#writeAuthSchemaVersion(9);
+		});
+		migrate.immediate();
+	}
+
+	#backfillCodexCredentialProfiles(): void {
+		const selectMissing = this.#db.prepare(
+			`SELECT c.id
+			FROM auth_credentials AS c
+			LEFT JOIN auth_credential_profiles AS p ON p.credential_id = c.id
+			WHERE c.provider = 'openai-codex'
+				AND c.credential_type = 'oauth'
+				AND c.disabled_cause IS NULL
+				AND p.credential_id IS NULL
+			ORDER BY c.id ASC`,
+		);
+		let missing: Array<{ id: number }>;
+		try {
+			missing = selectMissing.all() as Array<{ id: number }>;
+		} finally {
+			selectMissing.finalize();
+		}
+		if (missing.length === 0) return;
+
+		const insertProfile = this.#db.prepare(
+			`INSERT OR IGNORE INTO auth_credential_profiles (
+				credential_id, installation_id, identity_seed, attestation_policy, proxy_route_json, quarantined_reason, quarantined_until_ms, created_at, updated_at
+			) VALUES (?, ?, ?, 'disabled', NULL, NULL, NULL, ${SQLITE_NOW_EPOCH}, ${SQLITE_NOW_EPOCH})`,
+		);
+		try {
+			for (const row of missing) {
+				insertProfile.run(row.id, randomUUID(), randomUUID());
+			}
+		} finally {
+			insertProfile.finalize();
+		}
+	}
+
+	#mapCredentialProfileRow(row: CredentialProfileRow): CodexCredentialProfile {
+		return {
+			credentialId: row.credential_id,
+			installationId: row.installation_id,
+			identitySeed: row.identity_seed,
+			attestationPolicy: normalizeCodexAttestationPolicy(row.attestation_policy),
+			proxyRouteJson: row.proxy_route_json ?? null,
+			quarantinedReason: row.quarantined_reason ?? null,
+			quarantinedUntilMs: typeof row.quarantined_until_ms === "number" ? row.quarantined_until_ms : null,
+			createdAt: row.created_at,
+			updatedAt: row.updated_at,
+		};
+	}
+
+	#ensureProfileRowForCredential(
+		provider: string,
+		credentialId: number,
+		credentialType: AuthCredential["type"],
+	): void {
+		if (provider !== "openai-codex" || credentialType !== "oauth") return;
+		this.#insertCredentialProfileStmt.run(credentialId, randomUUID(), randomUUID());
+	}
+
+	#syncCodexProfilesToRegistry(): void {
+		if (this.#closed) return;
+		try {
+			const rows = (this.#listActiveByProviderStmt.all("openai-codex") as AuthRow[]) ?? [];
+			const entries: CodexRegisteredAccountProfile[] = [];
+			for (const row of rows) {
+				const credential = deserializeCredential(row);
+				if (!credential || credential.type !== "oauth") continue;
+				const profile = this.ensureCredentialProfile(row.id);
+				entries.push({
+					profile,
+					accountId: credential.accountId ?? getCodexAccountId(credential.access),
+					email: credential.email,
+					accessToken: credential.access,
+				});
+			}
+			syncCodexAccountProfiles(this.#codexProfileOwner, entries);
+		} catch {
+			// Best-effort registry synchronization; never fail credential store operations.
+		}
+	}
+
+	getCredentialProfile(credentialId: number): CodexCredentialProfile | null {
+		const row = this.#getCredentialProfileStmt.get(credentialId) as CredentialProfileRow | undefined;
+		return row ? this.#mapCredentialProfileRow(row) : null;
+	}
+
+	listCredentialProfiles(provider?: string): CodexCredentialProfile[] {
+		const rows = (
+			provider ? this.#listCredentialProfilesByProviderStmt.all(provider) : this.#listCredentialProfilesStmt.all()
+		) as CredentialProfileRow[];
+		return rows.map(row => this.#mapCredentialProfileRow(row));
+	}
+
+	ensureCredentialProfile(credentialId: number): CodexCredentialProfile {
+		const existing = this.getCredentialProfile(credentialId);
+		if (existing) return existing;
+		this.#insertCredentialProfileStmt.run(credentialId, randomUUID(), randomUUID());
+		const created = this.getCredentialProfile(credentialId);
+		if (!created) {
+			throw new Error(`Failed to create credential profile for credential ${credentialId}`);
+		}
+		return created;
+	}
+
+	setCredentialQuarantine(credentialId: number, reason: string | null, untilMs: number | null = null): void {
+		this.ensureCredentialProfile(credentialId);
+		this.#updateCredentialQuarantineStmt.run(reason, untilMs, credentialId);
+		this.#syncCodexProfilesToRegistry();
+	}
+
+	quarantineCodexWorkspace(accountId: string, reason: string, untilMs: number | null = null): number[] {
+		const normalized = accountId.trim();
+		if (!normalized) return [];
+		const activeCodex = this.listAuthCredentials("openai-codex");
+		const affectedIds: number[] = [];
+		for (const row of activeCodex) {
+			if (row.credential.type !== "oauth") continue;
+			const rowAccountId = row.credential.accountId ?? getCodexAccountId(row.credential.access);
+			if (rowAccountId !== normalized) continue;
+			this.ensureCredentialProfile(row.id);
+			this.#updateCredentialQuarantineStmt.run(reason, untilMs, row.id);
+			affectedIds.push(row.id);
+		}
+		if (affectedIds.length > 0) {
+			this.#syncCodexProfilesToRegistry();
+		}
+		return affectedIds;
+	}
+
+	setCredentialProxyRoute(credentialId: number, proxyRouteJson: string | null): void {
+		this.ensureCredentialProfile(credentialId);
+		this.#updateCredentialProxyRouteStmt.run(proxyRouteJson, credentialId);
+		this.#syncCodexProfilesToRegistry();
+	}
+
+	setCredentialAttestationPolicy(credentialId: number, policy: CodexAttestationPolicy): void {
+		this.ensureCredentialProfile(credentialId);
+		this.#updateCredentialAttestationPolicyStmt.run(normalizeCodexAttestationPolicy(policy), credentialId);
+		this.#syncCodexProfilesToRegistry();
+	}
+
 	#backfillCredentialIdentityKeys(): void {
 		const selectRowsStmt = this.#db.prepare(
 			"SELECT id, provider, credential_type, data, disabled_cause, identity_key FROM auth_credentials WHERE identity_key IS NULL ORDER BY id ASC",
@@ -1320,6 +1558,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				if (match) {
 					matchedExistingIds.add(match.id);
 					this.#updateStmt.run(serialized.credentialType, serialized.data, serialized.identityKey, match.id);
+					this.#ensureProfileRowForCredential(providerName, match.id, credential.type);
 					result.push({ id: match.id, provider: providerName, credential, disabledCause: null });
 				} else {
 					const row = this.#insertStmt.get(
@@ -1329,6 +1568,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 						serialized.identityKey,
 					) as { id?: number } | undefined;
 					if (row?.id) {
+						this.#ensureProfileRowForCredential(providerName, row.id, credential.type);
 						result.push({ id: row.id, provider: providerName, credential, disabledCause: null });
 					}
 				}
@@ -1345,6 +1585,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 		const result = replace(provider, credentials);
 		this.#purgeSupersededDisabledRows(provider, result);
+		if (provider === "openai-codex") this.#syncCodexProfilesToRegistry();
 		return result;
 	}
 
@@ -1387,6 +1628,9 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				) as { id?: number } | undefined;
 				targetId = row?.id ?? null;
 			}
+			if (targetId !== null) {
+				this.#ensureProfileRowForCredential(providerName, targetId, item.type);
+			}
 
 			const activeRows = this.#listActiveByProviderStmt.all(providerName) as AuthRow[];
 			const result: StoredAuthCredential[] = [];
@@ -1400,6 +1644,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 		const result = upsert(provider, credential);
 		this.#purgeSupersededDisabledRows(provider, result);
+		if (provider === "openai-codex") this.#syncCodexProfilesToRegistry();
 		return result;
 	}
 
@@ -1469,7 +1714,9 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			if (row && storesSerializedCredential(row, serialized)) return;
 			this.#updateStmt.run(serialized.credentialType, serialized.data, serialized.identityKey, id);
 			if (provider) {
+				this.#ensureProfileRowForCredential(provider, id, credential.type);
 				this.#purgeSupersededDisabledRows(provider, this.listAuthCredentials(provider));
+				if (provider === "openai-codex") this.#syncCodexProfilesToRegistry();
 			}
 		} catch {
 			// Ignore update failures
@@ -1516,7 +1763,9 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				) as { changes: number });
 		if (result.changes === 0) return false;
 		if (provider) {
+			this.#ensureProfileRowForCredential(provider, id, credential.type);
 			this.#purgeSupersededDisabledRows(provider, this.listAuthCredentials(provider));
+			if (provider === "openai-codex") this.#syncCodexProfilesToRegistry();
 		}
 		return true;
 	}
@@ -1524,6 +1773,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	async deleteAuthCredential(id: number, disabledCause: string): Promise<boolean> {
 		try {
 			const result = this.#deleteStmt.run(normalizeDisabledCause(disabledCause), id);
+			if (result.changes > 0) {
+				this.#deleteCredentialProfileStmt.run(id);
+				this.#syncCodexProfilesToRegistry();
+			}
 			return result.changes > 0;
 		} catch {
 			// Ignore delete failures
@@ -1555,11 +1808,16 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			: (this.#deleteIfMatchesStmt.run(normalizeDisabledCause(disabledCause), id, expectedData) as {
 					changes: number;
 				});
+		if (result.changes > 0) {
+			this.#deleteCredentialProfileStmt.run(id);
+			this.#syncCodexProfilesToRegistry();
+		}
 		return result.changes > 0;
 	}
 	async deleteAuthCredentials(provider: string, disabledCause: string): Promise<void> {
 		try {
 			this.#deleteByProviderStmt.run(normalizeDisabledCause(disabledCause), provider);
+			if (provider === "openai-codex") this.#syncCodexProfilesToRegistry();
 		} catch {
 			// Ignore delete failures
 		}
@@ -2061,6 +2319,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		const authRevision = this.#readAuthRevision();
 		if (authRevision === this.#authRevision) return false;
 		this.#authRevision = authRevision;
+		this.#syncCodexProfilesToRegistry();
 		return true;
 	}
 
@@ -2096,6 +2355,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		syncCodexAccountProfiles(this.#codexProfileOwner, []);
 		this.#listActiveStmt.finalize();
 		this.#listActiveByProviderStmt.finalize();
 		this.#listDisabledStmt.finalize();
@@ -2133,6 +2393,14 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#releaseCredentialRefreshLeaseStmt.finalize();
 		this.#getCredentialStateStmt.finalize();
 		this.#holdsCredentialRefreshLeaseStmt.finalize();
+		this.#getCredentialProfileStmt.finalize();
+		this.#listCredentialProfilesStmt.finalize();
+		this.#listCredentialProfilesByProviderStmt.finalize();
+		this.#insertCredentialProfileStmt.finalize();
+		this.#updateCredentialQuarantineStmt.finalize();
+		this.#updateCredentialProxyRouteStmt.finalize();
+		this.#updateCredentialAttestationPolicyStmt.finalize();
+		this.#deleteCredentialProfileStmt.finalize();
 		this.#db.close();
 	}
 }

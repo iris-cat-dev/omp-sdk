@@ -16,6 +16,8 @@ import type {
 	UsageResetCredits,
 	UsageWindow,
 } from "../usage";
+import { resolveCodexAccountIdentity } from "../providers/openai-codex/account-identity";
+import { withProxyAccount } from "../utils/proxy";
 import { isRecord } from "../utils";
 import { normalizeCodexBaseUrl } from "./openai-codex-base-url";
 import { listCodexResetCredits } from "./openai-codex-reset";
@@ -646,13 +648,18 @@ export const openaiCodexUsageProvider: UsageProvider = {
 			headers["ChatGPT-Account-Id"] = accountId;
 		}
 
+		const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey: accessToken });
 		// Runs in parallel with the usage request; never rejects, so a failing
 		// entitlement lookup only omits the badge.
-		const daybreakAccess = fetchCodexDaybreakAccess(baseUrl, headers, params.signal, ctx);
+		const daybreakAccess = withProxyAccount(params.provider, accountIdentity.accountKey, () =>
+			fetchCodexDaybreakAccess(baseUrl, headers, params.signal, ctx),
+		);
 		const url = buildCodexUsageUrl(baseUrl);
 		let payload: unknown;
 		try {
-			const response = await ctx.fetch(url, { headers, signal: params.signal });
+			const response = await withProxyAccount(params.provider, accountIdentity.accountKey, () =>
+				ctx.fetch(url, { headers, signal: params.signal }),
+			);
 			if (!response.ok) {
 				// A rejected token must purge the cached report and fail the health
 				// check: only a thrown auth status does that, while `null` is the

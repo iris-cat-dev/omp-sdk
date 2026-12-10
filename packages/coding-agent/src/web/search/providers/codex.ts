@@ -5,7 +5,9 @@
  * the official ChatGPT backend for OAuth logins.
  */
 import { type Api, type AuthStorage, type FetchImpl, type Model, withAuth, withOAuthAccess } from "@oh-my-pi/pi-ai";
+import { resolveCodexAccountIdentity } from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
 import { resolveCodexResponsesUrl } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
+import { proxyFetch, withProxyAccount } from "@oh-my-pi/pi-ai/utils/proxy";
 import {
 	applyCodexResidencyHeader,
 	CODEX_BASE_URL,
@@ -356,6 +358,7 @@ async function callCodexSearch(
 		systemPrompt?: string;
 		searchContextSize?: "low" | "medium" | "high";
 		modelId: string;
+		provider: string;
 		fetch?: FetchImpl;
 		transport: CodexSearchTransport;
 	},
@@ -387,13 +390,19 @@ async function callCodexSearch(
 		instructions: options.systemPrompt ?? DEFAULT_INSTRUCTIONS,
 	};
 
-	const fetchImpl = options.fetch ?? fetch;
-	const response = await fetchImpl(options.transport.url, {
-		method: "POST",
-		headers,
-		body: JSON.stringify(body),
-		signal: withHardTimeout(options.signal, options.timeoutMs),
+	const accountIdentity = resolveCodexAccountIdentity({
+		accountId: auth.accountId,
+		apiKey: auth.accessToken,
 	});
+	const fetchImpl = options.fetch ?? proxyFetch(options.provider, accountIdentity.accountKey);
+	const response = await withProxyAccount(options.provider, accountIdentity.accountKey, () =>
+		fetchImpl(options.transport.url, {
+			method: "POST",
+			headers,
+			body: JSON.stringify(body),
+			signal: withHardTimeout(options.signal, options.timeoutMs),
+		}),
+	);
 
 	if (!response.ok) {
 		const errorText = await response.text();
@@ -575,6 +584,7 @@ export async function searchCodex(params: SearchParams): Promise<SearchResponse>
 			systemPrompt: params.systemPrompt,
 			searchContextSize: "high",
 			modelId: params.model.id,
+			provider: params.model.provider,
 			fetch: params.fetch,
 			transport: requestTransport,
 		});

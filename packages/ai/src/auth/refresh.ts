@@ -5,7 +5,8 @@ import * as AIError from "../error";
 import { getOAuthProvider, normalizeOAuthCredentialExpiry, refreshOAuthToken } from "../registry/oauth";
 import type { OAuthCredentials, OAuthProvider } from "../registry/oauth/types";
 import type { Provider } from "../types";
-import { installProxyFetch, withProxyProvider } from "../utils/proxy";
+import { resolveCodexAccountIdentity } from "../providers/openai-codex/account-identity";
+import { installProxyFetch, withProxyAccount } from "../utils/proxy";
 import { raceSignal } from "./abort";
 import type { CredentialBlocks } from "./blocks";
 import { authCredentialEquals, type CredentialPool, credentialDisabledEvent } from "./pool";
@@ -933,7 +934,15 @@ export class OAuthRefresher {
 				// A refresh started for another request may adopt the very token this
 				// request was refused with; refresh again instead of returning it.
 				if (rejectedAccess === undefined || joined.access !== rejectedAccess) return joined;
-				return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess, accept);
+				return this.#refreshSingleFlight(
+					provider,
+					credential,
+					credentialId,
+					signal,
+					reason,
+					rejectedAccess,
+					accept,
+				);
 			}
 		}
 		if (Date.now() + OAUTH_REFRESH_SKEW_MS < credential.expires) return credential;
@@ -1051,6 +1060,16 @@ export class OAuthRefresher {
 		if (overrideRefresh && credentialId !== undefined) {
 			refreshPromise = overrideRefresh(provider, credentialId, credential, signal, reason);
 		} else {
+			const accountKey =
+				provider === "openai-codex"
+					? resolveCodexAccountIdentity({
+							profile:
+								credentialId === undefined ? undefined : this.#deps.store.getCredentialProfile?.(credentialId),
+							accountId: credential.accountId,
+							apiKey: credential.access,
+							email: credential.email,
+						}).accountKey
+					: undefined;
 			const customProvider = getOAuthProvider(provider);
 			if (customProvider) {
 				if (!customProvider.refreshToken) {
@@ -1060,9 +1079,13 @@ export class OAuthRefresher {
 					});
 				}
 				installProxyFetch();
-				refreshPromise = withProxyProvider(provider, () => customProvider.refreshToken!(credential, signal));
+				refreshPromise = withProxyAccount(provider, accountKey, () =>
+					customProvider.refreshToken!(credential, signal),
+				);
 			} else {
-				refreshPromise = refreshOAuthToken(provider as OAuthProvider, credential, signal);
+				refreshPromise = withProxyAccount(provider, accountKey, () =>
+					refreshOAuthToken(provider as OAuthProvider, credential, signal),
+				);
 			}
 		}
 		// Stop awaiting after `timeoutMs` or on `signal`. Leased exchanges pass no

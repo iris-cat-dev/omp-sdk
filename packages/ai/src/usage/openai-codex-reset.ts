@@ -20,6 +20,8 @@
  */
 import { toNumber } from "@oh-my-pi/pi-catalog/utils";
 import { USER_AGENT } from "@oh-my-pi/pi-utils";
+import { resolveCodexAccountIdentity } from "../providers/openai-codex/account-identity";
+import { withProxyAccount } from "../utils/proxy";
 import type { FetchImpl } from "../types";
 import { isRecord } from "../utils";
 import { normalizeCodexBaseUrl } from "./openai-codex-base-url";
@@ -127,9 +129,12 @@ function parseCredit(value: unknown): CodexResetCredit | null {
  */
 export async function listCodexResetCredits(auth: CodexResetAuth): Promise<CodexResetCreditList | null> {
 	const url = buildUrl(auth.baseUrl, RESET_CREDITS_PATH);
+	const accountIdentity = resolveCodexAccountIdentity({ accountId: auth.accountId, apiKey: auth.accessToken });
 	let payload: unknown;
 	try {
-		const response = await auth.fetch(url, { headers: buildHeaders(auth, false), signal: auth.signal });
+		const response = await withProxyAccount("openai-codex", accountIdentity.accountKey, () =>
+			auth.fetch(url, { headers: buildHeaders(auth, false), signal: auth.signal }),
+		);
 		if (!response.ok) return null;
 		payload = await response.json();
 	} catch {
@@ -184,16 +189,19 @@ export async function consumeCodexResetCredit(
 ): Promise<CodexResetConsumeResult> {
 	const redeemRequestId = auth.redeemRequestId ?? crypto.randomUUID();
 	const url = buildUrl(auth.baseUrl, RESET_CREDITS_CONSUME_PATH);
-	const response = await auth.fetch(url, {
-		method: "POST",
-		headers: buildHeaders(auth, true),
-		body: JSON.stringify({
-			credit_id: auth.creditId,
-			redeem_request_id: redeemRequestId,
-			account_id: auth.accountId,
+	const accountIdentity = resolveCodexAccountIdentity({ accountId: auth.accountId, apiKey: auth.accessToken });
+	const response = await withProxyAccount("openai-codex", accountIdentity.accountKey, () =>
+		auth.fetch(url, {
+			method: "POST",
+			headers: buildHeaders(auth, true),
+			body: JSON.stringify({
+				credit_id: auth.creditId,
+				redeem_request_id: redeemRequestId,
+				account_id: auth.accountId,
+			}),
+			signal: auth.signal,
 		}),
-		signal: auth.signal,
-	});
+	);
 	let body: unknown;
 	try {
 		body = await response.json();

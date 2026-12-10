@@ -1,4 +1,5 @@
 import { scheduler } from "node:timers/promises";
+import { getCodexAccountId } from "@oh-my-pi/pi-catalog/wire/codex";
 import * as AIError from "../error";
 import { isUsageLimitOutcome } from "../error/rate-limit";
 import { extractProviderRetryHint } from "../utils/retry-after";
@@ -17,7 +18,7 @@ import type { CredentialBlocks } from "./blocks";
 import type { KeyOverrides } from "./cascade";
 import type { SessionAffinity } from "./affinity";
 import type { CredentialPool } from "./pool";
-import type { AuthCredentialStore } from "./store";
+import { activeCredentialQuarantineUntil, type AuthCredentialStore } from "./store";
 import type {
 	AuthCredential,
 	CredentialRotation,
@@ -460,6 +461,53 @@ export class RateLimits implements LimitsApi {
 		if (AIError.isProviderAccessRetired(provider)) return { switched: false };
 		await this.#deps.pool.adoptExternalChanges();
 		const error = options?.error;
+		// Never rotate a Codex `cyber_policy` rejection onto sibling accounts.
+		if (AIError.isCodexCyberPolicyError(error)) return { switched: false };
+
+		// Team 402 `deactivated_workspace`: quarantine and block every local seat
+		// sharing the same `chatgpt_account_id`, while still allowing rotation to
+		// healthy credentials from other workspaces.
+		if (provider === "openai-codex" && AIError.isCodexDeactivatedWorkspaceError(error)) {
+			const sessionCredential = await this.#resolveCredentialTarget(provider, sessionId, {
+				credentialId: options?.credentialId,
+				apiKey: options?.apiKey,
+				allowStaleOAuthBearer: true,
+			});
+			const entries = this.#deps.pool.entries(provider);
+			const targetEntry = sessionCredential ? entries[sessionCredential.index] : undefined;
+			const workspaceId =
+				targetEntry?.credential.type === "oauth"
+					? (targetEntry.credential.accountId ?? getCodexAccountId(targetEntry.credential.access))
+					: options?.apiKey
+						? getCodexAccountId(options.apiKey)
+						: undefined;
+			const providerKey = providerTypeKey(provider, "oauth");
+			const blockUntilMs = Date.now() + 24 * 60 * 60_000;
+			if (workspaceId) {
+				this.#deps.store.quarantineCodexWorkspace?.(workspaceId, "team_deactivated", null);
+				for (let index = 0; index < entries.length; index += 1) {
+					const entry = entries[index];
+					if (!entry || entry.credential.type !== "oauth") continue;
+					const entryWorkspace = entry.credential.accountId ?? getCodexAccountId(entry.credential.access);
+					if (entryWorkspace !== workspaceId) continue;
+					this.#deps.blocks.mark(provider, providerKey, index, blockUntilMs, AUTH_BLOCK_SCOPE);
+				}
+			} else if (sessionCredential) {
+				if (targetEntry) {
+					this.#deps.store.setCredentialQuarantine?.(targetEntry.id, "team_deactivated", null);
+				}
+				this.#deps.blocks.mark(provider, providerKey, sessionCredential.index, blockUntilMs, AUTH_BLOCK_SCOPE);
+			}
+			this.#deps.affinity.clear(provider, sessionId);
+			const hasHealthyOtherWorkspace = entries.some((entry, index) => {
+				if (entry.credential.type !== "oauth") return false;
+				if (activeCredentialQuarantineUntil(this.#deps.store, provider, entry.id) !== undefined) return false;
+				if (this.#deps.blocks.isBlocked(provider, providerKey, index)) return false;
+				return this.#deps.affinity.allows(provider, sessionId, entry.credential);
+			});
+			return { switched: hasHealthyOtherWorkspace };
+		}
+
 		const status = AIError.status(error);
 		const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
 		const exactCursorModelPolicy = AIError.isCursorPlanAccountPolicyError(error, provider);
@@ -530,11 +578,12 @@ export class RateLimits implements LimitsApi {
 		// Snapshot sibling availability before mutating so a soft-deleting
 		// suspect hook can't reindex the answer out from under us.
 		const hasSibling = this.#deps.pool
-			.credentials(provider)
+			.entries(provider)
 			.some(
-				(credential, index) =>
+				({ credential, id }, index) =>
 					credential.type === sessionCredential.type &&
 					index !== sessionCredential.index &&
+					activeCredentialQuarantineUntil(this.#deps.store, provider, id) === undefined &&
 					!this.#deps.blocks.isBlocked(provider, providerKey, index) &&
 					this.#deps.affinity.allows(provider, sessionId, credential),
 			);
@@ -553,6 +602,22 @@ export class RateLimits implements LimitsApi {
 			Date.now() + DEFAULT_BLOCK_MS,
 			AUTH_BLOCK_SCOPE,
 		);
+
+		if (target && provider === "openai-codex" && AIError.isCodexAccountDeactivatedError(error)) {
+			this.#deps.store.setCredentialQuarantine?.(target.id, "account_deactivated", null);
+			this.#deps.blocks.mark(
+				provider,
+				providerKey,
+				sessionCredential.index,
+				Date.now() + 24 * 60 * 60_000,
+				AUTH_BLOCK_SCOPE,
+			);
+			return { switched: hasSibling };
+		}
+
+		if (target && provider === "openai-codex" && status === 403) {
+			this.#deps.store.setCredentialQuarantine?.(target.id, "auth_forbidden", Date.now() + 6 * 60 * 60_000);
+		}
 
 		if (target && AIError.isInvalidatedOAuthTokenError(error)) {
 			const disabledCause = message ?? "upstream reported invalidated OAuth token";

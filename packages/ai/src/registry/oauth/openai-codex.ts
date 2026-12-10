@@ -4,6 +4,7 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
  */
 
 import { OPENAI_HEADER_VALUES } from "@oh-my-pi/pi-catalog/wire/codex";
+import { USER_AGENT } from "@oh-my-pi/pi-utils";
 import * as AIError from "../../error";
 import type { FetchImpl } from "../../types";
 import { isRecord } from "../../utils";
@@ -161,7 +162,10 @@ async function exchangeCodeForToken(
 ): Promise<OAuthCredentials> {
 	const tokenResponse = await fetchImpl(TOKEN_URL, {
 		method: "POST",
-		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		headers: {
+			"Content-Type": "application/x-www-form-urlencoded",
+			"User-Agent": USER_AGENT,
+		},
 		body: new URLSearchParams({
 			grant_type: "authorization_code",
 			client_id: CLIENT_ID,
@@ -217,7 +221,10 @@ export async function loginOpenAICodexDevice(ctrl: OAuthController): Promise<OAu
 
 	const initResponse = await proxyFetch("openai-codex")(DEVICE_USERCODE_URL, {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: {
+			"Content-Type": "application/json",
+			"User-Agent": USER_AGENT,
+		},
 		body: JSON.stringify({ client_id: CLIENT_ID }),
 		signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
 	});
@@ -263,7 +270,10 @@ export async function loginOpenAICodexDevice(ctrl: OAuthController): Promise<OAu
 
 		const pollResponse = await proxyFetch("openai-codex")(DEVICE_TOKEN_URL, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: {
+				"Content-Type": "application/json",
+				"User-Agent": USER_AGENT,
+			},
 			body: JSON.stringify({
 				device_auth_id: initData.device_auth_id,
 				user_code: userCode,

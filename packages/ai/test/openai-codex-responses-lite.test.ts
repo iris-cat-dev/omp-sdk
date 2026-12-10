@@ -48,10 +48,9 @@ afterEach(() => {
 });
 
 function createCodexTestToken(accountId = "acc_test"): string {
-	const payload = encodeBase64(Buffer.from(
-		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
-		"utf8",
-	));
+	const payload = encodeBase64(
+		Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }), "utf8"),
+	);
 	return `aaa.${payload}.bbb`;
 }
 
@@ -583,8 +582,9 @@ describe("openai-codex Responses Lite and client metadata wire format", () => {
 		const firstMetadata = requireRecord(captured[0]?.body.client_metadata, "first client_metadata");
 		const secondMetadata = requireRecord(captured[1]?.body.client_metadata, "second client_metadata");
 		expect(firstMetadata["x-codex-installation-id"]).toBe(secondMetadata["x-codex-installation-id"]);
-		expect(firstMetadata.session_id).toBe("metadata-session-one");
-		expect(secondMetadata.session_id).toBe("metadata-session-two");
+		expect(firstMetadata.session_id).toMatch(/^[\da-f-]{36}$/);
+		expect(secondMetadata.session_id).toMatch(/^[\da-f-]{36}$/);
+		expect(secondMetadata.session_id).not.toBe(firstMetadata.session_id);
 		expect(firstMetadata.thread_id).not.toBe(secondMetadata.thread_id);
 	});
 

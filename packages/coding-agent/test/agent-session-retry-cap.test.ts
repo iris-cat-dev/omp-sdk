@@ -2448,7 +2448,7 @@ describe("AgentSession retry delay cap", () => {
 		}
 	});
 
-	it("tries every Codex account before the configured model fallback on cyber-policy denials", async () => {
+	it("moves to the configured model fallback without trying sibling Codex accounts on a cyber-policy refusal", async () => {
 		const primaryModel = getBundledModel("openai-codex", "gpt-5.6-sol");
 		const fallbackModel = getBundledModel("openai", "gpt-5.5");
 		if (!primaryModel || !fallbackModel) {
@@ -2473,8 +2473,8 @@ describe("AgentSession retry delay cap", () => {
 				const apiKey = typeof options?.apiKey === "string" ? options.apiKey : undefined;
 				if (!apiKey) throw new Error("Expected streamSimple to pass a resolved string API key");
 				requestedKeys.push(apiKey);
-				return new Set(requestedKeys).size >= 4
-					? { content: ["recovered on cyber-approved account"], stopReason: "stop" }
+				return apiKey === "openai-fallback-key"
+					? { content: ["recovered on the configured fallback"], stopReason: "stop" }
 					: CYBER_POLICY_FAILURE;
 			},
 		});
@@ -2522,22 +2522,21 @@ describe("AgentSession retry delay cap", () => {
 
 		expect(requestedModels).toEqual([
 			`${primaryModel.provider}/${primaryModel.id}`,
-			`${primaryModel.provider}/${primaryModel.id}`,
-			`${primaryModel.provider}/${primaryModel.id}`,
-			`${primaryModel.provider}/${primaryModel.id}`,
+			`${fallbackModel.provider}/${fallbackModel.id}`,
 		]);
-		expect(requestedKeys).toHaveLength(4);
-		expect([...requestedKeys].sort()).toEqual(["codex-key-A", "codex-key-B", "codex-key-C", "codex-key-D"]);
-		expect(fallbackEvents).toEqual([]);
-		expect(session.model?.provider).toBe(primaryModel.provider);
-		expect(session.model?.id).toBe(primaryModel.id);
+		expect(requestedKeys).toHaveLength(2);
+		expect(requestedKeys[0]).toMatch(/^codex-key-[A-D]$/);
+		expect(requestedKeys[1]).toBe("openai-fallback-key");
+		expect(fallbackEvents).toHaveLength(1);
+		expect(session.model?.provider).toBe(fallbackModel.provider);
+		expect(session.model?.id).toBe(fallbackModel.id);
 		expect(lastAssistant(session).content).toContainEqual({
 			type: "text",
-			text: "recovered on cyber-approved account",
+			text: "recovered on the configured fallback",
 		});
 	});
 
-	it("tries sibling Codex accounts before advisor model fallback on cyber-policy denials", async () => {
+	it("moves to the advisor model fallback without trying sibling Codex accounts on a cyber-policy refusal", async () => {
 		const mainModel = getBundledModel("anthropic", "claude-sonnet-4-5");
 		const advisorModel = getBundledModel("openai-codex", "gpt-5.6-sol");
 		const fallbackModel = getBundledModel("openai", "gpt-5.5");
@@ -2563,9 +2562,9 @@ describe("AgentSession retry delay cap", () => {
 				const apiKey = typeof options?.apiKey === "string" ? options.apiKey : undefined;
 				if (!apiKey) throw new Error("Expected advisor streamSimple to pass a resolved string API key");
 				requestedAdvisorKeys.push(apiKey);
-				if (new Set(requestedAdvisorKeys).size < 3) return CYBER_POLICY_FAILURE;
+				if (apiKey !== "openai-fallback-key") return CYBER_POLICY_FAILURE;
 				advisorRecovered.resolve();
-				return { content: ["Advisor recovered on cyber-approved account"], stopReason: "stop" };
+				return { content: ["Advisor recovered on the configured fallback"], stopReason: "stop" };
 			},
 		});
 		const requestedAdvisorModels: string[] = [];
@@ -2617,16 +2616,14 @@ describe("AgentSession retry delay cap", () => {
 		await advisorRecovered.promise;
 		await session.waitForIdle();
 
-		expect(requestedAdvisorModels).toEqual([advisorSelector, advisorSelector, advisorSelector]);
-		expect([...requestedAdvisorKeys].sort()).toEqual([
-			"advisor-codex-key-A",
-			"advisor-codex-key-B",
-			"advisor-codex-key-C",
-		]);
-		expect(fallbackEvents).toEqual([]);
+		expect(requestedAdvisorModels).toEqual([advisorSelector, fallbackSelector]);
+		expect(requestedAdvisorKeys).toHaveLength(2);
+		expect(requestedAdvisorKeys[0]).toMatch(/^advisor-codex-key-[A-C]$/);
+		expect(requestedAdvisorKeys[1]).toBe("openai-fallback-key");
+		expect(fallbackEvents).toHaveLength(1);
 		expect(session.getAdvisorAgent()?.state.model).toMatchObject({
-			provider: advisorModel.provider,
-			id: advisorModel.id,
+			provider: fallbackModel.provider,
+			id: fallbackModel.id,
 		});
 	});
 

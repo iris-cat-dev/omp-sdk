@@ -23,6 +23,7 @@
 - Added runtime plugin startup checks and `omp plugin check --fix` to persistently disable failing plugins while preserving healthy plugins, scope, settings, and feature selection.
 - Added `PluginManager.managePlugin()` and `omp plugin manage` for exact-identity, scoped feature/configuration management without loading plugin factories. Desktop projections validate declared settings, redact secret defaults and values, report configured-secret and project-override markers, and retain `null` versus empty feature selections. Native list JSON exposes profile-resolved marketplace paths.
 - Added `createAgentSession({ proxyPolicy })`, `session.setProxyPolicy()` / `getProxyPolicy()`, and RPC `set_proxy_policy` for isolated live conversation routing inherited by nested sessions.
+- Routed Codex web search, Codex Security Cloud, and Codex Live requests through per-account `openai-codex` proxy contexts with scoped session identifiers and aligned `User-Agent` headers.
 - Added explicit runtime resource inventory and release through `AgentSession.getRuntimeResources()` / `releaseRuntimeResource(resourceId)` and RPC `get_runtime_resources` / `release_runtime_resource`, reporting ownership, live handles, retention reasons and releasability; busy/shared resources and background dependencies refuse destructive release.
 - Added `setToolEnabled(name, enabled)` for queued single-tool selection changes that retain concurrently registered tools and unrelated presentation ([#122](https://github.com/iris-cat-dev/omp/issues/122)).
 - Added command-only RPC execution for registered extension commands, with explicit missing-command failure instead of submitting model input ([#129](https://github.com/iris-cat-dev/omp/issues/129)).
@@ -50,6 +51,7 @@
 
 ### Fixed
 
+- Apply the selected Codex credential's proxy route and DeviceCheck policy to both Live signaling and its sideband WebSocket.
 - Codex ChatGPT-account model denials reported as `model_not_found` now get up to two backoff retries in the same turn if account rotation and configured model fallback cannot continue. The normal retry settings still apply; other model and account denials are unchanged.
 - Fixed Windows `eval` sessions and background SDK helpers opening visible console windows in GUI hosts: isolated JavaScript eval workers now default `windowsHide: true` on `node:child_process` and `Bun.spawn`, Python eval kernels pass `CREATE_NO_WINDOW` to internal shell/installer/cleanup children and default it for nested subprocesses under hidden hosts, Electron hosts no longer invent an inheritable console when native probing fails without TTY stdio, and background media/direnv/tunnel/package-install helpers set `windowsHide: true` ([#174](https://github.com/iris-cat-dev/omp/issues/174)).
 - Fixed delayed MCP discovery causing the Desktop Team tool registry to reject a prompt. Connected MCP tools stay off the model's tool list in Team and become available again when the normal RPC tool set is restored.

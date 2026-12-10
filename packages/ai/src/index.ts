@@ -36,6 +36,7 @@ export type * from "./providers/google-vertex";
 export type * from "./providers/kimi";
 export type * from "./providers/mock";
 export type * from "./providers/ollama";
+export * from "./providers/openai-codex/account-identity";
 export type * from "./providers/openai-codex-responses";
 export type * from "./providers/openai-codex-state";
 export type * from "./providers/openai-completions";

@@ -18,6 +18,10 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
 
 import { NO_AUTH_SENTINEL } from "@oh-my-pi/pi-ai/auth-retry";
 import { attach, create, Flag, ProviderHttpError } from "@oh-my-pi/pi-ai/error";
+import {
+	resolveCodexAccountIdentity,
+	scopeCodexPromptCacheKey,
+} from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
 import { getCodexAttestationHeader } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
 import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
 import {
@@ -58,7 +62,7 @@ import {
 } from "@oh-my-pi/pi-ai/utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "@oh-my-pi/pi-ai/utils/blob-ref";
 import { captureOpenAIHttpError } from "@oh-my-pi/pi-ai/utils/openai-http";
-import { proxyFetch, wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
+import { proxyFetch, withProxyAccount, wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
 import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
 import { isBedrockOpenAIUrl } from "@oh-my-pi/pi-catalog/hosts";
 import {
@@ -966,16 +970,26 @@ export async function requestOpenAiRemoteCompaction(
 	applySessionHeader(headers, model.compat, opts?.sessionId);
 
 	// Codex endpoints require additional auth headers
+	let codexAccountKey: string | undefined;
 	if (isCodexResponses) {
 		// Keep transport loading on the actual Codex request path, not compaction policy inspection.
 		const { createOpenAICodexCompatibilityMetadata } =
 			await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
 		const accountId = getCodexAccountId(apiKey);
+		const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey });
+		codexAccountKey = accountIdentity.accountKey;
+		if (request.prompt_cache_key && accountIdentity.namespace) {
+			request.prompt_cache_key = scopeCodexPromptCacheKey(
+				request.prompt_cache_key,
+				opts?.sessionId,
+				accountIdentity.namespace,
+			);
+		}
 		if (accountId) {
 			headers[OPENAI_HEADERS.ACCOUNT_ID] = accountId;
 		}
 		applyCodexResidencyHeader(headers, apiKey);
-		const attestation = await getCodexAttestationHeader(accountId);
+		const attestation = await getCodexAttestationHeader(accountId, apiKey);
 		if (attestation) {
 			headers[OPENAI_HEADERS.ATTESTATION] = attestation;
 		}
@@ -994,6 +1008,8 @@ export async function requestOpenAiRemoteCompaction(
 					implementation: "responses_compact",
 				}),
 				includeInstallationHeader: true,
+				accountId,
+				apiKey,
 			}).headers,
 		);
 		// codex-rs routes `/responses/compact` through `build_responses_request`:
@@ -1011,12 +1027,16 @@ export async function requestOpenAiRemoteCompaction(
 		}
 	}
 
-	const response = await fetchImpl(endpoint, {
-		method: "POST",
-		headers,
-		body: stringifyJson(request),
-		signal: ptree.combineSignals(signal, opts?.timeoutMs ?? REMOTE_COMPACTION_TIMEOUT_MS),
-	});
+	const doFetch = () =>
+		fetchImpl(endpoint, {
+			method: "POST",
+			headers,
+			body: stringifyJson(request),
+			signal: ptree.combineSignals(signal, opts?.timeoutMs ?? REMOTE_COMPACTION_TIMEOUT_MS),
+		});
+	const response = codexAccountKey
+		? await withProxyAccount(model.provider, codexAccountKey, doFetch)
+		: await doFetch();
 
 	if (!response.ok) {
 		const cause = await captureOpenAIHttpError(response);

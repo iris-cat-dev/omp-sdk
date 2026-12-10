@@ -1,3 +1,4 @@
+import type { CodexAttestationPolicy, CodexCredentialProfile } from "../providers/openai-codex/account-identity";
 import type { OAuthCredentials } from "../registry/oauth/types";
 import type { Provider } from "../types";
 import type {
@@ -238,6 +239,17 @@ export interface CredentialUpstream {
 	markCredentialSuspect(credentialId: number, opts?: { signal?: AbortSignal }): Promise<void>;
 }
 
+/** Per-credential isolation profile & quarantine state (Schema v9). */
+export interface CredentialProfileStore {
+	getCredentialProfile(credentialId: number): CodexCredentialProfile | null;
+	listCredentialProfiles(provider?: string): CodexCredentialProfile[];
+	ensureCredentialProfile(credentialId: number): CodexCredentialProfile;
+	setCredentialQuarantine(credentialId: number, reason: string | null, untilMs?: number | null): void;
+	quarantineCodexWorkspace(accountId: string, reason: string, untilMs?: number | null): number[];
+	setCredentialProxyRoute(credentialId: number, proxyRouteJson: string | null): void;
+	setCredentialAttestationPolicy(credentialId: number, policy: CodexAttestationPolicy): void;
+}
+
 /**
  * Persistence abstraction consumed by {@link AuthStorage}. Core credential rows
  * and cache are always available; each other concern is supported independently.
@@ -250,8 +262,22 @@ export interface AuthCredentialStore
 		CredentialCacheStore,
 		Partial<CredentialBlockStore>,
 		Partial<CredentialRefreshLeaseStore>,
+		Partial<CredentialProfileStore>,
 		Partial<UsageLedgerStore>,
 		Partial<CredentialUpstream> {}
+
+/** A quarantine is a hard exclusion, not a rate-limit block eligible for fallback. */
+export function activeCredentialQuarantineUntil(
+	store: AuthCredentialStore,
+	provider: string,
+	credentialId: number | undefined,
+): number | undefined {
+	if (provider !== "openai-codex" || credentialId === undefined) return undefined;
+	const profile = store.getCredentialProfile?.(credentialId);
+	if (!profile?.quarantinedReason) return undefined;
+	if (profile.quarantinedUntilMs === null) return Number.MAX_SAFE_INTEGER;
+	return profile.quarantinedUntilMs > Date.now() ? profile.quarantinedUntilMs : undefined;
+}
 
 /** Narrow stores that implement the complete durable refresh-lease concern. */
 export function hasRefreshLeases(

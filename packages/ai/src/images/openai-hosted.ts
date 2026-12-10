@@ -1,3 +1,4 @@
+import { withProxyAccount } from "../utils/proxy";
 import { transportFetch } from "../utils/transport-fetch";
 import { type Api, type Model, modelKind } from "@oh-my-pi/pi-catalog/types";
 import {
@@ -11,6 +12,7 @@ import {
 import { prompt, readSseJson, USER_AGENT } from "@oh-my-pi/pi-utils";
 import { withAuth } from "../auth-retry";
 import * as AIError from "../error";
+import { resolveCodexAccountIdentity, scopeCodexSessionId } from "../providers/openai-codex/account-identity";
 import { applySessionHeader } from "../providers/inference-headers";
 import {
 	errorMessage,
@@ -79,13 +81,16 @@ async function headers(
 	applySessionHeader(result, carrier.compat, sessionId);
 	if (carrier.api === "openai-codex-responses" || carrier.provider === "openai-codex") {
 		const accountId = getCodexAccountId(key);
+		const accountIdentity = resolveCodexAccountIdentity({ accountId, apiKey: key });
 		result.delete("x-api-key");
 		if (accountId) result.set(OPENAI_HEADERS.ACCOUNT_ID, accountId);
 		applyCodexResidencyHeader(result, key);
 		result.set(OPENAI_HEADERS.BETA, OPENAI_HEADER_VALUES.BETA_RESPONSES);
 		result.set(OPENAI_HEADERS.ORIGINATOR, OPENAI_HEADER_VALUES.ORIGINATOR_CODEX);
 		result.set("User-Agent", USER_AGENT);
-		if (sessionId) result.set(OPENAI_HEADERS.SESSION_ID, sessionId);
+		if (sessionId) {
+			result.set(OPENAI_HEADERS.SESSION_ID, scopeCodexSessionId(sessionId, accountIdentity.namespace));
+		}
 	}
 	return result;
 }
@@ -202,12 +207,20 @@ export async function generateHostedImage(
 	return withAuth(
 		options.apiKey,
 		async key => {
-			const response = await fetchImpl(responsesUrl(carrier), {
-				method: "POST",
-				headers: await headers(carrier, key, options.sessionId, options.signal),
-				body: JSON.stringify(body),
-				signal: options.signal,
-			});
+			const isCodexCarrier = carrier.api === "openai-codex-responses" || carrier.provider === "openai-codex";
+			const accountKey = isCodexCarrier
+				? resolveCodexAccountIdentity({ accountId: getCodexAccountId(key), apiKey: key }).accountKey
+				: undefined;
+			const doRequest = async () =>
+				fetchImpl(responsesUrl(carrier), {
+					method: "POST",
+					headers: await headers(carrier, key, options.sessionId, options.signal),
+					body: JSON.stringify(body),
+					signal: options.signal,
+				});
+			const response = accountKey
+				? await withProxyAccount(carrier.provider, accountKey, doRequest)
+				: await doRequest();
 			if (!response.ok) {
 				const text = await response.text();
 				throw new ImageApiError(

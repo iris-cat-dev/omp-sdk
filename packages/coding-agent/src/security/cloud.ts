@@ -1,5 +1,8 @@
+import { USER_AGENT } from "@oh-my-pi/pi-utils";
 import { runtime as platformRuntime } from "@oh-my-pi/pi-utils/runtime";
+import { resolveCodexAccountIdentity } from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
 import { decodeJwt } from "@oh-my-pi/pi-ai/registry/oauth/openai-codex";
+import { proxyFetch, withProxyAccount } from "@oh-my-pi/pi-ai/utils/proxy";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import type { AuthStorage } from "../session/auth-storage";
 import { resolveExactSecurityOAuthAccess } from "./auth";
@@ -193,7 +196,7 @@ export class CodexSecurityCloudClient {
 		this.#authStorage = options.authStorage;
 		this.#account = options.account;
 		this.#baseUrl = (options.baseUrl ?? DEFAULT_CLOUD_BASE_URL).replace(/\/$/, "");
-		this.#fetch = options.fetch ?? fetch;
+		this.#fetch = options.fetch ?? proxyFetch("openai-codex");
 	}
 
 	async #request(pathname: string, options: CloudRequestOptions = {}): Promise<JsonObject> {
@@ -214,16 +217,23 @@ export class CodexSecurityCloudClient {
 			const headers: Record<string, string> = {
 				Accept: "application/json",
 				Authorization: `Bearer ${access.accessToken}`,
+				"User-Agent": USER_AGENT,
 			};
 			const accountId = access.accountId ?? this.#account.accountId;
 			if (accountId) headers["ChatGPT-Account-Id"] = accountId;
 			if (body) headers["Content-Type"] = "application/json";
-			const response = await this.#fetch(url, {
-				method: options.method ?? "GET",
-				headers,
-				body: body ? JSON.stringify(body) : undefined,
-				signal: options.signal,
+			const accountIdentity = resolveCodexAccountIdentity({
+				accountId,
+				apiKey: access.accessToken,
 			});
+			const response = await withProxyAccount("openai-codex", accountIdentity.accountKey, () =>
+				this.#fetch(url, {
+					method: options.method ?? "GET",
+					headers,
+					body: body ? JSON.stringify(body) : undefined,
+					signal: options.signal,
+				}),
+			);
 			if (response.status === 401 && attempt === 0) continue;
 			if (!response.ok) throw new CodexSecurityCloudHttpError(response.status, url.pathname);
 			return object(await response.json());

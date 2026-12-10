@@ -2,12 +2,17 @@ import { createModelWebSocket } from "@oh-my-pi/pi-ai/utils/model-websocket";
 import type { ModelWebSocket } from "@oh-my-pi/pi-ai/utils/model-websocket";
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { type AuthStorage, type OAuthAccess, withOAuthAccess } from "@oh-my-pi/pi-ai";
-import { getProxyForUrl, wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
+import { getCodexAttestationHeader } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
+import { proxyFetch } from "@oh-my-pi/pi-ai/utils/proxy";
+import {
+	resolveCodexAccountIdentity,
+	scopeCodexSessionId,
+	type CodexAccountIdentityContext,
+} from "@oh-my-pi/pi-ai/providers/openai-codex/account-identity";
 import { CODEX_BASE_URL, getCodexAccountId, OPENAI_HEADERS } from "@oh-my-pi/pi-catalog/wire/codex";
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 import { LiveWebRtcPeer } from "@oh-my-pi/pi-natives";
 import { assertNativeCapability } from "../native-capabilities";
-import { generateCodexAttestation } from "./attestation";
 import {
 	buildLiveSessionPayload,
 	type LiveClientMessage,
@@ -28,8 +33,8 @@ type Lifecycle = "idle" | "connecting" | "connected" | "closing" | "closed";
 interface LiveSignalingResult {
 	answer: string;
 	callId: string;
-	access: OAuthAccess;
-	attestation: string | undefined;
+	headers: Record<string, string>;
+	accountKey: string | undefined;
 }
 
 class LiveSignalingError extends Error {
@@ -88,7 +93,9 @@ function liveSessionHeaders(
 	sessionId: string,
 	realtimeSessionId: string,
 	attestation: string | undefined,
+	accountIdentity: CodexAccountIdentityContext,
 ): Record<string, string> {
+	const scopedSessionId = scopeCodexSessionId(sessionId, accountIdentity.namespace);
 	const headers: Record<string, string> = {
 		Authorization: `Bearer ${access.accessToken}`,
 		"OpenAI-Alpha": "quicksilver=v2",
@@ -96,11 +103,10 @@ function liveSessionHeaders(
 		"x-session-id": realtimeSessionId,
 		[OPENAI_HEADERS.ORIGINATOR]: LIVE_ORIGINATOR,
 		[OPENAI_HEADERS.VERSION]: getCodexClientVersion(),
-		[OPENAI_HEADERS.SESSION_ID]: sessionId,
-		[OPENAI_HEADERS.THREAD_ID]: sessionId,
+		[OPENAI_HEADERS.SESSION_ID]: scopedSessionId,
+		[OPENAI_HEADERS.THREAD_ID]: scopedSessionId,
 	};
-	const accountId = access.accountId ?? getCodexAccountId(access.accessToken);
-	if (accountId) headers[OPENAI_HEADERS.ACCOUNT_ID] = accountId;
+	if (accountIdentity.accountId) headers[OPENAI_HEADERS.ACCOUNT_ID] = accountIdentity.accountId;
 	if (attestation) headers["x-oai-attestation"] = attestation;
 	return headers;
 }
@@ -179,7 +185,7 @@ export class CodexLiveTransport {
 			this.#sdpAnswer = signaling.answer;
 		}
 		if (this.#state !== "connecting") throw abortReason(this.#options.signal);
-		await this.#connectSideband(signaling.callId, signaling.access, signaling.attestation);
+		await this.#connectSideband(signaling);
 		if (this.#state !== "connecting") throw abortReason(this.#options.signal);
 		this.#state = "connected";
 	}
@@ -209,11 +215,10 @@ export class CodexLiveTransport {
 	}
 
 	async #signal(offer: string): Promise<LiveSignalingResult> {
-		const attestation = await generateCodexAttestation();
 		return await withOAuthAccess(
 			this.#options.authStorage,
 			LIVE_PROVIDER,
-			access => this.#signalWithAccess(offer, access, attestation),
+			access => this.#signalWithAccess(offer, access),
 			{
 				sessionId: this.#options.sessionId,
 				signal: this.#options.signal,
@@ -222,20 +227,21 @@ export class CodexLiveTransport {
 		);
 	}
 
-	async #signalWithAccess(
-		offer: string,
-		access: OAuthAccess,
-		attestation: string | undefined,
-	): Promise<LiveSignalingResult> {
-		const headers = new Headers({
-			...liveSessionHeaders(access, this.#options.sessionId, this.#realtimeSessionId, attestation),
-			Accept: "*/*",
-			"Content-Type": "application/json",
-		});
-		const fetchImpl = wrapFetchForProxy(fetch, LIVE_PROVIDER);
+	async #signalWithAccess(offer: string, access: OAuthAccess): Promise<LiveSignalingResult> {
+		const accountId = access.accountId ?? getCodexAccountId(access.accessToken);
+		const identity = resolveCodexAccountIdentity({ accountId, apiKey: access.accessToken });
+		const attestation = await getCodexAttestationHeader(accountId, access.accessToken);
+		const headers = liveSessionHeaders(
+			access,
+			this.#options.sessionId,
+			this.#realtimeSessionId,
+			attestation,
+			identity,
+		);
+		const fetchImpl = proxyFetch(LIVE_PROVIDER, identity.accountKey);
 		const response = await fetchImpl(SIGNALING_URL, {
 			method: "POST",
-			headers,
+			headers: { ...headers, Accept: "*/*", "Content-Type": "application/json" },
 			body: JSON.stringify({
 				sdp: offer,
 				session: buildLiveSessionPayload(this.#options.instructions, this.#options.voice),
@@ -254,14 +260,14 @@ export class CodexLiveTransport {
 		if (!callId) {
 			throw new LiveSignalingError(response.status, "Codex live signaling returned no valid call ID");
 		}
-		return { answer, callId, access, attestation };
+		return { answer, callId, headers, accountKey: identity.accountKey };
 	}
 
-	async #connectSideband(callId: string, access: OAuthAccess, attestation: string | undefined): Promise<void> {
+	async #connectSideband(signaling: LiveSignalingResult): Promise<void> {
 		let failure = new Error("Codex live sideband connection failed");
 		for (let attempt = 0; attempt < SIDEBAND_CONNECT_ATTEMPTS; attempt++) {
 			try {
-				await this.#openSideband(callId, access, attestation);
+				await this.#openSideband(signaling);
 				return;
 			} catch (cause) {
 				failure = cause instanceof Error ? cause : new Error(String(cause));
@@ -272,13 +278,12 @@ export class CodexLiveTransport {
 		throw failure;
 	}
 
-	async #openSideband(callId: string, access: OAuthAccess, attestation: string | undefined): Promise<void> {
-		const url = buildLiveSidebandUrl(callId);
-		const options = {
-			headers: liveSessionHeaders(access, this.#options.sessionId, this.#realtimeSessionId, attestation),
-			proxy: getProxyForUrl(LIVE_PROVIDER, new URL(url)),
-		};
-		const socket = createModelWebSocket(url, options);
+	async #openSideband({ callId, headers, accountKey }: LiveSignalingResult): Promise<void> {
+		const socket = createModelWebSocket(buildLiveSidebandUrl(callId), {
+			headers,
+			provider: LIVE_PROVIDER,
+			accountKey,
+		});
 		socket.binaryType = "nodebuffer";
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
 		let opened = false;

@@ -17,6 +17,7 @@
 - Added image-input rejection classification that distinguishes invalid images and explicit media budgets from authentication, model-capability, and service failures.
 - Added local Codex CLI refresh-token import to AuthStorage for headless hosts, with normal workspace identity, credential deduplication, and token rotation.
 - Added direct Codex subscription image generation and editing with `openai-codex/gpt-image-2.6-sunburst` and `openai-codex/gpt-image-2.6-flare`, without a Responses carrier or fallback.
+- Added SQLite Schema v9 per-account Codex isolation profiles (`auth_credential_profiles`) with unique `installation_id` and `identity_seed` namespace scoping, per-account isolated undici/WebSocket connection pools with strict fail-closed HTTP/HTTPS proxy routing, disabled cross-account DeviceCheck attestation by default, blocked `cyber_policy` sibling-account rotation, and linked Team `402 deactivated_workspace` quarantine.
 
 ### Changed
 
@@ -24,6 +25,9 @@
 
 ### Fixed
 
+- Keep Codex HTTPS proxy connections separate by credential on Bun, without sharing identity profiles across independent credential databases.
+- Exclude quarantined Codex credentials from OAuth fallback, and do not replay a Codex `cyber_policy` refusal through another credential even when it arrives as HTTP 403.
+- Reset and release account-scoped Codex metadata after compaction and session disposal without disturbing other local sessions.
 - Desktop Team Codex bindings constrain credential refreshes, model discovery, and usage probes to one local SQLite OAuth row; removing or disabling the row fails the bound request instead of unlocking sibling or API-key selection.
 - Vertex API-key requests honor configured projects and explicit locations while preserving the project-less Express route.
 - Official Gemini API and project-scoped Vertex can resume Gemini 4 Long Decode streams within one assistant turn and aggregate usage across segments.

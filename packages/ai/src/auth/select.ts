@@ -30,7 +30,7 @@ import {
 	type UsageRankingResult,
 } from "./rank";
 import { mergeRefreshedCredential, OAUTH_REFRESH_SKEW_MS, type OAuthRefresher } from "./refresh";
-import type { AuthCredentialStore } from "./store";
+import { activeCredentialQuarantineUntil, type AuthCredentialStore } from "./store";
 import {
 	type ApiKeyCredential,
 	type AuthApiKeyOptions,
@@ -373,6 +373,22 @@ export class CredentialSelector {
 		};
 	}
 
+	#quarantinedUntilMs(provider: string, index: number): number | undefined {
+		return activeCredentialQuarantineUntil(this.#deps.store, provider, this.#deps.pool.entries(provider)[index]?.id);
+	}
+
+	#isOAuthBlockedOrQuarantined(
+		provider: string,
+		providerKey: string,
+		index: number,
+		blockScopes?: string | readonly string[],
+	): boolean {
+		return (
+			this.#quarantinedUntilMs(provider, index) !== undefined ||
+			this.#deps.blocks.isBlocked(provider, providerKey, index, blockScopes)
+		);
+	}
+
 	async #fetchOAuthSelectionUsage(
 		provider: string,
 		providerKey: string,
@@ -380,6 +396,10 @@ export class CredentialSelector {
 		blockScopes: string | readonly string[] | undefined,
 		options?: AuthApiKeyOptions,
 	): Promise<UsageRankingResult<OAuthCredential>> {
+		const quarantinedUntil = this.#quarantinedUntilMs(provider, selection.index);
+		if (quarantinedUntil !== undefined) {
+			return { selection, usage: null, usageChecked: false, blockedUntil: quarantinedUntil };
+		}
 		let blockedUntil = this.#deps.blocks.blockedUntil(provider, providerKey, selection.index, blockScopes);
 		let usage: UsageReport | null = null;
 		let usageChecked = false;
@@ -680,7 +700,7 @@ export class CredentialSelector {
 		const sessionPreferredIsAvailable =
 			sessionPreferredIndex !== undefined &&
 			sessionPreferredCanRefreshOrUse &&
-			!this.#deps.blocks.isBlocked(provider, providerKey, sessionPreferredIndex, blockScopes);
+			!this.#isOAuthBlockedOrQuarantined(provider, providerKey, sessionPreferredIndex, blockScopes);
 		const sessionPinIsExplicit = sessionCredential?.type === "oauth" && sessionCredential.explicit === true;
 		const rankDespitePin =
 			!sessionPreferredIsAvailable ||
@@ -766,7 +786,7 @@ export class CredentialSelector {
 
 		const sessionPreferredCandidate = candidates.findIndex(
 			candidate =>
-				!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes) &&
+				!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes) &&
 				candidate.selection.index === sessionPreferredIndex,
 		);
 		const preferredCandidate = sessionPreferredCandidate === -1 ? undefined : candidates[sessionPreferredCandidate];
@@ -781,7 +801,7 @@ export class CredentialSelector {
 				candidate =>
 					candidate !== preferredCandidate &&
 					!(excludePreflightFailures && preflightFailures.has(candidate)) &&
-					!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes),
+					!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes),
 			);
 			if (
 				rankedWinner?.reclaimReady === true &&
@@ -803,7 +823,7 @@ export class CredentialSelector {
 					preferredCandidate.allowanceSpent === true &&
 					candidate.usage !== null &&
 					candidate.allowanceSpent === false &&
-					!this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes)
+					!this.#isOAuthBlockedOrQuarantined(provider, providerKey, candidate.selection.index, blockScopes)
 				);
 			});
 		};
@@ -1140,6 +1160,7 @@ export class CredentialSelector {
 			allowFallback = true,
 		} = usageOptions;
 		const binding = this.#deps.affinity.strictCodexBinding(provider);
+		if (this.#quarantinedUntilMs(provider, selection.index) !== undefined) return undefined;
 		if (
 			!allowBlocked &&
 			this.#deps.blocks.isBlocked(provider, providerKey, selection.index, blockScopes ?? blockScope)
@@ -1155,6 +1176,7 @@ export class CredentialSelector {
 		// usage/refresh awaits below can shift positional indices, so every later
 		// refresh / persist / CAS-disable addresses the row by this stable id.
 		const credentialId = this.#deps.pool.entries(provider)[selection.index]?.id;
+		if (activeCredentialQuarantineUntil(this.#deps.store, provider, credentialId) !== undefined) return undefined;
 		if (binding && !this.#deps.affinity.matchesStrictCodexBinding(binding, credentialId, selection.credential)) {
 			return undefined;
 		}
@@ -1276,6 +1298,7 @@ export class CredentialSelector {
 					}
 				}
 			}
+			if (activeCredentialQuarantineUntil(this.#deps.store, provider, credentialId) !== undefined) return undefined;
 			this.#deps.pool.noteBearer(provider, result.apiKey, credentialId);
 			if (options?.recordAffinity !== false) {
 				this.#deps.affinity.recordSelection(
