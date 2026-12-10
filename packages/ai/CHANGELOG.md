@@ -25,6 +25,9 @@
 
 ### Fixed
 
+- Keep Codex HTTPS proxy connections separate by credential on Bun, without sharing identity profiles across independent credential databases.
+- Exclude quarantined Codex credentials from OAuth fallback, and do not replay a Codex `cyber_policy` refusal through another credential even when it arrives as HTTP 403.
+- Reset and release account-scoped Codex metadata after compaction and session disposal without disturbing other local sessions.
 - Desktop Team Codex bindings constrain credential refreshes, model discovery, and usage probes to one local SQLite OAuth row; removing or disabling the row fails the bound request instead of unlocking sibling or API-key selection.
 - Vertex API-key requests honor configured projects and explicit locations while preserving the project-less Express route.
 - Official Gemini API and project-scoped Vertex can resume Gemini 4 Long Decode streams within one assistant turn and aggregate usage across segments.

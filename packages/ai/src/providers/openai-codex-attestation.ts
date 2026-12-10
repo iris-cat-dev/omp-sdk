@@ -1,7 +1,4 @@
-import {
-	deriveCodexAttestationSessionId,
-	resolveCodexAccountIdentity,
-} from "./openai-codex/account-identity";
+import { deriveCodexAttestationSessionId, resolveCodexAccountIdentity } from "./openai-codex/account-identity";
 
 export interface CodexAttestationContext {
 	accountId?: string;

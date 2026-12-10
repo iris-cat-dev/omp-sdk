@@ -9,10 +9,7 @@ import {
 import { getCodexClientVersion } from "@oh-my-pi/pi-catalog/wire/codex-version";
 import { isRecord, USER_AGENT } from "@oh-my-pi/pi-utils";
 import { withAuth } from "../auth-retry";
-import {
-	resolveCodexAccountIdentity,
-	scopeCodexSessionId,
-} from "../providers/openai-codex/account-identity";
+import { resolveCodexAccountIdentity, scopeCodexSessionId } from "../providers/openai-codex/account-identity";
 import { withProxyAccount } from "../utils/proxy";
 import { transportFetch } from "../utils/transport-fetch";
 import { decodeImageResponse, modelHeaders, parseImageApiResponse, resolveOpenAIImageSize, toDataUrl } from "./shared";

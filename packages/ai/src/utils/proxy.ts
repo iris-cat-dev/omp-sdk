@@ -110,11 +110,14 @@ const proxyContext = new AsyncLocalStorage<{
 	accountKey?: string;
 }>();
 let defaultController = new ProxyPolicyController();
-let accountProxyRouteResolver: ((provider: string | undefined, accountKey: string) => ProxyRoute | undefined) | undefined;
+type AccountProxyRouteResolver = (
+	provider: string | undefined,
+	accountKey: string,
+	routes: ProxyPolicy["accounts"],
+) => ProxyRoute | undefined;
+let accountProxyRouteResolver: AccountProxyRouteResolver | undefined;
 
-export function setAccountProxyRouteResolver(
-	resolver: ((provider: string | undefined, accountKey: string) => ProxyRoute | undefined) | undefined,
-): void {
+export function setAccountProxyRouteResolver(resolver: AccountProxyRouteResolver | undefined): void {
 	accountProxyRouteResolver = resolver;
 }
 
@@ -269,7 +272,7 @@ function resolveProxyRoute(provider?: string, accountKey?: string): ProxyRoute |
 				}
 			}
 		}
-		const resolvedFromProfile = accountProxyRouteResolver?.(id, effectiveAccountKey);
+		const resolvedFromProfile = accountProxyRouteResolver?.(id, effectiveAccountKey, policy.accounts);
 		if (resolvedFromProfile) {
 			return validateRoute(resolvedFromProfile);
 		}

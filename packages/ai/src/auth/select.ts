@@ -30,7 +30,7 @@ import {
 	type UsageRankingResult,
 } from "./rank";
 import { mergeRefreshedCredential, OAUTH_REFRESH_SKEW_MS, type OAuthRefresher } from "./refresh";
-import type { AuthCredentialStore } from "./store";
+import { activeCredentialQuarantineUntil, type AuthCredentialStore } from "./store";
 import {
 	type ApiKeyCredential,
 	type AuthApiKeyOptions,
@@ -374,13 +374,7 @@ export class CredentialSelector {
 	}
 
 	#quarantinedUntilMs(provider: string, index: number): number | undefined {
-		if (provider !== "openai-codex") return undefined;
-		const entry = this.#deps.pool.entries(provider)[index];
-		if (!entry) return undefined;
-		const profile = this.#deps.store.getCredentialProfile?.(entry.id);
-		if (!profile?.quarantinedReason) return undefined;
-		if (profile.quarantinedUntilMs === null) return Number.MAX_SAFE_INTEGER;
-		return profile.quarantinedUntilMs > Date.now() ? profile.quarantinedUntilMs : undefined;
+		return activeCredentialQuarantineUntil(this.#deps.store, provider, this.#deps.pool.entries(provider)[index]?.id);
 	}
 
 	#isOAuthBlockedOrQuarantined(
@@ -1166,9 +1160,10 @@ export class CredentialSelector {
 			allowFallback = true,
 		} = usageOptions;
 		const binding = this.#deps.affinity.strictCodexBinding(provider);
+		if (this.#quarantinedUntilMs(provider, selection.index) !== undefined) return undefined;
 		if (
 			!allowBlocked &&
-			this.#isOAuthBlockedOrQuarantined(provider, providerKey, selection.index, blockScopes ?? blockScope)
+			this.#deps.blocks.isBlocked(provider, providerKey, selection.index, blockScopes ?? blockScope)
 		) {
 			return undefined;
 		}
@@ -1181,6 +1176,7 @@ export class CredentialSelector {
 		// usage/refresh awaits below can shift positional indices, so every later
 		// refresh / persist / CAS-disable addresses the row by this stable id.
 		const credentialId = this.#deps.pool.entries(provider)[selection.index]?.id;
+		if (activeCredentialQuarantineUntil(this.#deps.store, provider, credentialId) !== undefined) return undefined;
 		if (binding && !this.#deps.affinity.matchesStrictCodexBinding(binding, credentialId, selection.credential)) {
 			return undefined;
 		}
@@ -1302,6 +1298,7 @@ export class CredentialSelector {
 					}
 				}
 			}
+			if (activeCredentialQuarantineUntil(this.#deps.store, provider, credentialId) !== undefined) return undefined;
 			this.#deps.pool.noteBearer(provider, result.apiKey, credentialId);
 			if (options?.recordAffinity !== false) {
 				this.#deps.affinity.recordSelection(

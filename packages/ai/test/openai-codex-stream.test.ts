@@ -2244,14 +2244,12 @@ describe("openai-codex streaming", () => {
 		const metadata = requireRecord(sentRequests[0]?.client_metadata, "client_metadata");
 		const turnMetadata = parseTurnMetadata(metadata);
 		expect(metadata).toMatchObject({
-			session_id: "ws-lite-session",
 			ws_request_header_x_openai_internal_codex_responses_lite: "true",
-			"x-codex-installation-id": TEST_INSTALLATION_ID,
 		});
 		expect(metadata.workspace_kind).toBeUndefined();
 		expect(turnMetadata).toMatchObject({
-			installation_id: TEST_INSTALLATION_ID,
-			session_id: "ws-lite-session",
+			installation_id: metadata["x-codex-installation-id"],
+			session_id: metadata.session_id,
 			thread_id: metadata.thread_id,
 			turn_id: metadata.turn_id,
 			window_id: metadata["x-codex-window-id"],
@@ -3360,6 +3358,8 @@ describe("openai-codex streaming", () => {
 		});
 
 		const sessionId = "test-session-123";
+		let capturedHeaders: Headers | undefined;
+		let capturedCacheKey: unknown;
 		const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
 			const url = typeof input === "string" ? input : input.toString();
 			if (url === "https://api.github.com/repos/openai/codex/releases/latest") {
@@ -3369,16 +3369,8 @@ describe("openai-codex streaming", () => {
 				return new Response("PROMPT", { status: 200, headers: { etag: '"etag"' } });
 			}
 			if (url === "https://chatgpt.com/backend-api/codex/responses") {
-				const headers = init?.headers instanceof Headers ? init.headers : undefined;
-				// Verify sessionId is set in headers
-				expect(headers?.get("session-id")).toBe(sessionId);
-				expect(headers?.has("conversation_id")).toBe(false);
-				expect(headers?.has("session_id")).toBe(false);
-				expect(headers?.get("x-client-request-id")).toBe(sessionId);
-
-				// Verify sessionId is set in request body as prompt_cache_key
-				const body = JSON.parse(decodeCodexRequestBody(init?.body)) as Record<string, unknown>;
-				expect(body?.prompt_cache_key).toBe(sessionId);
+				capturedHeaders = new Headers(init?.headers);
+				capturedCacheKey = JSON.parse(decodeCodexRequestBody(init?.body)).prompt_cache_key;
 
 				return new Response(stream, {
 					status: 200,
@@ -3411,7 +3403,13 @@ describe("openai-codex streaming", () => {
 			sessionId,
 			fetch: fetchMock as FetchImpl,
 		});
-		await streamResult.result();
+		expect((await streamResult.result()).stopReason).toBe("stop");
+		const wireSession = capturedHeaders?.get("session-id");
+		expect(wireSession).toMatch(/^[\da-f-]{36}$/);
+		expect(capturedHeaders?.has("conversation_id")).toBe(false);
+		expect(capturedHeaders?.has("session_id")).toBe(false);
+		expect(capturedHeaders?.get("x-client-request-id")).toBe(wireSession);
+		expect(capturedCacheKey).toBe(wireSession);
 	});
 	it("keeps prompt_cache_key separate from Codex conversation headers", async () => {
 		const tempDir = TempDir.createSync("@pi-codex-stream-");
@@ -3450,9 +3448,11 @@ describe("openai-codex streaming", () => {
 			promptCacheKey,
 		}).result();
 
-		expect(capturedHeaders?.get("session-id")).toBe(sessionId);
-		expect(capturedHeaders?.get("x-client-request-id")).toBe(sessionId);
-		expect(capturedBody?.prompt_cache_key).toBe(promptCacheKey);
+		const wireSession = capturedHeaders?.get("session-id");
+		expect(wireSession).toMatch(/^[\da-f-]{36}$/);
+		expect(capturedHeaders?.get("x-client-request-id")).toBe(wireSession);
+		expect(capturedBody?.prompt_cache_key).toMatch(/^[\da-f-]{36}$/);
+		expect(capturedBody?.prompt_cache_key).not.toBe(wireSession);
 
 		await streamOpenAICodexResponses(model, createCodexTestContext(), {
 			fetch: fetchMock as FetchImpl,
@@ -3462,8 +3462,8 @@ describe("openai-codex streaming", () => {
 			cacheRetention: "none",
 		}).result();
 
-		expect(capturedHeaders?.get("session-id")).toBe(sessionId);
-		expect(capturedHeaders?.get("x-client-request-id")).toBe(sessionId);
+		expect(capturedHeaders?.get("session-id")).toBe(wireSession);
+		expect(capturedHeaders?.get("x-client-request-id")).toBe(wireSession);
 		expect(capturedBody?.prompt_cache_key).toBeUndefined();
 	});
 	it("routes a side request with its parent's cache affinity while keeping its own identity", async () => {
@@ -3480,18 +3480,29 @@ describe("openai-codex streaming", () => {
 				headers: { "content-type": "text/event-stream" },
 			});
 		});
+		const apiKey = createCodexTestToken();
+		await streamOpenAICodexResponses(model, createCodexTestContext(), {
+			fetch: fetchMock as FetchImpl,
+			apiKey,
+			sessionId: "main-session",
+			preferWebsockets: false,
+		}).result();
+		const parentWireSession = capturedHeaders?.get("session-id");
+		expect(parentWireSession).toMatch(/^[\da-f-]{36}$/);
 
 		await streamOpenAICodexResponses(model, createCodexTestContext(), {
 			fetch: fetchMock as FetchImpl,
-			apiKey: createCodexTestToken(),
+			apiKey,
 			sessionId: "main-session:side:1",
 			parentSessionId: "main-session",
 			preferWebsockets: false,
 		}).result();
 
-		expect(capturedHeaders?.get("session-id")).toBe("main-session");
-		expect(capturedHeaders?.get("x-client-request-id")).toBe("main-session:side:1");
-		expect(capturedBody?.client_metadata?.session_id).toBe("main-session:side:1");
+		expect(capturedHeaders?.get("session-id")).toBe(parentWireSession);
+		const sideWireSession = capturedHeaders?.get("x-client-request-id");
+		expect(sideWireSession).toMatch(/^[\da-f-]{36}$/);
+		expect(sideWireSession).not.toBe(parentWireSession);
+		expect(capturedBody?.client_metadata?.session_id).toBe(sideWireSession ?? undefined);
 	});
 	it("applies cache retention resolution to direct Codex request body construction", async () => {
 		const model = createCodexTestModel();
@@ -4212,13 +4223,13 @@ describe("openai-codex streaming", () => {
 		const firstTurnMetadata = parseTurnMetadata(firstMetadata);
 		const continuationTurnMetadata = parseTurnMetadata(continuationMetadata);
 		expect(continuationMetadata).toMatchObject({
-			"x-codex-installation-id": TEST_INSTALLATION_ID,
+			"x-codex-installation-id": firstMetadata["x-codex-installation-id"],
 			session_id: firstMetadata.session_id,
 			thread_id: firstMetadata.thread_id,
 			turn_id: firstMetadata.turn_id,
 		});
 		expect(continuationTurnMetadata).toMatchObject({
-			installation_id: TEST_INSTALLATION_ID,
+			installation_id: firstTurnMetadata.installation_id,
 			session_id: firstTurnMetadata.session_id,
 			thread_id: firstTurnMetadata.thread_id,
 			turn_id: firstTurnMetadata.turn_id,
@@ -4799,7 +4810,7 @@ describe("openai-codex streaming", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(sentRequests).toHaveLength(2);
 		expect(sentRequests[0]?.previous_response_id).toBeUndefined();
-		expect(sentRequests[0]?.prompt_cache_key).toBe("ws-delta-session");
+		expect(sentRequests[0]?.prompt_cache_key).toMatch(/^[\da-f-]{36}$/);
 		expect(sentRequests[0]?.instructions).toBeUndefined();
 		const initialInput = sentRequests[0]?.input;
 		expect(Array.isArray(initialInput)).toBe(true);
@@ -4813,7 +4824,7 @@ describe("openai-codex streaming", () => {
 		expect(initialItems[2]?.role).toBe("user");
 		expect(sentRequests[1]?.type).toBe("response.create");
 		expect(sentRequests[1]?.previous_response_id).toBe("resp_1");
-		expect(sentRequests[1]?.prompt_cache_key).toBe("ws-delta-session");
+		expect(sentRequests[1]?.prompt_cache_key).toBe(sentRequests[0]?.prompt_cache_key);
 		expect(sentRequests[1]?.instructions).toBeUndefined();
 		const deltaInput = sentRequests[1]?.input;
 		expect(Array.isArray(deltaInput)).toBe(true);
@@ -4850,7 +4861,7 @@ describe("openai-codex streaming", () => {
 			inputItemTypes: ["user"],
 			firstInputItemType: "user",
 			canAppendBeforeRequest: true,
-			promptCacheKey: "ws-delta-session",
+			promptCacheKey: sentRequests[1]?.prompt_cache_key,
 		});
 		expect(stats?.lastTurn?.request.inputJsonBytes).toBeGreaterThan(0);
 		expect(stats?.lastTurn?.request.inputJsonBytes).toBeLessThan(1000);
@@ -5706,7 +5717,7 @@ describe("openai-codex streaming", () => {
 		expect(JSON.stringify(secondResponse.content)).toContain("Second answer");
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(sentRequests).toHaveLength(3);
-		expect(sentRequests[2]?.prompt_cache_key).toBe("ws-expired-previous-response-session");
+		expect(sentRequests[2]?.prompt_cache_key).toBe(sentRequests[0]?.prompt_cache_key);
 		const retryInput = sentRequests[2]?.input;
 		expect(Array.isArray(retryInput)).toBe(true);
 		expect(JSON.stringify(retryInput)).toContain("First question");
@@ -5933,7 +5944,7 @@ describe("openai-codex streaming", () => {
 		expect(JSON.stringify(secondResponse.content)).toContain("Second answer");
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(sentRequests).toHaveLength(3);
-		expect(sentRequests[2]?.prompt_cache_key).toBe("ws-proxy-stale-anchor-session");
+		expect(sentRequests[2]?.prompt_cache_key).toBe(sentRequests[0]?.prompt_cache_key);
 		const retryInput = sentRequests[2]?.input;
 		expect(Array.isArray(retryInput)).toBe(true);
 		expect(JSON.stringify(retryInput)).toContain("First question");
@@ -7056,7 +7067,7 @@ describe("openai-codex streaming", () => {
 			sessionId: "ws-reuse-session",
 			providerSessionState,
 		});
-		expect(prewarmHeaders?.["session-id"]).toBe("ws-reuse-session");
+		expect(prewarmHeaders?.["session-id"]).toMatch(/^[\da-f-]{36}$/);
 		expect(prewarmHeaders?.["thread-id"]).toBeDefined();
 		expect(prewarmHeaders?.["x-codex-window-id"]).toBeDefined();
 		expect(prewarmHeaders?.["x-codex-turn-metadata"]).toBeUndefined();
@@ -7635,6 +7646,7 @@ describe("openai-codex streaming", () => {
 			strategy: "memento",
 		};
 		createOpenAICodexCompatibilityMetadata({
+			apiKey: options.apiKey,
 			sessionId,
 			providerSessionState,
 			requestKind: "compaction",

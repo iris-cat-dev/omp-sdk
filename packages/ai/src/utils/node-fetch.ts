@@ -65,8 +65,11 @@ export function portableFetch(base: FetchImpl = nativeFetch): FetchImpl {
 		const proxy = options?.unix
 			? ""
 			: (options?.proxy ?? getProxyForUrl(undefined, url, effectiveAccountKey || undefined) ?? "");
-		// Bun treats an empty proxy as ambient routing; direct requests need an explicit dispatcher.
-		if (host.Bun && (proxy || options?.unix)) return base(input, { ...options, proxy } as RequestInit);
+		// Bun's native proxy pool is shared. Account-scoped fetches must use the dispatcher below.
+		// Direct fetch also needs a dispatcher to bypass Bun's ambient proxy configuration.
+		if (host.Bun && (options?.unix || (proxy && !effectiveAccountKey))) {
+			return base(input, { ...options, proxy } as RequestInit);
+		}
 		const tls = options?.tls;
 		const key = JSON.stringify([effectiveAccountKey, proxy, tls, options?.unix, options?.timeout]);
 		let cached = dispatchers.get(key);

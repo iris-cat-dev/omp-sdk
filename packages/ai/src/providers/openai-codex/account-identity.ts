@@ -127,136 +127,85 @@ export function extractCodexJwtIdentity(accessToken: string | undefined): CodexJ
 	}
 }
 
-interface IndexedCodexProfile {
-	profile: CodexCredentialProfile;
-	accountId?: string;
-	userId?: string;
-	email?: string;
-	bearerHash?: string;
+type ProfileIndex = Map<string, CodexCredentialProfile | null>;
+
+interface ProfileSnapshot {
+	byKey: Map<string, CodexCredentialProfile>;
+	byBearer: ProfileIndex;
+	byUser: ProfileIndex;
+	byWorkspace: ProfileIndex;
 }
 
-const profilesByCredentialId = new Map<number, IndexedCodexProfile>();
-const profilesByBearerHash = new Map<string, IndexedCodexProfile>();
-const profilesByAccountUser = new Map<string, IndexedCodexProfile>();
-const profilesByAccountId = new Map<string, IndexedCodexProfile[]>();
+const profileSnapshots = new Map<symbol, ProfileSnapshot>();
 
-function accountUserIndexKeys(entry: { accountId?: string; userId?: string; email?: string }): string[] {
-	const keys: string[] = [];
-	if (entry.accountId && entry.userId) keys.push(`${entry.accountId}\0uid:${entry.userId}`);
-	if (entry.accountId && entry.email) keys.push(`${entry.accountId}\0email:${entry.email}`);
-	return keys;
+function profileAccountKey(profile: CodexCredentialProfile): string {
+	return `openai-codex:profile:${profile.installationId}`;
 }
 
-function unindexProfile(existing: IndexedCodexProfile): void {
-	profilesByCredentialId.delete(existing.profile.credentialId);
-	if (existing.bearerHash && profilesByBearerHash.get(existing.bearerHash) === existing) {
-		profilesByBearerHash.delete(existing.bearerHash);
-	}
-	for (const key of accountUserIndexKeys(existing)) {
-		if (profilesByAccountUser.get(key) === existing) {
-			profilesByAccountUser.delete(key);
+function indexProfile(index: ProfileIndex, key: string, profile: CodexCredentialProfile): void {
+	const previous = index.get(key);
+	index.set(key, previous === undefined || previous?.installationId === profile.installationId ? profile : null);
+}
+
+/** Replace only this store's snapshot. All credential row ids are local to their SQLite database. */
+export function syncCodexAccountProfiles(owner: symbol, entries: readonly CodexRegisteredAccountProfile[]): void {
+	const previous = profileSnapshots.get(owner);
+	profileSnapshots.delete(owner);
+	if (entries.length > 0) {
+		const snapshot: ProfileSnapshot = {
+			byKey: new Map(),
+			byBearer: new Map(),
+			byUser: new Map(),
+			byWorkspace: new Map(),
+		};
+		for (const entry of entries) {
+			const profile = entry.profile;
+			snapshot.byKey.set(profileAccountKey(profile), profile);
+			if (entry.accessToken) indexProfile(snapshot.byBearer, sha256Hex(entry.accessToken), profile);
+			const jwt = extractCodexJwtIdentity(entry.accessToken);
+			const accountId = normalizeOptionalString(entry.accountId) ?? jwt.accountId;
+			if (!accountId) continue;
+			indexProfile(snapshot.byWorkspace, accountId, profile);
+			const userId = normalizeOptionalString(entry.userId) ?? jwt.userId;
+			const email = normalizeEmail(entry.email) ?? jwt.email;
+			if (userId) indexProfile(snapshot.byUser, `${accountId}\0uid:${userId}`, profile);
+			if (email) indexProfile(snapshot.byUser, `${accountId}\0email:${email}`, profile);
 		}
+		profileSnapshots.set(owner, snapshot);
 	}
-	if (existing.accountId) {
-		const list = profilesByAccountId.get(existing.accountId);
-		if (list) {
-			const remaining = list.filter(item => item !== existing);
-			if (remaining.length > 0) {
-				profilesByAccountId.set(existing.accountId, remaining);
-			} else {
-				profilesByAccountId.delete(existing.accountId);
-			}
-		}
+	if (!previous) return;
+	for (const key of previous.byKey.keys()) {
+		if (!findProfile("byKey", key)) evictProxyDispatchers(key);
 	}
 }
 
-export function registerCodexAccountProfile(entry: CodexRegisteredAccountProfile): void {
-	const previous = profilesByCredentialId.get(entry.profile.credentialId);
-	if (previous) unindexProfile(previous);
-
-	const jwt = extractCodexJwtIdentity(entry.accessToken);
-	const indexed: IndexedCodexProfile = {
-		profile: { ...entry.profile },
-		accountId: normalizeOptionalString(entry.accountId) ?? jwt.accountId,
-		userId: normalizeOptionalString(entry.userId) ?? jwt.userId,
-		email: normalizeEmail(entry.email) ?? jwt.email,
-		bearerHash: entry.accessToken ? sha256Hex(entry.accessToken) : undefined,
-	};
-
-	profilesByCredentialId.set(indexed.profile.credentialId, indexed);
-	if (indexed.bearerHash) {
-		profilesByBearerHash.set(indexed.bearerHash, indexed);
+/** A bearer or claim can match more than one store; never pick a different profile arbitrarily. */
+function findProfile(index: keyof ProfileSnapshot, key: string): CodexCredentialProfile | null | undefined {
+	let match: CodexCredentialProfile | undefined;
+	for (const snapshot of profileSnapshots.values()) {
+		const candidate = snapshot[index].get(key);
+		if (candidate === undefined) continue;
+		if (candidate === null || (match && match.installationId !== candidate.installationId)) return null;
+		// Use the most recently synchronized copy if the same database is open more than once.
+		match = candidate;
 	}
-	for (const key of accountUserIndexKeys(indexed)) {
-		profilesByAccountUser.set(key, indexed);
-	}
-	if (indexed.accountId) {
-		const list = profilesByAccountId.get(indexed.accountId) ?? [];
-		list.push(indexed);
-		profilesByAccountId.set(indexed.accountId, list);
-	}
+	return match;
 }
 
-export function unregisterCodexAccountProfile(credentialId: number): void {
-	const existing = profilesByCredentialId.get(credentialId);
-	if (existing) unindexProfile(existing);
-	evictProxyDispatchers(`openai-codex:cred:${credentialId}`);
-}
-
-/**
- * Reconcile the in-process Codex profile registry with a store snapshot for all
- * active `openai-codex` OAuth rows.
- */
-export function syncCodexAccountProfiles(entries: readonly CodexRegisteredAccountProfile[]): void {
-	const activeIds = new Set<number>();
-	for (const entry of entries) {
-		activeIds.add(entry.profile.credentialId);
-		registerCodexAccountProfile(entry);
-	}
-	for (const credentialId of Array.from(profilesByCredentialId.keys())) {
-		if (!activeIds.has(credentialId)) {
-			unregisterCodexAccountProfile(credentialId);
-		}
-	}
-}
-
-export function resetCodexAccountProfilesForTesting(): void {
-	profilesByCredentialId.clear();
-	profilesByBearerHash.clear();
-	profilesByAccountUser.clear();
-	profilesByAccountId.clear();
-}
-
-export function lookupCodexAccountProfile(query: {
-	credentialId?: number;
-	accountId?: string;
-	apiKey?: string;
-	userId?: string;
-	email?: string;
-}): CodexCredentialProfile | undefined {
-	if (query.credentialId !== undefined) {
-		const byId = profilesByCredentialId.get(query.credentialId);
-		if (byId) return byId.profile;
-	}
-	if (query.apiKey) {
-		const byBearer = profilesByBearerHash.get(sha256Hex(query.apiKey));
-		if (byBearer) return byBearer.profile;
-	}
-	const jwt = extractCodexJwtIdentity(query.apiKey);
-	const accountId = normalizeOptionalString(query.accountId) ?? jwt.accountId;
-	const userId = normalizeOptionalString(query.userId) ?? jwt.userId;
-	const email = normalizeEmail(query.email) ?? jwt.email;
-	for (const key of accountUserIndexKeys({ accountId, userId, email })) {
-		const byUser = profilesByAccountUser.get(key);
-		if (byUser) return byUser.profile;
-	}
-	if (accountId) {
-		const candidates = profilesByAccountId.get(accountId);
-		if (candidates && candidates.length === 1) {
-			return candidates[0]!.profile;
-		}
-	}
-	return undefined;
+function lookupCodexAccountProfile(
+	tokenHash: string | undefined,
+	accountId: string | undefined,
+	userId: string | undefined,
+	email: string | undefined,
+): CodexCredentialProfile | undefined {
+	const byBearer = tokenHash ? findProfile("byBearer", tokenHash) : undefined;
+	if (byBearer !== undefined) return byBearer ?? undefined;
+	if (!accountId) return undefined;
+	const byUserId = userId ? findProfile("byUser", `${accountId}\0uid:${userId}`) : undefined;
+	if (byUserId !== undefined) return byUserId ?? undefined;
+	if (email) return findProfile("byUser", `${accountId}\0email:${email}`) ?? undefined;
+	// A workspace id alone is not evidence that an unknown bearer belongs to a known seat.
+	return !tokenHash && !userId ? (findProfile("byWorkspace", accountId) ?? undefined) : undefined;
 }
 
 /**
@@ -264,31 +213,25 @@ export function lookupCodexAccountProfile(query: {
  * proxy account key, attestation policy) for any outbound Codex request.
  */
 export function resolveCodexAccountIdentity(options: {
-	credentialId?: number;
+	profile?: CodexCredentialProfile | null;
 	accountId?: string;
 	apiKey?: string;
 	userId?: string;
 	email?: string;
 	baseInstallId?: string;
 }): CodexAccountIdentityContext {
-	const baseInstallId = options.baseInstallId ?? getInstallId();
 	const jwt = extractCodexJwtIdentity(options.apiKey);
 	const accountId = normalizeOptionalString(options.accountId) ?? jwt.accountId;
 	const userId = normalizeOptionalString(options.userId) ?? jwt.userId;
 	const email = normalizeEmail(options.email) ?? jwt.email;
-	const profile = lookupCodexAccountProfile({
-		credentialId: options.credentialId,
-		accountId,
-		apiKey: options.apiKey,
-		userId,
-		email,
-	});
+	const tokenHash = options.apiKey && !options.profile ? sha256Hex(options.apiKey) : undefined;
+	const profile = options.profile ?? lookupCodexAccountProfile(tokenHash, accountId, userId, email);
 
 	if (profile) {
 		return {
 			credentialId: profile.credentialId,
 			accountId,
-			accountKey: `openai-codex:cred:${profile.credentialId}`,
+			accountKey: profileAccountKey(profile),
 			installationId: profile.installationId,
 			namespace: profile.identitySeed,
 			attestationPolicy: profile.attestationPolicy,
@@ -297,6 +240,7 @@ export function resolveCodexAccountIdentity(options: {
 			quarantinedUntilMs: profile.quarantinedUntilMs,
 		};
 	}
+	const baseInstallId = options.baseInstallId ?? getInstallId();
 
 	if (accountId) {
 		const discriminator = userId ?? email;
@@ -312,7 +256,7 @@ export function resolveCodexAccountIdentity(options: {
 		};
 	}
 
-	const tokenAccountKey = options.apiKey ? `openai-codex:tok:${sha256Hex(options.apiKey).slice(0, 16)}` : undefined;
+	const tokenAccountKey = tokenHash ? `openai-codex:tok:${tokenHash.slice(0, 16)}` : undefined;
 	return {
 		accountKey: tokenAccountKey,
 		installationId: baseInstallId,
@@ -337,14 +281,6 @@ export function scopeCodexPromptCacheKey(
 	return deriveCodexScopedUuid(namespace, "cache", rawCacheKey);
 }
 
-export function buildCodexMetadataSessionMapKey(
-	rawSessionId: string,
-	identity: Pick<CodexAccountIdentityContext, "namespace" | "accountKey">,
-): string {
-	const prefix = identity.namespace ?? identity.accountKey;
-	return prefix ? `${prefix}:${rawSessionId}` : rawSessionId;
-}
-
 export function deriveCodexAttestationSessionId(accountKey: string, namespace?: string): string {
 	return deriveCodexScopedUuid(namespace ?? accountKey, "attestation_session", accountKey);
 }
@@ -365,12 +301,12 @@ function parseStoredProxyRoute(raw: string | null | undefined): ProxyRoute | und
 	return undefined;
 }
 
-setAccountProxyRouteResolver((provider, accountKey) => {
+setAccountProxyRouteResolver((provider, accountKey, routes) => {
 	if (provider && provider !== "openai-codex") return undefined;
-	const credMatch = /^openai-codex:cred:(\d+)$/.exec(accountKey);
-	if (credMatch) {
-		const profile = profilesByCredentialId.get(Number(credMatch[1]))?.profile;
-		return parseStoredProxyRoute(profile?.proxyRouteJson);
-	}
-	return undefined;
+	const profile = findProfile("byKey", accountKey);
+	if (!profile) return undefined;
+	// Desktop route selectors address a row in the host's database, not a connection pool.
+	const rowSelector = `openai-codex:cred:${profile.credentialId}`;
+	if (routes && Object.hasOwn(routes, rowSelector)) return routes[rowSelector];
+	return parseStoredProxyRoute(profile.proxyRouteJson);
 });

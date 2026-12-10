@@ -612,7 +612,7 @@ describe("AuthStorage forceRefresh + rotateSessionCredential", () => {
 		expect(second).not.toBe(first);
 	});
 
-	test("rotateSessionCredential(cyber policy) soft-blocks the denied account and rotates", async () => {
+	test("rotateSessionCredential(cyber policy) leaves the active credential in place", async () => {
 		if (!authStorage) throw new Error("test setup failed");
 		registerProvider();
 		await authStorage.credentials.set(PROVIDER, [
@@ -621,16 +621,14 @@ describe("AuthStorage forceRefresh + rotateSessionCredential", () => {
 		]);
 
 		const first = await authStorage.keys.get(PROVIDER, "cyber-policy");
-		const usageLimitSpy = vi.spyOn(authStorage.limits, "markReached");
 		const rotated = await authStorage.limits.rotate(PROVIDER, "cyber-policy", {
 			error: new Error(
 				"Codex error event: This content was flagged for possible cybersecurity risk. Join Trusted Access for Cyber. (code=cyber_policy)",
 			),
 		});
 
-		expect(rotated.switched).toBe(true);
-		expect(usageLimitSpy).not.toHaveBeenCalled();
-		expect(await authStorage.keys.get(PROVIDER, "cyber-policy")).not.toBe(first);
+		expect(rotated.switched).toBe(false);
+		expect(await authStorage.keys.get(PROVIDER, "cyber-policy")).toBe(first);
 	});
 
 	test("Codex ChatGPT model denial blocks only that model and rotates to a sibling", async () => {

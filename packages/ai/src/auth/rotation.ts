@@ -18,7 +18,7 @@ import type { CredentialBlocks } from "./blocks";
 import type { KeyOverrides } from "./cascade";
 import type { SessionAffinity } from "./affinity";
 import type { CredentialPool } from "./pool";
-import type { AuthCredentialStore } from "./store";
+import { activeCredentialQuarantineUntil, type AuthCredentialStore } from "./store";
 import type {
 	AuthCredential,
 	CredentialRotation,
@@ -501,6 +501,7 @@ export class RateLimits implements LimitsApi {
 			this.#deps.affinity.clear(provider, sessionId);
 			const hasHealthyOtherWorkspace = entries.some((entry, index) => {
 				if (entry.credential.type !== "oauth") return false;
+				if (activeCredentialQuarantineUntil(this.#deps.store, provider, entry.id) !== undefined) return false;
 				if (this.#deps.blocks.isBlocked(provider, providerKey, index)) return false;
 				return this.#deps.affinity.allows(provider, sessionId, entry.credential);
 			});
@@ -577,11 +578,12 @@ export class RateLimits implements LimitsApi {
 		// Snapshot sibling availability before mutating so a soft-deleting
 		// suspect hook can't reindex the answer out from under us.
 		const hasSibling = this.#deps.pool
-			.credentials(provider)
+			.entries(provider)
 			.some(
-				(credential, index) =>
+				({ credential, id }, index) =>
 					credential.type === sessionCredential.type &&
 					index !== sessionCredential.index &&
+					activeCredentialQuarantineUntil(this.#deps.store, provider, id) === undefined &&
 					!this.#deps.blocks.isBlocked(provider, providerKey, index) &&
 					this.#deps.affinity.allows(provider, sessionId, credential),
 			);
@@ -603,7 +605,13 @@ export class RateLimits implements LimitsApi {
 
 		if (target && provider === "openai-codex" && AIError.isCodexAccountDeactivatedError(error)) {
 			this.#deps.store.setCredentialQuarantine?.(target.id, "account_deactivated", null);
-			this.#deps.blocks.mark(provider, providerKey, sessionCredential.index, Date.now() + 24 * 60 * 60_000, AUTH_BLOCK_SCOPE);
+			this.#deps.blocks.mark(
+				provider,
+				providerKey,
+				sessionCredential.index,
+				Date.now() + 24 * 60 * 60_000,
+				AUTH_BLOCK_SCOPE,
+			);
 			return { switched: hasSibling };
 		}
 

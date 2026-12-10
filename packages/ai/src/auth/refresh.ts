@@ -934,7 +934,15 @@ export class OAuthRefresher {
 				// A refresh started for another request may adopt the very token this
 				// request was refused with; refresh again instead of returning it.
 				if (rejectedAccess === undefined || joined.access !== rejectedAccess) return joined;
-				return this.#refreshSingleFlight(provider, credential, credentialId, signal, reason, rejectedAccess, accept);
+				return this.#refreshSingleFlight(
+					provider,
+					credential,
+					credentialId,
+					signal,
+					reason,
+					rejectedAccess,
+					accept,
+				);
 			}
 		}
 		if (Date.now() + OAUTH_REFRESH_SKEW_MS < credential.expires) return credential;
@@ -1055,7 +1063,8 @@ export class OAuthRefresher {
 			const accountKey =
 				provider === "openai-codex"
 					? resolveCodexAccountIdentity({
-							credentialId,
+							profile:
+								credentialId === undefined ? undefined : this.#deps.store.getCredentialProfile?.(credentialId),
 							accountId: credential.accountId,
 							apiKey: credential.access,
 							email: credential.email,

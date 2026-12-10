@@ -1,3 +1,4 @@
+import type { ServerWebSocket } from "bun";
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import { ThinkingLevel, Tokenizer } from "@oh-my-pi/pi-agent-core";
 import {
@@ -1519,7 +1520,7 @@ describe("requestCompactionV2Streaming", () => {
 
 		expect(betaFeaturesHeader).toBe("remote_compaction_v2");
 		expect(residencyHeader).toBe("us");
-		expect(clientMetadata?.["x-codex-installation-id"]).toBe(TEST_INSTALLATION_ID);
+		expect(clientMetadata?.["x-codex-installation-id"]).toMatch(/^[\da-f-]{36}$/);
 	});
 
 	test("retries transient V2 stream failures with a fresh request attempt", async () => {
@@ -1659,6 +1660,7 @@ describe("Responses Lite remote compaction", () => {
 		client_metadata?: unknown;
 		reasoning?: Record<string, unknown>;
 		include?: string[];
+		prompt_cache_key?: string;
 	}
 
 	interface CapturedLiteExchange {
@@ -1736,9 +1738,10 @@ describe("Responses Lite remote compaction", () => {
 		expect(captured?.body.include).toEqual(["reasoning.encrypted_content"]);
 		expect(captured?.body.instructions).toBeUndefined();
 		expect(captured?.body.client_metadata).toBeUndefined();
-		expect(captured?.headers.get("x-codex-installation-id")).toBe(TEST_INSTALLATION_ID);
-		expect(captured?.headers.get("session-id")).toBe("codex-compaction-session");
+		expect(captured?.headers.get("x-codex-installation-id")).toMatch(/^[\da-f-]{36}$/);
+		expect(captured?.headers.get("session-id")).toBe(captured?.body.prompt_cache_key);
 		const v1TurnMetadata = parseCodexTurnMetadata(captured?.headers.get("x-codex-turn-metadata"));
+		expect(v1TurnMetadata.installation_id).toBe(captured?.headers.get("x-codex-installation-id"));
 		expect(v1TurnMetadata.request_kind).toBe("compaction");
 		expect(v1TurnMetadata.compaction).toEqual({
 			trigger: "auto",
@@ -1786,7 +1789,8 @@ describe("Responses Lite remote compaction", () => {
 		const v2ClientMetadata = captured.body.client_metadata;
 		const v2TurnMetadata = parseCodexTurnMetadata(v2ClientMetadata["x-codex-turn-metadata"]);
 		expect(captured.headers.get("x-codex-installation-id")).toBeNull();
-		expect(v2ClientMetadata["x-codex-installation-id"]).toBe(TEST_INSTALLATION_ID);
+		expect(v2ClientMetadata["x-codex-installation-id"]).toMatch(/^[\da-f-]{36}$/);
+		expect(v2ClientMetadata["x-codex-installation-id"]).toBe(v2TurnMetadata.installation_id);
 		expect(v2ClientMetadata.session_id).toBe(captured.headers.get("session-id"));
 		expect(v2ClientMetadata.thread_id).toBe(captured.headers.get("thread-id"));
 		expect(v2TurnMetadata.request_kind).toBe("compaction");
@@ -2222,50 +2226,69 @@ describe("Responses Lite remote compaction", () => {
 
 	test("local Codex compaction isolates and closes transient websocket sessions", async () => {
 		let responseCount = 0;
-		const webSocket = installCodexCompactionWebSocket({
-			respond: socket => {
-				responseCount += 1;
-				const responseId = `response-${responseCount}`;
-				const messageId = `message-${responseCount}`;
-				const text = responseCount === 1 ? "main response" : "local summary";
-				const events: Record<string, unknown>[] = [
-					{
-						type: "response.output_item.added",
-						item: { type: "message", id: messageId, role: "assistant", status: "in_progress", content: [] },
-					},
-					{ type: "response.content_part.added", part: { type: "output_text", text: "" } },
-					{ type: "response.output_text.delta", delta: text },
-					{
-						type: "response.output_item.done",
-						item: {
-							type: "message",
-							id: messageId,
-							role: "assistant",
-							status: "completed",
-							content: [{ type: "output_text", text }],
+		const sockets: ServerWebSocket<undefined>[] = [];
+		const closed = new Set<ServerWebSocket<undefined>>();
+		const transientClosed = Promise.withResolvers<void>();
+		// The summary path inspects upgrade headers and therefore uses the real `ws` transport.
+		const server = Bun.serve<undefined>({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request, server) {
+				if (server.upgrade(request, { data: undefined, headers: { "x-codex-turn-state": "sticky-turn" } })) return;
+				return new Response("Expected WebSocket upgrade", { status: 400 });
+			},
+			websocket: {
+				open(socket) {
+					sockets.push(socket);
+				},
+				close(socket) {
+					closed.add(socket);
+					if (closed.size === 2) transientClosed.resolve();
+				},
+				message(socket) {
+					responseCount += 1;
+					const responseId = `response-${responseCount}`;
+					const messageId = `message-${responseCount}`;
+					const text = responseCount === 1 ? "main response" : "local summary";
+					const events: Record<string, unknown>[] = [
+						{
+							type: "response.output_item.added",
+							item: { type: "message", id: messageId, role: "assistant", status: "in_progress", content: [] },
 						},
-					},
-					{
-						type: "response.done",
-						response: {
-							id: responseId,
-							status: "completed",
-							usage: {
-								input_tokens: 8,
-								output_tokens: 2,
-								total_tokens: 10,
-								input_tokens_details: { cached_tokens: 0 },
+						{ type: "response.content_part.added", part: { type: "output_text", text: "" } },
+						{ type: "response.output_text.delta", delta: text },
+						{
+							type: "response.output_item.done",
+							item: {
+								type: "message",
+								id: messageId,
+								role: "assistant",
+								status: "completed",
+								content: [{ type: "output_text", text }],
 							},
 						},
-					},
-				];
-				for (const event of events) socket.emit(event);
+						{
+							type: "response.done",
+							response: {
+								id: responseId,
+								status: "completed",
+								usage: {
+									input_tokens: 8,
+									output_tokens: 2,
+									total_tokens: 10,
+									input_tokens_details: { cached_tokens: 0 },
+								},
+							},
+						},
+					];
+					for (const event of events) socket.send(JSON.stringify(event));
+				},
 			},
 		});
 
 		const providerSessionState = new Map<string, ProviderSessionState>();
 		try {
-			const model = makeCodexLiteModel({ preferWebsockets: true });
+			const model = makeCodexLiteModel({ preferWebsockets: true, baseUrl: `${server.url}backend-api` });
 			const sessionId = "agent-compaction-isolation";
 			const fetchMock: FetchImpl = async () => {
 				throw new Error("Codex websocket compaction unexpectedly used SSE");
@@ -2281,8 +2304,7 @@ describe("Responses Lite remote compaction", () => {
 				)
 				.result();
 			expect(main.stopReason).toBe("stop");
-			expect(webSocket.sockets).toHaveLength(1);
-			expect(webSocket.sockets[0]?.readyState).toBe(globalThis.WebSocket.OPEN);
+			expect(sockets).toHaveLength(1);
 
 			const preparation: CompactionPreparation = {
 				firstKeptEntryId: "kept-1",
@@ -2306,10 +2328,11 @@ describe("Responses Lite remote compaction", () => {
 			});
 
 			expect(result.summary).toContain("local summary");
-			expect(webSocket.sockets).toHaveLength(3);
-			expect(webSocket.sockets[0]?.readyState).toBe(globalThis.WebSocket.OPEN);
-			expect(webSocket.sockets[1]?.readyState).toBe(globalThis.WebSocket.CLOSED);
-			expect(webSocket.sockets[2]?.readyState).toBe(globalThis.WebSocket.CLOSED);
+			expect(sockets).toHaveLength(3);
+			await transientClosed.promise;
+			expect(closed.has(sockets[0]!)).toBe(false);
+			expect(closed.has(sockets[1]!)).toBe(true);
+			expect(closed.has(sockets[2]!)).toBe(true);
 			expect(
 				getOpenAICodexTransportDetails(model, {
 					sessionId,
@@ -2322,7 +2345,7 @@ describe("Responses Lite remote compaction", () => {
 		} finally {
 			for (const state of providerSessionState.values()) state.close();
 			providerSessionState.clear();
-			webSocket.restore();
+			await server.stop(true);
 		}
 	});
 });

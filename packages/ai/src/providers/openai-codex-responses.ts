@@ -75,12 +75,7 @@ import {
 	iterateWithIdleTimeout,
 } from "../utils/idle-iterator";
 import { normalizeProviderResponse } from "../utils/provider-response";
-import {
-	getProxyForUrl,
-	getProxyPolicyController,
-	withProxyAccount,
-	type ProxyPolicyController,
-} from "../utils/proxy";
+import { getProxyForUrl, getProxyPolicyController, withProxyAccount, type ProxyPolicyController } from "../utils/proxy";
 import { wrapFetchForRequestCompression } from "../utils/request-compression";
 import { createRequestDebugSession, isRequestDebugEnabled, type RequestDebugResponseLog } from "../utils/request-debug";
 import { getHeadersFromError, getRetryAfterMsFromHeaders, type HeadersLike } from "../utils/retry-after";
@@ -109,7 +104,6 @@ import {
 } from "./openai-codex/live-steering";
 import { CodexApiError } from "./openai-codex/response-handler";
 import {
-	buildCodexMetadataSessionMapKey,
 	resolveCodexAccountIdentity,
 	scopeCodexPromptCacheKey,
 	scopeCodexSessionId,
@@ -493,7 +487,8 @@ interface CodexTurnStateCell {
 export interface CodexProviderSessionState extends ProviderSessionState {
 	webSocketSessions: Map<string, CodexWebSocketSessionState>;
 	webSocketPublicToPrivate: Map<string, string>;
-	metadataSessions: Map<string, CodexMetadataSessionState>;
+	/** Local session id → account namespace → wire metadata. */
+	metadataSessions: Map<string, Map<string, CodexMetadataSessionState>>;
 	/** `configuration_update` effort baselines, keyed by model + session. */
 	effortControls: Map<string, OpenAIEffortControlState<ReasoningConfig["effort"]>>;
 }
@@ -556,10 +551,7 @@ const CODEX_RESERVED_METADATA_KEYS: Record<string, true> = {
 	workspaces: true,
 };
 
-function createCodexMetadataSessionState(
-	sessionId: string,
-	installationId: string,
-): CodexMetadataSessionState {
+function createCodexMetadataSessionState(sessionId: string, installationId: string): CodexMetadataSessionState {
 	return {
 		installationId,
 		sessionId,
@@ -576,14 +568,16 @@ function getOrCreateCodexMetadataSessionState(
 ): CodexMetadataSessionState {
 	const scopedSessionId = scopeCodexSessionId(rawSessionId, accountIdentity.namespace);
 	if (!providerState) return createCodexMetadataSessionState(scopedSessionId, accountIdentity.installationId);
-	const mapKey = buildCodexMetadataSessionMapKey(rawSessionId, accountIdentity);
-	const existing = providerState.metadataSessions.get(mapKey);
-	if (existing) {
-		existing.installationId = accountIdentity.installationId;
-		return existing;
+	let accounts = providerState.metadataSessions.get(rawSessionId);
+	if (!accounts) {
+		accounts = new Map();
+		providerState.metadataSessions.set(rawSessionId, accounts);
 	}
+	const key = accountIdentity.namespace ?? accountIdentity.accountKey ?? "";
+	const existing = accounts.get(key);
+	if (existing) return existing;
 	const created = createCodexMetadataSessionState(scopedSessionId, accountIdentity.installationId);
-	providerState.metadataSessions.set(mapKey, created);
+	accounts.set(key, created);
 	return created;
 }
 
@@ -1465,7 +1459,11 @@ function createCodexRequestContext(
 		websocketState.modelsEtag = sharedWebsocketState.modelsEtag;
 	}
 	const metadataSessionId = transportSessionId ?? crypto.randomUUID();
-	const metadataSession = getOrCreateCodexMetadataSessionState(metadataSessionId, providerSessionState, accountIdentity);
+	const metadataSession = getOrCreateCodexMetadataSessionState(
+		metadataSessionId,
+		providerSessionState,
+		accountIdentity,
+	);
 	const compaction = options?.codexCompaction;
 	const requestKind: OpenAICodexRequestKind = compaction ? "compaction" : "turn";
 	const startNewTurn = resolveCodexStartNewTurn(metadataSession, requestKind, compaction, contextOptions.startNewTurn);
@@ -2104,7 +2102,9 @@ async function openCodexSseTransport(
 		service_tier: wireBody.service_tier,
 	};
 	return {
-		eventStream: await withProxyAccount(model.provider, requestContext.accountIdentity.accountKey, () => open(wireBody)),
+		eventStream: await withProxyAccount(model.provider, requestContext.accountIdentity.accountKey, () =>
+			open(wireBody),
+		),
 		requestBodyForState,
 		transport: "sse",
 	};
@@ -3490,7 +3490,9 @@ export async function prewarmOpenAICodexResponses(
 	const baseUrl = model.baseUrl || CODEX_BASE_URL;
 	const url = resolveCodexResponsesUrl(baseUrl);
 	const transportSessionId = normalizeOpenAIPromptCacheKey(options?.sessionId);
-	const promptCacheKey = transportSessionId ? scopeCodexSessionId(transportSessionId, accountIdentity.namespace) : undefined;
+	const promptCacheKey = transportSessionId
+		? scopeCodexSessionId(transportSessionId, accountIdentity.namespace)
+		: undefined;
 	const providerSessionState = getCodexProviderSessionState(options?.providerSessionState);
 	const responsesLite = resolveCodexResponsesLite(options?.responsesLite);
 	const sessionKey = getCodexWebSocketSessionKey(transportSessionId, model, accountId, apiKey, baseUrl, responsesLite);
@@ -3501,7 +3503,11 @@ export async function prewarmOpenAICodexResponses(
 	if (!sessionKey || !transportSessionId || !providerSessionState) return;
 	const state = getCodexWebSocketSessionState(sessionKey, transportSessionId, providerSessionState);
 	if (!shouldUseCodexWebSocket(model, state, options?.preferWebsockets)) return;
-	const metadataSession = getOrCreateCodexMetadataSessionState(transportSessionId, providerSessionState, accountIdentity);
+	const metadataSession = getOrCreateCodexMetadataSessionState(
+		transportSessionId,
+		providerSessionState,
+		accountIdentity,
+	);
 	const turnState = getOrCreateCodexTurnState(metadataSession, sessionKey);
 	const codexClientVersion = getCodexClientVersion();
 	const requestIdentity = createCodexCompatibilityIdentity(metadataSession);

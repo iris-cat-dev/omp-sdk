@@ -266,6 +266,19 @@ export interface AuthCredentialStore
 		Partial<UsageLedgerStore>,
 		Partial<CredentialUpstream> {}
 
+/** A quarantine is a hard exclusion, not a rate-limit block eligible for fallback. */
+export function activeCredentialQuarantineUntil(
+	store: AuthCredentialStore,
+	provider: string,
+	credentialId: number | undefined,
+): number | undefined {
+	if (provider !== "openai-codex" || credentialId === undefined) return undefined;
+	const profile = store.getCredentialProfile?.(credentialId);
+	if (!profile?.quarantinedReason) return undefined;
+	if (profile.quarantinedUntilMs === null) return Number.MAX_SAFE_INTEGER;
+	return profile.quarantinedUntilMs > Date.now() ? profile.quarantinedUntilMs : undefined;
+}
+
 /** Narrow stores that implement the complete durable refresh-lease concern. */
 export function hasRefreshLeases(
 	store: AuthCredentialStore,

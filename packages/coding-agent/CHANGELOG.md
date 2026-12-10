@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- Apply the selected Codex credential's proxy route and DeviceCheck policy to both Live signaling and its sideband WebSocket.
 - Codex ChatGPT-account model denials reported as `model_not_found` now get up to two backoff retries in the same turn if account rotation and configured model fallback cannot continue. The normal retry settings still apply; other model and account denials are unchanged.
 - Fixed Windows `eval` sessions and background SDK helpers opening visible console windows in GUI hosts: isolated JavaScript eval workers now default `windowsHide: true` on `node:child_process` and `Bun.spawn`, Python eval kernels pass `CREATE_NO_WINDOW` to internal shell/installer/cleanup children and default it for nested subprocesses under hidden hosts, Electron hosts no longer invent an inheritable console when native probing fails without TTY stdio, and background media/direnv/tunnel/package-install helpers set `windowsHide: true` ([#174](https://github.com/iris-cat-dev/omp/issues/174)).
 - Fixed delayed MCP discovery causing the Desktop Team tool registry to reject a prompt. Connected MCP tools stay off the model's tool list in Team and become available again when the normal RPC tool set is restored.

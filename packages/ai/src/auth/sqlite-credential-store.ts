@@ -375,9 +375,10 @@ function extractOAuthTokenIdentifiers(token: string | undefined): string[] | und
 	const parts = token.split(".");
 	if (parts.length !== 3) return undefined;
 	try {
-		const payload = JSON.parse(
-			new TextDecoder("utf-8").decode(decodeBase64Bytes(parts[1], "base64url")),
-		) as Record<string, unknown>;
+		const payload = JSON.parse(new TextDecoder("utf-8").decode(decodeBase64Bytes(parts[1], "base64url"))) as Record<
+			string,
+			unknown
+		>;
 		const identifiers = new Set<string>();
 		const directEmail = normalizeStoredEmail(typeof payload.email === "string" ? payload.email : undefined);
 		if (directEmail) identifiers.add(`email:${directEmail}`);
@@ -470,6 +471,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#updateCredentialProxyRouteStmt: Statement;
 	#updateCredentialAttestationPolicyStmt: Statement;
 	#deleteCredentialProfileStmt: Statement;
+	readonly #codexProfileOwner = Symbol();
 	#dataVersion: number;
 	#authRevision: number;
 	#localAuthRevision: number;
@@ -1370,7 +1372,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		};
 	}
 
-	#ensureProfileRowForCredential(provider: string, credentialId: number, credentialType: AuthCredential["type"]): void {
+	#ensureProfileRowForCredential(
+		provider: string,
+		credentialId: number,
+		credentialType: AuthCredential["type"],
+	): void {
 		if (provider !== "openai-codex" || credentialType !== "oauth") return;
 		this.#insertCredentialProfileStmt.run(credentialId, randomUUID(), randomUUID());
 	}
@@ -1391,7 +1397,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 					accessToken: credential.access,
 				});
 			}
-			syncCodexAccountProfiles(entries);
+			syncCodexAccountProfiles(this.#codexProfileOwner, entries);
 		} catch {
 			// Best-effort registry synchronization; never fail credential store operations.
 		}
@@ -1404,9 +1410,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 	listCredentialProfiles(provider?: string): CodexCredentialProfile[] {
 		const rows = (
-			provider
-				? this.#listCredentialProfilesByProviderStmt.all(provider)
-				: this.#listCredentialProfilesStmt.all()
+			provider ? this.#listCredentialProfilesByProviderStmt.all(provider) : this.#listCredentialProfilesStmt.all()
 		) as CredentialProfileRow[];
 		return rows.map(row => this.#mapCredentialProfileRow(row));
 	}
@@ -2351,6 +2355,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		syncCodexAccountProfiles(this.#codexProfileOwner, []);
 		this.#listActiveStmt.finalize();
 		this.#listActiveByProviderStmt.finalize();
 		this.#listDisabledStmt.finalize();

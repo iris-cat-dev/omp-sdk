@@ -411,7 +411,7 @@ describe("AuthStorage openai-codex email dedupe", () => {
 		const freshDb = new Database(":memory:");
 		const freshStore = new SqliteAuthCredentialStore(freshDb);
 		try {
-			expect(readAuthSchemaVersion(freshDb)).toBe(8);
+			expect(readAuthSchemaVersion(freshDb)).toBe(9);
 			expect(readTableSql(freshDb, "auth_credentials")).not.toContain("unixepoch(");
 			expect(readTableSql(freshDb, "auth_credentials")).toContain("strftime('%s','now')");
 		} finally {
@@ -467,7 +467,7 @@ describe("AuthStorage openai-codex email dedupe", () => {
 				const reopened = await SqliteAuthCredentialStore.open(reopenDbPath);
 				try {
 					expect(reopened.listAuthCredentials("openai")).toHaveLength(1);
-					expect(readAuthSchemaVersion(observer)).toBe(8);
+					expect(readAuthSchemaVersion(observer)).toBe(9);
 				} finally {
 					reopened.close();
 				}
@@ -520,7 +520,7 @@ describe("AuthStorage openai-codex email dedupe", () => {
 
 		const migratedStore = new SqliteAuthCredentialStore(legacyDb);
 		try {
-			expect(readAuthSchemaVersion(legacyDb)).toBe(8);
+			expect(readAuthSchemaVersion(legacyDb)).toBe(9);
 			expect(readTableSql(legacyDb, "auth_credentials")).not.toContain("unixepoch(");
 			expect(readTableSql(legacyDb, "auth_credentials")).toContain("strftime('%s','now')");
 			expect(readStoredIdentityRows(legacyDb, "openai-codex")).toEqual([

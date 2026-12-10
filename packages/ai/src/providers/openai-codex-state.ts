@@ -26,16 +26,18 @@ export interface OpenAICodexCompactionResetOptions {
 export function resetOpenAICodexHistoryAfterCompaction(options: OpenAICodexCompactionResetOptions): void {
 	const providerState = options.providerSessionState?.get(CODEX_PROVIDER_SESSION_STATE_KEY);
 	if (!isCodexProviderSessionState(providerState)) return;
-	for (const websocketState of providerState.webSocketSessions.values()) {
-		resetCodexWebSocketAppendState(websocketState);
-	}
 	const sessionId = normalizeOpenAIPromptCacheKey(options.sessionId);
 	if (!sessionId) return;
-	const metadataSession = providerState.metadataSessions.get(sessionId);
-	if (!metadataSession) return;
-	metadataSession.windowId = crypto.randomUUID();
-	metadataSession.compactionOperationId = undefined;
-	metadataSession.reuseTurnForNextRequest = options.compaction.phase !== "standalone_turn";
+	for (const websocketState of providerState.webSocketSessions.values()) {
+		if (websocketState.sessionId === sessionId) resetCodexWebSocketAppendState(websocketState);
+	}
+	const accounts = providerState.metadataSessions.get(sessionId);
+	if (!accounts) return;
+	for (const metadataSession of accounts.values()) {
+		metadataSession.windowId = crypto.randomUUID();
+		metadataSession.compactionOperationId = undefined;
+		metadataSession.reuseTurnForNextRequest = options.compaction.phase !== "standalone_turn";
+	}
 }
 
 /** Create isolated Codex transport state for a session or compaction request. */
@@ -167,14 +169,14 @@ export function getOpenAICodexTransportDetails(
 	const state = getCodexWebSocketStateForPublicSession(model, options);
 	const providerSessionState = getCodexProviderSessionState(options?.providerSessionState);
 	const sessionId = normalizeOpenAIPromptCacheKey(options?.sessionId);
+	const accounts = sessionId ? providerSessionState?.metadataSessions.get(sessionId) : undefined;
 	let hasTurnState = false;
-	if (sessionId) {
-		const metadataSession = providerSessionState?.metadataSessions.get(sessionId);
-		if (metadataSession) {
+	if (accounts) {
+		findTurnState: for (const metadataSession of accounts.values()) {
 			for (const cell of metadataSession.turnStates.values()) {
 				if (cell.value === undefined) continue;
 				hasTurnState = true;
-				break;
+				break findTurnState;
 			}
 		}
 	}

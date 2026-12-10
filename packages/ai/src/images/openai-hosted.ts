@@ -12,10 +12,7 @@ import {
 import { prompt, readSseJson, USER_AGENT } from "@oh-my-pi/pi-utils";
 import { withAuth } from "../auth-retry";
 import * as AIError from "../error";
-import {
-	resolveCodexAccountIdentity,
-	scopeCodexSessionId,
-} from "../providers/openai-codex/account-identity";
+import { resolveCodexAccountIdentity, scopeCodexSessionId } from "../providers/openai-codex/account-identity";
 import { applySessionHeader } from "../providers/inference-headers";
 import {
 	errorMessage,
