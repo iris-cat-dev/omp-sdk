@@ -27,6 +27,9 @@ function isLoopbackHost(hostname: string): boolean {
 	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
+/** Set by SSH broker login when only the preferred callback port is forwarded. */
+export const BROKER_CALLBACK_PORT_ENV = "OMP_AUTH_BROKER_CALLBACK_PORT";
+
 /**
  * Callback-server options for a rule. A `redirect-uri-env` override is
  * advertised verbatim with random-port fallback disabled; HTTP loopback
@@ -42,6 +45,7 @@ export async function resolveCallbackOptions(
 		callbackPath: callback.path,
 		callbackHostname: callback.hostname,
 		allowPortFallback: callback.portFallback,
+		fallbackPort: process.env[BROKER_CALLBACK_PORT_ENV] === String(callback.port) ? undefined : callback.fallbackPort,
 		manualInputOnly: callback.manualOnly,
 		nativeScheme: callback.nativeScheme,
 	};

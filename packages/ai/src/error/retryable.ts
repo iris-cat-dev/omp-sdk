@@ -2,10 +2,14 @@ import { isRetryableError, isUnexpectedSocketCloseMessage } from "@oh-my-pi/pi-u
 import {
 	ALIYUN_MM_GATEWAY_PATTERN,
 	CODEX_HTTP_BODY_READ_ERROR_PATTERN,
+	Flag,
+	is,
 	isRetryableStreamEnvelopeError,
 	isTransientStreamDropError,
 	isTransientStreamParseError,
 	isUsageLimit,
+	MALFORMED_RESPONSE_FINISH_PATTERN,
+	retriable,
 	status,
 	TRANSIENT_TRANSPORT_PATTERN,
 } from "./flags";
@@ -45,6 +49,8 @@ function isTransientTransportMessage(message: string): boolean {
 export function isProviderRetryableError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
 	if (isUsageLimit(error)) return false;
+	const errorId = "errorId" in error && typeof error.errorId === "number" ? error.errorId : undefined;
+	if (((errorId ?? 0) & (Flag.RetriesExhausted | Flag.ContentBlocked | Flag.PayloadRejected)) !== 0) return false;
 	const httpStatus = status(error);
 	if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 429) {
 		// Aliyun's multimodal gateway 400s are flaky, not malformed — the same
@@ -56,11 +62,13 @@ export function isProviderRetryableError(error: unknown): boolean {
 		isUnexpectedSocketCloseMessage(msg) ||
 		isTransientTransportMessage(msg) ||
 		TRANSIENT_TRANSPORT_PATTERN.test(msg) ||
+		MALFORMED_RESPONSE_FINISH_PATTERN.test(msg) ||
 		CODEX_HTTP_BODY_READ_ERROR_PATTERN.test(msg) ||
 		PROVIDER_TRANSIENT_EXTRA_PATTERN.test(msg) ||
 		isTransientStreamParseError(error) ||
 		isTransientStreamDropError(error) ||
-		isRetryableStreamEnvelopeError(error)
+		isRetryableStreamEnvelopeError(error) ||
+		(is(errorId, Flag.Transient) && retriable(errorId))
 	) {
 		return true;
 	}

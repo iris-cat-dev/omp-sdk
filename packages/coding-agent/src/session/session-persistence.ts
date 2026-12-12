@@ -246,6 +246,59 @@ function snapcompactArchiveNeedsRewrite(archive: Record<string, unknown>, maxStr
 	return isRecord(view) && isRecord(view.archive) && snapcompactArchiveNeedsRewrite(view.archive, maxStringChars);
 }
 
+function isEncryptedOpenAiCompactionItem(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		Object.hasOwn(value, "type") &&
+		(value.type === "compaction" || value.type === "compaction_summary") &&
+		Object.hasOwn(value, "encrypted_content") &&
+		isNonEmptyString(value.encrypted_content)
+	);
+}
+
+/** Only the two replay slots are opaque. Persist metadata and non-compaction history normally. */
+function persistOpenAiRemoteCompaction(
+	state: Record<string, unknown>,
+	blobStore: BlobStore,
+	maxStringChars: number,
+): Record<string, unknown> {
+	const keepCompactionItem =
+		Object.hasOwn(state, "compactionItem") && isEncryptedOpenAiCompactionItem(state.compactionItem);
+	const history =
+		Object.hasOwn(state, "replacementHistory") && Array.isArray(state.replacementHistory)
+			? state.replacementHistory
+			: undefined;
+	if (!keepCompactionItem && !history) {
+		return truncateForPersistence(state, blobStore, "openaiRemoteCompaction", maxStringChars) as Record<
+			string,
+			unknown
+		>;
+	}
+
+	const ordinary = { ...state };
+	if (keepCompactionItem) delete ordinary.compactionItem;
+	if (history) delete ordinary.replacementHistory;
+	const persisted = truncateForPersistence(ordinary, blobStore, "openaiRemoteCompaction", maxStringChars) as Record<
+		string,
+		unknown
+	>;
+	let changedHistory: unknown[] | undefined;
+	if (history) {
+		for (let i = 0; i < history.length; i++) {
+			const item = history[i];
+			if (isEncryptedOpenAiCompactionItem(item)) continue;
+			const persistedItem = truncateForPersistence(item, blobStore, "replacementHistory", maxStringChars);
+			if (persistedItem === item) continue;
+			changedHistory ??= history.slice();
+			changedHistory[i] = persistedItem;
+		}
+	}
+	if (persisted === ordinary && !changedHistory) return state;
+	if (keepCompactionItem) persisted.compactionItem = state.compactionItem;
+	if (history) persisted.replacementHistory = changedHistory ?? history;
+	return persisted;
+}
+
 /**
  * Recursively truncate large strings in an object for session persistence.
  * - Truncates oversized string fields (key-agnostic), except signed/encrypted
@@ -667,10 +720,24 @@ export function prepareEntryForPersistence(
 	preserveFullContent = false,
 ): FileEntry {
 	const projected = stripSpilledMcpStructuredContent(stripReplayedReasoningSignatures(entry));
-	return truncateForPersistence(
-		projected,
-		blobStore,
-		undefined,
-		preserveFullContent ? Number.POSITIVE_INFINITY : MAX_PERSIST_CHARS,
-	) as FileEntry;
+	const maxStringChars = preserveFullContent ? Number.POSITIVE_INFINITY : MAX_PERSIST_CHARS;
+	// Start at the schema root. A tool payload or extension entry with the
+	// same property names must not acquire the native replay exemption.
+	if (
+		projected.type !== "compaction" ||
+		!Object.hasOwn(projected, "type") ||
+		!Object.hasOwn(projected, "preserveData") ||
+		!isRecord(projected.preserveData) ||
+		!Object.hasOwn(projected.preserveData, "openaiRemoteCompaction") ||
+		!isRecord(projected.preserveData.openaiRemoteCompaction)
+	) {
+		return truncateForPersistence(projected, blobStore, undefined, maxStringChars) as FileEntry;
+	}
+	const { openaiRemoteCompaction, ...preserveData } = projected.preserveData;
+	const ordinary = { ...projected, preserveData };
+	const persisted = truncateForPersistence(ordinary, blobStore, undefined, maxStringChars) as typeof ordinary;
+	const state = persistOpenAiRemoteCompaction(openaiRemoteCompaction, blobStore, maxStringChars);
+	return persisted === ordinary && state === openaiRemoteCompaction
+		? projected
+		: { ...persisted, preserveData: { ...persisted.preserveData, openaiRemoteCompaction: state } };
 }

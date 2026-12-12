@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { shouldSendServiceTier } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { planRequirementFor } from "@oh-my-pi/pi-catalog/compat/behavior";
+import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { fetchCodexModels } from "@oh-my-pi/pi-catalog/discovery/codex";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
@@ -285,6 +287,36 @@ describe("Codex model discovery", () => {
 				contextWindow: 272_000,
 				maxTokens: 128_000,
 			});
+		}
+	});
+
+	it("uses the subscription rates and separate extended window on both Astra 6.3 routes", async () => {
+		const ids = ["gpt-6.3-astra", "gpt-6.3-astra-wm"];
+		const discovery = await fetchCodexModels({
+			accessToken: "test-token",
+			fetchFn: async () =>
+				Response.json({
+					models: ids.map(slug => ({
+						slug,
+						visibility: "list",
+						context_window: 272_000,
+						service_tiers: [{ id: "priority" }],
+					})),
+				}),
+		});
+		for (const id of ids) {
+			const spec = discovery?.models.find(model => model.id === id);
+			if (!spec) throw new Error(`Missing discovered model: ${id}`);
+			const model = buildModel(spec);
+			expect(model).toMatchObject({
+				contextWindow: 272_000,
+				cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 0 },
+				serviceTiers: ["priority"],
+			});
+			expect(model.cost.longContext).toBeUndefined();
+			expect(model.serviceTierCost).toEqual({ flex: 0.5, priority: 2 });
+			expect(resolveMaxContextWindow(model)).toBe(922_000);
+			expect(planRequirementFor("openai-codex", id)).toBe("paid");
 		}
 	});
 

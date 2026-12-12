@@ -1,5 +1,6 @@
 import type { CapturedHttpErrorResponse } from "../utils/http-inspector";
 import { AbortError } from "./abort";
+import { summarizeHtmlErrorBody } from "./html-body";
 import { networkFailureMessage } from "./network-cause";
 
 /** Prefix on errors raised when an Anthropic SSE stream envelope is malformed. */
@@ -176,7 +177,7 @@ export class AnthropicApiError extends ProviderHttpError {
 			reader.releaseLock();
 		}
 
-		const detail = bodyChunks.join("").trim() || "status code (no body)";
+		let detail = bodyChunks.join("").trim() || "status code (no body)";
 		let code: string | undefined;
 		try {
 			const parsed: unknown = JSON.parse(detail);
@@ -196,7 +197,11 @@ export class AnthropicApiError extends ProviderHttpError {
 					}
 				}
 			}
-		} catch {}
+		} catch {
+			if (detail !== "status code (no body)") {
+				detail = summarizeHtmlErrorBody(detail, response.status, response.headers.get("content-type")) ?? detail;
+			}
+		}
 		return new AnthropicApiError(response.status, `${response.status} ${detail}`, response.headers, { code });
 	}
 }

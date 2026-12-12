@@ -19,8 +19,8 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
  *
  * Wire constraints (OpenAI reasoning guide): the GPT-6 family supports the item
  * in standard (not `pro`) reasoning mode, adjacent updates are rejected, and
- * `/responses/compact` rejects histories containing them — compaction
- * requests are built outside this planner and never carry the items.
+ * `/responses/compact` rejects histories containing them. V2 compaction instead
+ * reissues a turn on `/responses`, replaying the updates from a forked state.
  */
 
 /** `configuration_update` input item; only `reasoning.effort` is updatable. */
@@ -43,6 +43,8 @@ export interface OpenAIEffortControlState<TEffort extends string = string> {
 	baseEffort?: TEffort;
 	currentEffort?: TEffort;
 	transitions: EffortTransition<TEffort>[];
+	/** A V2 compaction can replay a shorter prefix but must not overwrite its recorded updates. */
+	forked?: boolean;
 }
 
 export function createOpenAIEffortControlState<TEffort extends string>(
@@ -79,21 +81,26 @@ function getOpenAIEffortControlState<TEffort extends string>(
 
 /**
  * Control state a Responses or Codex request plans against. A side request
- * (`parentSessionId`) gets a throwaway copy of its parent's state, fresh when
- * the parent has none: it replays the parent's updates, and its own effort
- * change never reaches the parent. Other requests get their session's state.
+ * (`parentSessionId`) or a compaction fork gets a private copy of the source
+ * timeline, so it can replay that prefix without recording its own changes.
  */
 export function resolveOpenAIEffortControlState<TEffort extends string>(
 	states: Map<string, OpenAIEffortControlState<TEffort>>,
 	keyOf: (sessionId: string) => string,
 	sessionId: string,
 	parentSessionId: string | undefined,
+	fork = false,
 ): OpenAIEffortControlState<TEffort> {
-	if (parentSessionId === undefined || parentSessionId === sessionId) {
-		return getOpenAIEffortControlState(states, keyOf(sessionId), sessionId);
-	}
-	const parent = states.get(keyOf(parentSessionId));
-	return parent ? { ...structuredClone(parent), sessionId } : createOpenAIEffortControlState(sessionId);
+	const sourceId = parentSessionId ?? sessionId;
+	if (sourceId === sessionId && !fork) return getOpenAIEffortControlState(states, keyOf(sessionId), sessionId);
+	const source = states.get(keyOf(sourceId));
+	if (!source) return createOpenAIEffortControlState(sessionId);
+	return {
+		...source,
+		sessionId,
+		forked: fork,
+		transitions: source.transitions.map(transition => ({ ...transition })),
+	};
 }
 
 /** Release one conversation's effort state from the Responses and Codex `releaseSession` implementations. */
@@ -140,6 +147,12 @@ function resetOpenAIEffortControlState(state: OpenAIEffortControlState<string>):
  * compaction anyway.
  */
 function syncOpenAIEffortControlState(state: OpenAIEffortControlState<string>, input: readonly AnchorableItem[]): void {
+	if (state.forked && (state.transitions.at(-1)?.index ?? -1) > input.length) {
+		// A prefix-only compaction may omit the live tail. Keep its baseline
+		// and the updates whose anchors are still within the requested prefix.
+		state.transitions.length = state.transitions.findIndex(transition => transition.index > input.length);
+		state.currentEffort = state.transitions.at(-1)?.effort ?? state.baseEffort;
+	}
 	for (const transition of state.transitions) {
 		if (transition.index > input.length || transition.anchor !== effortControlAnchor(input, transition.index)) {
 			resetOpenAIEffortControlState(state);
@@ -172,9 +185,11 @@ export function planStableOpenAIEffort<TItem extends AnchorableItem, TEffort ext
 		return requested;
 	}
 	const effort = minimized ?? requested;
-	if (state.currentEffort !== effort) {
-		const last = input[input.length - 1];
-		const index = last && "role" in last && last.role === "user" ? input.length - 1 : input.length;
+	const last = input.at(-1);
+	const index = last && "role" in last && last.role === "user" ? input.length - 1 : input.length;
+	// If the requested change would replace an update or precede its recorded
+	// successor, keep the provider's cached prefix instead.
+	if (state.currentEffort !== effort && (!state.forked || (state.transitions.at(-1)?.index ?? -1) < index)) {
 		const existing = state.transitions.find(transition => transition.index === index);
 		if (existing) {
 			existing.effort = effort;

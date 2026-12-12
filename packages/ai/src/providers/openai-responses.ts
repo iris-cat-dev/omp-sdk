@@ -131,6 +131,8 @@ import {
 export interface OpenAIResponsesOptions extends StreamOptions {
 	reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
+	/** Reissue a turn with its effort history without modifying the live timeline. */
+	forkEffortControls?: boolean;
 	serviceTier?: ServiceTier;
 	textVerbosity?: "low" | "medium" | "high";
 	toolChoice?: ToolChoice;
@@ -502,7 +504,7 @@ function createOpenAIResponsesProviderSessionState(
 	return state;
 }
 
-function getOpenAIResponsesProviderSessionState(
+export function getOpenAIResponsesProviderSessionState(
 	model: Model<"openai-responses">,
 	providerSessionState: Map<string, ProviderSessionState> | undefined,
 ): OpenAIResponsesProviderSessionState | undefined {
@@ -730,14 +732,7 @@ const streamOpenAIResponsesOnce = (
 					resetOpenAIResponsesChainState(chainState);
 				}
 			}
-			const builtParams = buildParams(
-				model,
-				context,
-				options,
-				providerSessionState,
-				strictToolsScope,
-				false,
-			);
+			const builtParams = buildParams(model, context, options, providerSessionState, strictToolsScope, false);
 			const { params, trailingScaffoldingItems } = builtParams;
 			let activeParams = params;
 			let activeTrailingScaffoldingItems = trailingScaffoldingItems;
@@ -1357,7 +1352,8 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses"> = (model,
 		model,
 		context,
 		options,
-		(retryModel, retryContext, retryOptions) => streamOpenAIResponsesOnce(retryModel, retryContext, state, retryOptions),
+		(retryModel, retryContext, retryOptions) =>
+			streamOpenAIResponsesOnce(retryModel, retryContext, state, retryOptions),
 		{ retryEmptyCompletion: true },
 	);
 };
@@ -1662,6 +1658,7 @@ function applyResponsesStableEffort(
 		id => `${model.baseUrl ?? ""}\u0000${model.id}\u0000${id}`,
 		sessionId,
 		normalizeOpenAIPromptCacheKey(options?.parentSessionId),
+		options?.forkEffortControls,
 	);
 	params.reasoning = {
 		...reasoning,

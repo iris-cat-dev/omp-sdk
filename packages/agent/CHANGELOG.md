@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Build native Responses V2 compaction from the normal turn's request body, retaining live context, verbosity, Codex Responses Lite routing, and the reasoning effort timeline without changing live effort state.
 - OpenAI and Codex compaction replay ignores output-only metadata and replaces missing image references with text while preserving valid attachments.
 - Responses and Chat Completions compaction use configured request-time headers; custom summarizers do not receive model credentials.
 - Cursor tool results already counted by the provider no longer trigger premature compaction or reduce the output budget twice.

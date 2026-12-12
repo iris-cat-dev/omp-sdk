@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- Persist complete encrypted OpenAI and Codex compaction items in their native replay slots so reopened sessions can replay them without truncation.
 - RPC `get_available_models` accepts `refresh: true` to bypass discovery cache freshness and return the updated catalog, retaining native fallback behavior if discovery fails. Omit the flag for normal cached reads.
 - Keep the last validated, account-scoped official Codex model catalog visible when changing client versions and discovery is unavailable. A cache from another client version is stale fallback only and never prevents an online refresh.
 - Apply the selected Codex credential's proxy route and DeviceCheck policy to both Live signaling and its sideband WebSocket.

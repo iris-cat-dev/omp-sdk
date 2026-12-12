@@ -12,8 +12,8 @@ import type { Api, CodexCompactionContext, FetchImpl, Model, ProviderSessionStat
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { createOpenAICodexCompactionRequestContext } from "@oh-my-pi/pi-ai/providers/openai-codex-compaction";
 import {
-	applyCodexResponsesLiteShape,
 	moveCodexInstructionsToInput,
+	resolveCodexResponsesLite,
 } from "@oh-my-pi/pi-ai/providers/openai-codex/request-transformer";
 import type {
 	OpenAICodexCompactionBody,
@@ -25,6 +25,7 @@ import {
 	parseAzureDeploymentNameMap,
 	resolveOpenAIRequestSetup,
 } from "@oh-my-pi/pi-ai/providers/openai-shared";
+import { stripOpenAIResponsesOutputOnlyStatusesForReplay } from "@oh-my-pi/pi-ai/utils";
 import { captureOpenAIHttpError } from "@oh-my-pi/pi-ai/utils/openai-http";
 import {
 	resolveCodexAccountIdentity,
@@ -87,7 +88,7 @@ export interface CompactionV2Usage {
 /** Provider-ready Responses body and local state needed for V2 compaction. */
 export interface CompactionV2Request {
 	body: OpenAICodexCompactionBody;
-	input: unknown[];
+	input: Array<Record<string, unknown>>;
 	/** Serialized user-written turns to keep next to the compaction item; defaults to `input`. */
 	retainedUserItems: unknown[];
 	retainedMessageBudget: number;
@@ -143,7 +144,7 @@ export function shouldUseCompactionV2Streaming(
 }
 
 /** Effective compaction request adapter: the `remoteCompaction.api` override, else the model's own API. Always defined — `Model.api` is required. */
-function compactionV2Api(model: Model): Api {
+export function compactionV2Api(model: Model): Api {
 	return model.remoteCompaction?.api ?? model.api;
 }
 
@@ -155,6 +156,7 @@ export function isOpenAiRemoteCompactionApi(api: Api | undefined): boolean {
 function shouldUseCodexProviderTransport(model: Model): model is Model<"openai-codex-responses"> {
 	return (
 		model.api === "openai-codex-responses" &&
+		compactionV2Api(model) === "openai-codex-responses" &&
 		model.remoteCompaction?.v2Endpoint === undefined &&
 		model.remoteCompaction?.streamingEndpoint === undefined
 	);
@@ -176,8 +178,8 @@ function resolveOpenAiCodexResponsesEndpoint(baseUrl: string | undefined): strin
 	return `${normalizedBase}/codex/responses`;
 }
 
-function resolveCompactionV2Model(model: Model): string {
-	const requestModel = model.remoteCompaction?.model ?? model.requestModelId ?? model.id;
+function resolveCompactionV2Model(model: Model, turnModel: string): string {
+	const requestModel = model.remoteCompaction?.model ?? turnModel;
 	if (compactionV2Api(model) !== "azure-openai-responses") return requestModel;
 	const mappedDeployment = parseAzureDeploymentNameMap($env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP).get(requestModel);
 	return mappedDeployment ?? requestModel;
@@ -210,50 +212,15 @@ export function resolveCompactionV2RetainedMessageBudget(value: number | undefin
 	return Math.min(V2_RETAINED_MESSAGE_TOKEN_BUDGET, Math.max(1, Math.floor(value)));
 }
 
-/** Build a V2 streaming compaction request from Responses-native history. */
-export function buildCompactionV2Request(
-	model: Model,
-	input: unknown[],
-	instructions: string,
-	options?: {
-		tools?: unknown[];
-		reasoning?: { effort: string; summary: string };
-		sessionId?: string;
-		promptCacheKey?: string;
-		retainedMessageBudget?: number;
-		retainedUserItems?: unknown[];
-	},
-): CompactionV2Request {
-	const cacheOptions = { sessionId: options?.sessionId, promptCacheKey: options?.promptCacheKey };
-	const promptCacheKey = getOpenAIPromptCacheKey(cacheOptions);
-	const body: OpenAICodexCompactionBody = {
-		model: resolveCompactionV2Model(model),
-		input,
-		instructions,
-		stream: true,
-		store: false,
-		...(options?.reasoning || model.useResponsesLite
-			? {
-					reasoning: model.useResponsesLite ? { ...options?.reasoning, context: "all_turns" } : options?.reasoning,
-					include: ["reasoning.encrypted_content"],
-				}
-			: {}),
-		...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-		...(options?.tools && options.tools.length > 0 ? { tools: options.tools, tool_choice: "auto" } : {}),
-	};
-	const isCodexResponses = compactionV2Api(model) === "openai-codex-responses" || model.provider === "openai-codex";
-	if (model.useResponsesLite) {
-		applyCodexResponsesLiteShape(body);
-	} else if (isCodexResponses) {
-		moveCodexInstructionsToInput(body);
-	}
-	return buildCompactionV2RequestFromBody(model, body, options);
+/** Resolve Lite the same way as an ordinary Codex turn, not from discovery metadata. */
+export function compactionUsesResponsesLite(model: Model): boolean {
+	return model.api === "openai-codex-responses" && resolveCodexResponsesLite();
 }
 
-/** Wrap a body built by the normal Codex serializer for V2 compaction transport. */
-export function buildCompactionV2RequestFromBody(
+/** Wrap a normal Responses turn for V2, which carries base instructions in input. */
+export function buildCompactionV2Request(
 	model: Model,
-	body: OpenAICodexCompactionBody,
+	turnBody: OpenAICodexCompactionBody,
 	options?: {
 		sessionId?: string;
 		promptCacheKey?: string;
@@ -261,9 +228,24 @@ export function buildCompactionV2RequestFromBody(
 		retainedUserItems?: unknown[];
 	},
 ): CompactionV2Request {
-	const input = Array.isArray(body.input) ? body.input : [];
+	const body: OpenAICodexCompactionBody = {
+		...turnBody,
+		model: resolveCompactionV2Model(model, turnBody.model),
+		store: false,
+		stream: true,
+	};
+	const api = compactionV2Api(model);
+	// Ordinary Responses gateways keep their normal instructions field; only
+	// the Codex adapter accepts tagged base-instructions passthrough.
+	if (api === "openai-codex-responses") moveCodexInstructionsToInput(body);
+	const items: unknown[] = Array.isArray(body.input) ? body.input : [];
+	if (!items.every(isRecord)) throw new Error("V2 compaction input contains a non-object item");
+	const input = stripOpenAIResponsesOutputOnlyStatusesForReplay(items, {
+		keepItemStatus: api === "openai-codex-responses" || api === "azure-openai-responses",
+	});
+	body.input = input;
 	return {
-		body: { ...body, model: resolveCompactionV2Model(model), input },
+		body,
 		input,
 		retainedUserItems: options?.retainedUserItems ?? input,
 		retainedMessageBudget: resolveCompactionV2RetainedMessageBudget(options?.retainedMessageBudget),
@@ -417,7 +399,7 @@ async function attemptCompactionV2Streaming(
 			sessionId: request.sessionId,
 			providerSessionState: options.providerSessionState,
 			preferWebsockets: options.preferWebsockets,
-			responsesLite: model.useResponsesLite,
+			responsesLite: compactionUsesResponsesLite(model),
 			codexCompaction: createOpenAICodexCompactionRequestContext({
 				context: options.codexCompaction,
 				implementation: "responses_compaction_v2",
@@ -514,7 +496,7 @@ function buildCompactionV2Headers(
 		headers[OPENAI_HEADERS.ORIGINATOR] = OPENAI_HEADER_VALUES.ORIGINATOR_CODEX;
 		headers[OPENAI_HEADERS.CODEX_BETA_FEATURES] = OPENAI_HEADER_VALUES.REMOTE_COMPACTION_V2;
 		headers[OPENAI_HEADERS.ROUTING_HINT] = codexRoutingHint(request.body.model, undefined);
-		if (model.useResponsesLite) {
+		if (compactionUsesResponsesLite(model)) {
 			headers[OPENAI_HEADERS.RESPONSES_LITE] = "true";
 		}
 	}

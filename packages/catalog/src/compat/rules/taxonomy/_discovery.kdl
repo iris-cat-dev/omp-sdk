@@ -43,8 +43,9 @@ discovery {
 	// Identity-preserving ONLY when recovering bundled metadata for a proxied
 	// id, never during canonical coalescing: Perplexity's `sonar-pro-search`
 	// is a distinct model from `sonar-pro`, while `claude-opus-4-6-search`
-	// on a proxy should still inherit upstream pricing/limits.
-	reference-only-trailing-marker "search"
+	// on a proxy should still inherit upstream pricing/limits. Vertex AI names
+	// managed open-model endpoints `<model>-maas`.
+	reference-only-trailing-marker "search" "maas"
 	// Vendor-lineage tokens anchoring generator-side canonical-family
 	// extraction and attached-version separator insertion (`gpt5` -> `gpt-5`).
 	// Broader than class taxonomy on purpose: open-weight lineages without a

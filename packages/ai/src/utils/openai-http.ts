@@ -14,7 +14,12 @@
  *   captured response body for the strict-tools fallback and the responses
  *   chain-state detectors, which regex over `error.message`.
  */
-import { didExhaustResponseRetries, fetchWithRetry, readSseJsonOrText, type SseEventObserver } from "@oh-my-pi/pi-utils";
+import {
+	didExhaustResponseRetries,
+	fetchWithRetry,
+	readSseJsonOrText,
+	type SseEventObserver,
+} from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { OpenAIHttpError } from "../error";
 
@@ -182,7 +187,11 @@ export async function captureOpenAIHttpError(response: Response): Promise<AIErro
 		if (bodyText.trim().length > 0) {
 			try {
 				bodyJson = JSON.parse(bodyText);
-			} catch {}
+			} catch {
+				bodyText =
+					AIError.summarizeHtmlErrorBody(bodyText, response.status, response.headers.get("content-type")) ??
+					bodyText;
+			}
 		} else {
 			bodyText = undefined;
 		}

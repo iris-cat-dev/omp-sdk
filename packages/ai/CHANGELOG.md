@@ -25,6 +25,10 @@
 
 ### Fixed
 
+- Preserve native message and tool-call status when replaying Codex history, while keeping the regular OpenAI Responses sanitizer unchanged.
+- Fall back to the registered Codex OAuth callback on port 1457 if 1455 is occupied; SSH broker logins retain their forwarded port.
+- Count Responses cache writes from numeric 30-minute and 12-hour TTL buckets when the scalar count is absent.
+- Retry transient Gemini and Vertex failures before output is committed, with the original context and a fresh per-request retry verdict. Abbreviate HTML provider error pages without discarding structured errors.
 - Keep Codex HTTPS proxy connections separate by credential on Bun, without sharing identity profiles across independent credential databases.
 - Exclude quarantined Codex credentials from OAuth fallback, and do not replay a Codex `cyber_policy` refusal through another credential even when it arrives as HTTP 403.
 - Reset and release account-scoped Codex metadata after compaction and session disposal without disturbing other local sessions.

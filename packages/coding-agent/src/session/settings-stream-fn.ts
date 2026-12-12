@@ -42,6 +42,15 @@ export function resolveOpenAIWebsocketPreference(settings: Settings): boolean | 
 	return setting === "on" ? true : setting === "off" ? false : undefined;
 }
 
+/** Read the live setting without adding a default Codex verbosity that normal turns omit. */
+export function resolveResponsesTextVerbosity(settings: Settings, model: Model) {
+	if (model.api === "openai-codex-responses" && !cfgTextVerbosity.isConfigured(settings)) return undefined;
+	if (model.api === "openai-codex-responses" || model.api === "openai-responses") {
+		return cfgTextVerbosity.get(settings);
+	}
+	return undefined;
+}
+
 function timeoutSecondsToMs(value: number): number | undefined {
 	if (!Number.isFinite(value) || value < 0) return undefined;
 	if (value === 0) return 0;
@@ -83,14 +92,7 @@ export function createSettingsAwareStreamFn(
 		const openrouterRoutingPreset = cfgProvidersOpenrouterVariant.get(settings);
 		const openrouterVariant =
 			openrouterRoutingPreset && openrouterRoutingPreset !== "default" ? openrouterRoutingPreset : undefined;
-		const textVerbosity =
-			model.api === "openai-codex-responses"
-				? cfgTextVerbosity.isConfigured(settings)
-					? cfgTextVerbosity.get(settings)
-					: undefined
-				: model.api === "openai-responses"
-					? cfgTextVerbosity.get(settings)
-					: undefined;
+		const textVerbosity = resolveResponsesTextVerbosity(settings, model);
 		// "auto" leaves the option unset so provider defaults and the
 		// PI_CACHE_RETENTION env override keep working; anything else is an
 		// explicit per-request retention (long restores 1h Anthropic TTLs and

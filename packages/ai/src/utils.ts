@@ -84,24 +84,28 @@ export function truncateResponseItemId(id: string, prefix: string): string {
 interface OpenAIResponsesReplaySanitizeOptions {
 	supportsImageDetailOriginal?: boolean;
 	supportsComputerUse?: boolean;
+	/** Keep Codex message and tool-call statuses in the replayed prefix. */
+	keepItemStatus?: boolean;
 }
 /**
  * Removes response-only lifecycle status from item types that reject it when replayed as input.
+ * Codex retains message and call statuses: replaying them without status makes
+ * GPT-6.2 treat the prefix as edited and drop subsequent reasoning items.
  *
  * Returns the original array when no item needs sanitization.
  */
 export function stripOpenAIResponsesOutputOnlyStatusesForReplay<TItem extends { type?: unknown; status?: unknown }>(
 	items: TItem[],
+	options: { keepItemStatus?: boolean } = {},
 ): TItem[] {
 	let sanitized: TItem[] | undefined;
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index]!;
 		const rejectsOutputStatus =
-			item.type === "message" ||
-			item.type === "function_call" ||
-			item.type === "custom_tool_call" ||
 			item.type === "compaction" ||
-			item.type === "compaction_summary";
+			item.type === "compaction_summary" ||
+			(!options.keepItemStatus &&
+				(item.type === "message" || item.type === "function_call" || item.type === "custom_tool_call"));
 		if (!rejectsOutputStatus || !Object.hasOwn(item, "status")) {
 			sanitized?.push(item);
 			continue;
@@ -328,7 +332,7 @@ export function sanitizeOpenAIResponsesHistoryItemsForReplay(
 		}
 		return sanitizedItem ? [sanitizedItem] : [];
 	});
-	return stripOpenAIResponsesOutputOnlyStatusesForReplay(sanitized);
+	return stripOpenAIResponsesOutputOnlyStatusesForReplay(sanitized, options);
 }
 
 function collectOpenAIResponsesReasoningItemsWithSurvivingOutputIds(

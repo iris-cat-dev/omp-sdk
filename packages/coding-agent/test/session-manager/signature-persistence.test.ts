@@ -5,6 +5,7 @@ import type { AssistantMessage, CursorHistoryPayload, ImageContent } from "@oh-m
 import { BlobStore } from "@oh-my-pi/pi-coding-agent/session/blob-store";
 import type { SessionMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { prepareEntryForPersistence } from "@oh-my-pi/pi-coding-agent/session/session-persistence";
 import { getBlobsDir, TempDir } from "@oh-my-pi/pi-utils";
 
 function isAssistantSessionEntry(entry: unknown): entry is SessionMessageEntry & { message: AssistantMessage } {
@@ -448,6 +449,86 @@ describe("SessionManager signature persistence", () => {
 		expect(entry?.type === "compaction" && entry.preserveData).toEqual(preserveData);
 		await reloaded.close();
 	}, 15_000);
+
+	it.each(["compaction", "compaction_summary"] as const)(
+		"preserves opaque OpenAI %s items only in the native journal slots",
+		async type => {
+			using tempDir = TempDir.createSync("@pi-session-openai-compaction-persistence-");
+			const session = SessionManager.create(tempDir.path(), tempDir.path());
+			const item = {
+				type,
+				encrypted_content: `${type}:${"E".repeat(550_000)}`,
+				extension: { jsonlEvents: ["provider-owned"], state: "S".repeat(520_000) },
+			};
+			const preserveData = {
+				openaiRemoteCompaction: {
+					provider: "openai-codex",
+					compactionItem: item,
+					replacementHistory: [item, { type: "message", role: "user", content: [], metadata: item }],
+				},
+				unrelated: { openaiRemoteCompaction: { compactionItem: item } },
+			};
+			const keptId = session.appendMessage({ role: "user", content: "before", timestamp: 1 });
+			const compactionId = session.appendCompaction("summary", undefined, keptId, 100_000, { preserveData });
+			const entry = session.getEntry(compactionId);
+			if (entry?.type !== "compaction") throw new Error("Expected compaction entry");
+			const bounded = prepareEntryForPersistence(entry, new BlobStore(tempDir.path()));
+			const stripped = {
+				type,
+				encrypted_content: expect.stringContaining("Session persistence truncated large content"),
+				extension: { state: expect.stringContaining("Session persistence truncated large content") },
+			};
+			expect(bounded).toMatchObject({
+				preserveData: {
+					openaiRemoteCompaction: {
+						compactionItem: item,
+						replacementHistory: [item, { metadata: stripped }],
+					},
+					unrelated: { openaiRemoteCompaction: { compactionItem: stripped } },
+				},
+			});
+			const extension = prepareEntryForPersistence(
+				{
+					type: "custom",
+					customType: "extension",
+					id: "test-extension",
+					parentId: null,
+					timestamp: entry.timestamp,
+					data: { type: "compaction", preserveData },
+				},
+				new BlobStore(tempDir.path()),
+			);
+			expect(extension).toMatchObject({
+				data: { preserveData: { openaiRemoteCompaction: { compactionItem: stripped } } },
+			});
+			await session.ensureOnDisk();
+			await session.flush();
+			const sessionFile = session.getSessionFile();
+			if (!sessionFile) throw new Error("Expected a session journal");
+			await session.close();
+
+			const reloaded = await SessionManager.open(sessionFile);
+			const saved = reloaded.getEntry(compactionId);
+			if (saved?.type !== "compaction") throw new Error("Expected reloaded compaction entry");
+			try {
+				const native = saved.preserveData?.openaiRemoteCompaction as
+					| typeof preserveData.openaiRemoteCompaction
+					| undefined;
+				// The journal returns native lazy JSON values. Compare materialized
+				// replay objects rather than introspecting those wrappers.
+				expect(JSON.stringify(native?.compactionItem)).toBe(JSON.stringify(item));
+				expect(JSON.stringify(native?.replacementHistory[0])).toBe(JSON.stringify(item));
+				const replay = reloaded.buildSessionContext().messages[0];
+				if (replay?.role !== "compactionSummary" || replay.providerPayload?.type !== "openaiResponsesHistory") {
+					throw new Error("Expected reloaded OpenAI compaction replay");
+				}
+				expect(JSON.stringify(replay.providerPayload.items[0])).toBe(JSON.stringify(item));
+			} finally {
+				await reloaded.close();
+			}
+		},
+		15_000,
+	);
 
 	it("externalizes oversized Cursor server records to blobs, keeps them lazy until replay, and preserves them byte-for-byte", async () => {
 		using tempDir = TempDir.createSync("@pi-session-cursor-records-persistence-");

@@ -29,9 +29,9 @@ export const streamGoogle: StreamFunction<"google-generative-ai"> = (
 
 	return streamGoogleGenAI({
 		model,
+		context,
 		options,
-		api: "google-generative-ai",
-		prepare: (): GoogleGenAIRequestPlan => {
+		prepare: (model, context, options): GoogleGenAIRequestPlan => {
 			const params = buildGoogleGenerateContentParams(model, context, options ?? {});
 			// `model.baseUrl` already includes the API version segment when set (mirrors the
 			// `apiVersion: ""` reset that the SDK relied on for custom base URLs).

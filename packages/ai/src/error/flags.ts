@@ -1,4 +1,4 @@
-import { isUnexpectedSocketCloseMessage } from "@oh-my-pi/pi-utils/fetch-retry";
+import { isTransientErrnoCode, isUnexpectedSocketCloseMessage } from "@oh-my-pi/pi-utils/fetch-retry";
 import type { Api, AssistantMessage, Usage } from "../types";
 import { AwsCredentialsError } from "./aws";
 import {
@@ -237,13 +237,15 @@ export function isCodexSteerRejection(message: { api?: Api; errorMessage?: strin
  * text they replaced.
  */
 export const TRANSIENT_TRANSPORT_PATTERN =
-	/\b(?:no[_ -]?capacity|(?:high|peak)[ _-]?demand|(?:at|over|insufficient)[ _-]?capacity|capacity[ _-]?(?:exceeded|exhausted)|peak[ _-]?load)\b|overloaded|provider.?returned.?error|rate.?limit|too many requests|auth-gateway\s+5\d{2}(?=[:\s]|$)|\b(?:429|500|502|503|504)\b|service.?unavailable|temporar(?:y|ily)[ _-]?unavailable|server.?error|internal.?error|retry your request|network.?error|connection.?error|connection.?refused|unable.?to.?connect\.\s*is the computer able to access the url\?|other side closed|use of closed network connection|fetch failed|upstream.?connect|upstream.?request.?failed|reset before headers|socket hang up|timed? out|timeout|terminated|retry delay|stream stall|no error details in response|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)|nghttp2_(?:internal_error|refused_stream)|stream closed with error code nghttp2_(?:internal_error|refused_stream)|\bE(?:TIMEOUT|NOTFOUND|NETUNREACH|HOSTUNREACH)\b|\bFailedToOpenSocket\b|no internet connection|couldn.?t reach|couldn.?t connect to|tls certificate verification failed|malformed.?function.?call/i;
+	/\b(?:no[_ -]?capacity|(?:high|peak)[ _-]?demand|(?:at|over|insufficient)[ _-]?capacity|capacity[ _-]?(?:exceeded|exhausted)|peak[ _-]?load)\b|overloaded|provider.?returned.?error|rate.?limit|too many requests|auth-gateway\s+5\d{2}(?=[:\s]|$)|\b(?:429|500|502|503|504|52[0-4])\b|service.?unavailable|temporar(?:y|ily)[ _-]?unavailable|server.?error|internal.?error|retry your request|network.?error|connection.?error|connection.?refused|connection.?reset|unable.?to.?connect\.\s*is the computer able to access the url\?|other side closed|use of closed network connection|fetch failed|upstream.?connect|upstream.?request.?failed|reset before headers|socket hang up|timed? out|timeout|terminated|retry delay|stream stall|no error details in response|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)|nghttp2_(?:internal_error|refused_stream)|stream closed with error code nghttp2_(?:internal_error|refused_stream)|\bE(?:CONNRESET|CONNABORTED|CONNREFUSED|PIPE|TIMEDOUT|TIMEOUT|AI_AGAIN|NOTFOUND|NETUNREACH|HOSTUNREACH)\b|\bUND_ERR_(?:BODY_TIMEOUT|CLOSED|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET)\b|\bFailedToOpenSocket\b|no internet connection|couldn.?t reach|couldn.?t connect to|tls certificate verification failed|malformed.?function.?call/i;
 const AUTH_FAILURE_PATTERN =
 	/\b(?:401|403|unauthorized|forbidden|authentication|auth[_ ]?unavailable|no auth available|(?:invalid|no)[_ ]?api[_ ]?key)\b/i;
 const MALFORMED_FUNCTION_CALL_PATTERN =
 	/\b(?:malformed[_. ]?(?:function[_. ]?call|response)|unexpected[_. ]?tool[_. ]?call)\b/i;
 const PROVIDER_FINISH_ERROR_PATTERN = /\bProvider (?:returned error finish_reason|finish_reason:\s*error)\b/i;
 const EMPTY_RESPONSE_PATTERN = /\bthought-only response without final output\b/i;
+/** Gemini's specific backend finish code, not arbitrary malformed response diagnostics. */
+export const MALFORMED_RESPONSE_FINISH_PATTERN = /\bfinish reason:\s*MALFORMED_RESPONSE\b/i;
 const CONTENT_FILTER_PATTERN = /\b(?:incomplete:\s*)?content_filter\b/i;
 const ACCOUNT_POLICY_PATTERN = /\bcyber_policy\b|trusted access for cyber/i;
 const CODEX_DEACTIVATED_WORKSPACE_PATTERN = /\bdeactivated_workspace\b/i;
@@ -507,6 +509,7 @@ const ERROR_KIND_LABELS: readonly [Flag, string][] = [
 ];
 
 const STATUS_MESSAGE_PATTERNS = [
+	/\bAPI error\s*\((\d{3})\)/i,
 	/\bstatus(?:_code)?[:=]\s*(\d{3})\b/i,
 	/\bstatus\s+(\d{3})\b/i,
 	/\bHTTP\s+(\d{3})\b/i,
@@ -675,7 +678,8 @@ function classifyText(
 	if (errorMessage) {
 		if (!isUsageLimitStatus(statusClean) && matchesOverflowText(errorMessage)) kinds |= Flag.ContextOverflow;
 		if (matchesPayloadRejectionText(errorMessage)) kinds |= Flag.PayloadRejected;
-		if (isMalformedFunctionCallText(errorMessage)) kinds |= Flag.MalformedFunctionCall;
+		const malformedGeminiFinish = MALFORMED_RESPONSE_FINISH_PATTERN.test(errorMessage);
+		if (!malformedGeminiFinish && isMalformedFunctionCallText(errorMessage)) kinds |= Flag.MalformedFunctionCall;
 		if (isProviderFinishErrorText(errorMessage)) kinds |= Flag.ProviderFinishError;
 		if (EMPTY_RESPONSE_PATTERN.test(errorMessage)) kinds |= Flag.EmptyResponse | Flag.Transient;
 		if (isContentBlockedText(errorMessage)) kinds |= Flag.ContentBlocked;
@@ -723,7 +727,7 @@ function classifyText(
 		// "unexpected EOF") is caught here too.
 		if (!isTerminalClientErrorStatus(statusClean)) {
 			if (isTimeoutText(errorMessage)) kinds |= Flag.Transient | Flag.Timeout;
-			else if (isTransientErrorText(errorMessage)) kinds |= Flag.Transient;
+			else if (malformedGeminiFinish || isTransientErrorText(errorMessage)) kinds |= Flag.Transient;
 			// A stream truncation, transport-level stream drop, or forwarded Codex
 			// HTTP body-read failure may not match TRANSIENT_TRANSPORT_PATTERN. Flag
 			// it explicitly so AIError.retriable and the turn-recovery layer treat it
@@ -810,6 +814,12 @@ export function classify(error: unknown, api?: Api): number {
 				}
 				if (isContextOverflowCode(link.code) && !isUsageLimitStatus(linkStatus ?? governingStatus)) {
 					kinds |= Flag.ContextOverflow;
+				}
+				if (
+					isTransientErrnoCode(link.code) &&
+					!isTerminalClientErrorStatus(governingTerminalStatus ?? linkStatus)
+				) {
+					kinds |= Flag.Transient;
 				}
 			}
 		}

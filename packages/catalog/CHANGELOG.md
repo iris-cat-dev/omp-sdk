@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added the public GPT-6.3 Astra API card and its long-context rates. Codex Astra 6.3 keeps the discovered default window, with 922K extended input and a 2× Fast multiplier on eligible subscriptions.
 - Added runtime Codex client version resolution (`getCodexClientVersion()`), refreshing from `@openai/codex` `latest` into the XDG cache directory (`codex-client-version.json`) with `CODEX_CLIENT_VERSION` as the floor.
 - Added the `uncached-instructions` Responses compat axis (`revision ">=6.2 <10"`) so GPT-6.2+ models send system prompts inline as `developer` items on all hosts, including third-party proxies.
 - Synced catalog data and compatible provider rules from upstream `18.22.2`, including Gemini 4 Hydrogen and Carbon, Claude Fable and Mythos 5.2, GPT-6.2 Astra and Sol, Kimi K3.1 Pro, and Muse Ember. Desktop retains its local runners and retired-provider exclusions; new ACP and decision transports are not part of this sync.
@@ -12,6 +13,7 @@
 
 ### Fixed
 
+- Recognize Vertex `-maas` endpoints as their base model for catalog metadata and scoring without changing the requested model ID.
 - GPT-6.2+ Responses models preserve already-sent context required to replay reasoning; the rule does not apply to Bedrock Converse or Anthropic Messages.
 - Cancelled model refreshes cannot write cache snapshots. A newer write that aborts no longer discards an earlier valid write. Official Codex uses a new cache namespace so stale generic ChatGPT rows are not reused.
 - Cursor keeps the selected account's rich catalog through transient discovery failures and does not reuse those rows for a different account.

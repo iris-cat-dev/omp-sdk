@@ -133,6 +133,7 @@ import {
 import { cfgCompaction, cfgContextPromotionEnabled } from "./context-settings";
 import { resolveModelCompactionSettings } from "./model-compaction-threshold";
 import { cfgRetry, cfgTierAdvisor } from "./settings";
+import { resolveResponsesTextVerbosity } from "./settings-stream-fn";
 
 const ADVISOR_CODEX_SSE_MAX_ATTEMPTS = 1;
 
@@ -2615,6 +2616,7 @@ export class SessionAdvisors {
 						metadata: advisorMetadata,
 						providerSessionState: this.#host.providerSessionState,
 						preferWebsockets: this.#host.preferWebsockets(),
+						textVerbosity: resolveResponsesTextVerbosity(this.#host.settings, candidate),
 						codexCompaction,
 					},
 				);

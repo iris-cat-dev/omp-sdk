@@ -78,7 +78,11 @@ import { dataUrlImageSize } from "../image-tokens";
 import { Tokenizer } from "../tokenizer";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";
 import { prepareBedrockCompactionRequest } from "./bedrock";
-import { isOpenAiRemoteCompactionApi, remoteCompactionPolicyModel } from "./compaction-v2-streaming";
+import {
+	compactionUsesResponsesLite,
+	isOpenAiRemoteCompactionApi,
+	remoteCompactionPolicyModel,
+} from "./compaction-v2-streaming";
 import contextWindowTruncatedOutputPrompt from "./prompts/context-window-truncated-output.md" with { type: "text" };
 import { withResolvedHeaders } from "./request-headers";
 
@@ -1013,10 +1017,10 @@ export async function requestOpenAiRemoteCompaction(
 			}).headers,
 		);
 		// codex-rs routes `/responses/compact` through `build_responses_request`:
-		// instructions always ride as a leading input item, and Responses Lite
-		// models additionally take the Lite rewrite and marker header.
+		// instructions always ride as a leading input item; the Lite rewrite
+		// and marker header follow the same opt-in as normal Codex turns.
 		moveCodexInstructionsToInput(request);
-		if (model.useResponsesLite) {
+		if (compactionUsesResponsesLite(model)) {
 			applyCodexResponsesLiteShape(request);
 			headers[OPENAI_HEADERS.RESPONSES_LITE] = "true";
 			request.reasoning = {

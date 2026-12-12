@@ -25,6 +25,7 @@ const scored = new CatalogMetricsIndex([
 	model("anthropic", "claude-opus-4", { int: 44.1, tps: 42 }),
 	model("openai", "gpt-5.6-sol", { int: 60.9, tps: 70.4 }),
 	model("openai", "gpt-5.6-terra", { int: 56.6, tps: 97.7 }),
+	model("deepseek", "deepseek-v4.1-flash-1017", { int: 32.4 }),
 	model("openai", "gpt-5.5", { int: 56.3, tps: 79.4 }),
 ]);
 
@@ -41,6 +42,7 @@ describe("CatalogMetricsIndex", () => {
 		["mantle vendor prefix with dotted revision", "bedrock-mantle", "openai.gpt-5.5", 56.3],
 		["effort lane collapses to its base id", "cursor", "claude-fable-5-1-high", 65.7],
 		["namespaced gateway id", "openrouter", "openai/gpt-5.6-terra", 56.6],
+		["Vertex MaaS recovers base metadata", "google-vertex", "deepseek-ai/deepseek-v4.1-flash-1017-maas", 32.4],
 	])("resolves %s", (_label, provider, id, int) => {
 		expect(scored.resolve(model(provider, id))?.int).toBe(int);
 	});

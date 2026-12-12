@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { ConfigurationError } from "@oh-my-pi/pi-ai/error";
+import {
+	BROKER_CALLBACK_PORT_ENV,
+	createOAuthCodeLogin,
+	resolveCallbackOptions,
+} from "@oh-my-pi/pi-ai/registry/engine/oauth-code";
 import { OAuthCallbackFlow } from "@oh-my-pi/pi-ai/registry/oauth/callback-server";
 import type { OAuthCredentials } from "@oh-my-pi/pi-ai/registry/oauth/types";
+import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 
 /**
  * Minimal callback flow we can drive without a real authorization server.
@@ -121,5 +127,117 @@ describe("OAuthCallbackFlow port fallback policy", () => {
 		await expect(flow.login()).rejects.toThrow(
 			/oauth\.redirectUri \(http:\/\/localhost:14582\/callback\) requires this exact port/,
 		);
+	});
+
+	it.each([false, true])("uses the exact redirect throughout Codex login (preferred port busy: %s)", async busy => {
+		const primary = occupyLoopbackPort();
+		const spare = occupyLoopbackPort();
+		spare.release();
+		if (!busy) primary.release();
+		const controller = new AbortController();
+		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
+		const port = busy ? spare.port : primary.port;
+		const redirectUri = `http://localhost:${port}/auth/callback`;
+		let checkCallback: Promise<void> | undefined;
+		const policy = authPolicyFor("openai-codex");
+		const rule = policy?.login;
+		if (!policy || rule?.kind !== "oauth-code") {
+			if (busy) primary.release();
+			throw new Error("Missing Codex OAuth code rule");
+		}
+		const accessToken = `header.${Buffer.from(
+			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" } }),
+		).toString("base64url")}.signature`;
+		const tokenFetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+			const body = new URLSearchParams(String(init?.body));
+			expect(body.get("redirect_uri")).toBe(redirectUri);
+			expect(body.get("code")).toBe("valid-code");
+			return Response.json({ access_token: accessToken, refresh_token: "refresh", expires_in: 3600 });
+		});
+		try {
+			expect(rule.callback.fallbackPort).toBe(1457);
+			const login = createOAuthCodeLogin(
+				{
+					...rule,
+					callback: {
+						...rule.callback,
+						port: primary.port,
+						fallbackPort: spare.port,
+						redirectUri: { value: `http://localhost:${primary.port}/auth/callback` },
+					},
+				},
+				policy,
+			)({
+				signal,
+				fetch: tokenFetch,
+				onAuth: info => {
+					checkCallback = (async () => {
+						const auth = new URL(info.url);
+						expect(auth.searchParams.get("redirect_uri")).toBe(redirectUri);
+						expect(info.launchUrl).toBe(`http://localhost:${port}/launch`);
+						const target = new URL(redirectUri);
+						target.hostname = "127.0.0.1";
+						target.searchParams.set("code", "invalid-code");
+						target.searchParams.set("state", "wrong-state");
+						expect((await fetch(target, { signal })).status).toBe(500);
+						expect(tokenFetch).not.toHaveBeenCalled();
+						const state = auth.searchParams.get("state");
+						if (!state) throw new Error("Missing OAuth state");
+						target.searchParams.set("code", "valid-code");
+						target.searchParams.set("state", state);
+						expect((await fetch(target, { signal })).status).toBe(200);
+					})().catch(error => controller.abort(error));
+				},
+			});
+			await expect(login).resolves.toMatchObject({ access: accessToken, accountId: "fixture-account" });
+			await checkCallback;
+			expect(controller.signal.aborted).toBe(false);
+			expect(tokenFetch).toHaveBeenCalledTimes(1);
+		} finally {
+			controller.abort("fixture cleanup");
+			await checkCallback;
+			if (busy) primary.release();
+		}
+	});
+
+	it.each([
+		["both registered ports busy", "EADDRINUSE", "EADDRINUSE", [1455, 1457], /ports 1455 and 1457 are in use/],
+		["primary fails for a reason other than a collision", "EACCES", "", [1455], /EACCES/],
+		["registered fallback has a non-collision failure", "EADDRINUSE", "EACCES", [1455, 1457], /EACCES/],
+	] as const)("does not open the browser when %s", async (_label, primary, fallback, ports, error) => {
+		const serveSpy = vi.spyOn(Bun, "serve").mockImplementation(({ port }) => {
+			const code = port === 1455 ? primary : fallback;
+			throw Object.assign(new Error(code), { code });
+		});
+		const flow = new TestCallbackFlow(
+			{ onAuth: () => {}, signal: AbortSignal.timeout(1_000) },
+			{
+				preferredPort: 1455,
+				fallbackPort: 1457,
+				callbackPath: "/auth/callback",
+				redirectUri: "http://localhost:1455/auth/callback",
+				allowPortFallback: false,
+			},
+		);
+		await expect(flow.login()).rejects.toThrow(error);
+		expect(serveSpy.mock.calls.map(([opts]) => opts.port)).toEqual([...ports]);
+		expect(flow.authUrlCalls).toBe(0);
+	});
+
+	it("does not switch ports for a Codex login forwarded over SSH", async () => {
+		const rule = authPolicyFor("openai-codex")?.login;
+		if (rule?.kind !== "oauth-code") throw new Error("Missing Codex OAuth code rule");
+		const previous = process.env[BROKER_CALLBACK_PORT_ENV];
+		process.env[BROKER_CALLBACK_PORT_ENV] = "1455";
+		try {
+			const options = await resolveCallbackOptions(rule.callback, "openai-codex");
+			expect(options.preferredPort).toBe(1455);
+			expect(options.redirectUri).toBe("http://localhost:1455/auth/callback");
+			expect(options.fallbackPort).toBeUndefined();
+			expect(options.allowPortFallback).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env[BROKER_CALLBACK_PORT_ENV];
+			else process.env[BROKER_CALLBACK_PORT_ENV] = previous;
+		}
 	});
 });

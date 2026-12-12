@@ -213,8 +213,8 @@ async function exchangeCodeForToken(
 /**
  * Login with OpenAI Codex using the device-code (headless) flow.
  *
- * Avoids a local callback server entirely — useful when port 1455 is unavailable
- * or when the browser callback flow fails with 403 (e.g. network/proxy issues).
+ * Avoids a local callback server entirely — useful when the registered loopback
+ * ports are unavailable or when browser login fails with 403 (e.g. network/proxy issues).
  */
 export async function loginOpenAICodexDevice(ctrl: OAuthController): Promise<OAuthCredentials> {
 	ctrl.onProgress?.("Initiating device authorization…");

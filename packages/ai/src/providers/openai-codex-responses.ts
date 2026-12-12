@@ -62,6 +62,7 @@ import {
 	sanitizeOpenAIResponsesAssistantHistoryItemsForReplay,
 	sanitizeOpenAIResponsesNativeReplay,
 	stripOpenAIResponsesComputerLinkedReasoningIdsForReplay,
+	stripOpenAIResponsesOutputOnlyStatusesForReplay,
 } from "../utils";
 import { clearStreamingPartialJson, kStreamingLastParseLen, kStreamingPartialJson } from "../utils/block-symbols";
 import { hasVisibleAssistantContent } from "../utils/empty-completion-retry";
@@ -189,11 +190,12 @@ export interface OpenAICodexResponsesOptions extends StreamOptions {
 	preferWebsockets?: boolean;
 	serviceTier?: ServiceTier;
 	/**
-	 * Responses Lite transport opt-in. Normal inference defaults to full
-	 * Responses; provider-native compaction explicitly follows the model's
-	 * `useResponsesLite` flag.
+	 * Responses Lite transport opt-in. Normal inference and native compaction
+	 * default to full Responses unless `PI_CODEX_RESPONSES_LITE` opts in.
 	 */
 	responsesLite?: boolean;
+	/** Reissue a turn with its effort history without modifying the live timeline. */
+	forkEffortControls?: boolean;
 	/**
 	 * Additional fields embedded in the canonical
 	 * `client_metadata["x-codex-turn-metadata"]` JSON blob. Reserved identity
@@ -388,9 +390,11 @@ interface CodexResponseUsage {
 	input_tokens_details?: {
 		cached_tokens?: number;
 		cache_write_tokens?: number;
+		cache_write_tokens_details?: unknown;
 		orchestration_input_tokens?: number;
 		orchestration_input_cached_tokens?: number;
 	};
+	cache_write_tokens_details?: unknown;
 	output_tokens_details?: {
 		reasoning_tokens?: number;
 		orchestration_output_tokens?: number;
@@ -1607,7 +1611,8 @@ function applyCodexStableEffort(
 	body: RequestBody,
 	options: OpenAICodexResponsesOptions | undefined,
 ): void {
-	if (!model.compat.supportsConfigurationUpdate || options?.codexCompaction) return;
+	// V1 `/responses/compact` rejects updates; V2 reissues a normal turn.
+	if (!model.compat.supportsConfigurationUpdate || (options?.codexCompaction && !options.forkEffortControls)) return;
 	const effort = body.reasoning?.effort;
 	if (effort === undefined || effort === "none" || !body.input) return;
 	const providerState = getCodexProviderSessionState(options?.providerSessionState);
@@ -1618,6 +1623,7 @@ function applyCodexStableEffort(
 		id => `${model.id}\u0000${id}`,
 		sessionId,
 		normalizeOpenAIPromptCacheKey(options?.parentSessionId),
+		options?.forkEffortControls,
 	);
 	const lowest = options?.minimizeEffort ? lowestCodexWireEffort(model) : undefined;
 	body.reasoning = {
@@ -2802,7 +2808,7 @@ class CodexStreamProcessor {
 				const nativeOutputItems = runtime.finalizeNativeOutputItems();
 				const replayableResponseItems = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(
 					cloneJsonTree(nativeOutputItems),
-					{ supportsImageDetailOriginal: model.compat.supportsImageDetailOriginal },
+					{ supportsImageDetailOriginal: model.compat.supportsImageDetailOriginal, keepItemStatus: true },
 				);
 				if (responseId && replayableResponseItems && replayableResponseItems.length === nativeOutputItems.length) {
 					state.lastResponseId = responseId;
@@ -3688,6 +3694,10 @@ function parseCodexResponseUsage(value: unknown): CodexResponseUsage | undefined
 			parsedDetails.cache_write_tokens = details.cache_write_tokens;
 			hasDetails = true;
 		}
+		if ("cache_write_tokens_details" in details) {
+			parsedDetails.cache_write_tokens_details = details.cache_write_tokens_details;
+			hasDetails = true;
+		}
 		if ("orchestration_input_tokens" in details && typeof details.orchestration_input_tokens === "number") {
 			parsedDetails.orchestration_input_tokens = details.orchestration_input_tokens;
 			hasDetails = true;
@@ -3724,6 +3734,10 @@ function parseCodexResponseUsage(value: unknown): CodexResponseUsage | undefined
 			usage.output_tokens_details = parsedDetails;
 			hasUsage = true;
 		}
+	}
+	if ("cache_write_tokens_details" in value) {
+		usage.cache_write_tokens_details = value.cache_write_tokens_details;
+		hasUsage = true;
 	}
 	return hasUsage ? usage : undefined;
 }
@@ -5050,8 +5064,9 @@ function convertMessages(model: Model<"openai-codex-responses">, context: Contex
 			const historyItems = getOpenAIResponsesHistoryItems(providerPayload, model.provider);
 			if (historyItems) {
 				const redactedHistoryItems = redactSensitiveInObject(historyItems).result as Array<Record<string, unknown>>;
-				const sanitizedHistoryItems = sanitizeOpenAIResponsesNativeReplay(
-					dropMalformedOpenAIResponsesToolCalls(redactedHistoryItems),
+				const sanitizedHistoryItems = stripOpenAIResponsesOutputOnlyStatusesForReplay(
+					sanitizeOpenAIResponsesNativeReplay(dropMalformedOpenAIResponsesToolCalls(redactedHistoryItems)),
+					{ keepItemStatus: true },
 				) as unknown as ResponseInput;
 				const clampedHistoryItems = clampOpenAIResponsesImageDetailForReplay(
 					sanitizedHistoryItems,
@@ -5096,6 +5111,7 @@ function convertMessages(model: Model<"openai-codex-responses">, context: Contex
 			if (historyItems) {
 				const sanitizedHistoryItems = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(historyItems, {
 					supportsImageDetailOriginal: model.compat.supportsImageDetailOriginal,
+					keepItemStatus: true,
 				});
 				if (sanitizedHistoryItems) {
 					const rawReplayItems =

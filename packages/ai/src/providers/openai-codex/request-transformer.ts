@@ -97,10 +97,10 @@ export interface RequestBody {
 /**
  * Resolve whether a Codex request explicitly opts into Responses Lite.
  *
- * Provider-native compaction passes the model's `useResponsesLite` flag as an
- * explicit option; normal inference defaults to the full Responses contract.
+ * Native compaction uses the same environment opt-in as normal inference;
+ * the discovered model flag alone does not select the Lite transport.
  */
-export function resolveCodexResponsesLite(requested: boolean | undefined): boolean {
+export function resolveCodexResponsesLite(requested?: boolean): boolean {
 	if (requested !== undefined) return requested;
 	const env = $env.PI_CODEX_RESPONSES_LITE?.trim().toLowerCase();
 	if (env === "1" || env === "true") return true;

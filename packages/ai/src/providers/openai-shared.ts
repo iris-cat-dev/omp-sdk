@@ -4315,6 +4315,24 @@ export function applyResponsesReasoningParams<P extends ResponseCreateParamsStre
 	);
 }
 
+function responsesCacheWriteTtlTotal(details: unknown): number | undefined {
+	if (!details || typeof details !== "object") return undefined;
+	const short = "ttl_30m_tokens" in details ? details.ttl_30m_tokens : undefined;
+	const long = "ttl_12h_tokens" in details ? details.ttl_12h_tokens : undefined;
+	const shortTokens = typeof short === "number" ? short : undefined;
+	const longTokens = typeof long === "number" ? long : undefined;
+	if (shortTokens === undefined && longTokens === undefined) return undefined;
+	return (shortTokens ?? 0) + (longTokens ?? 0);
+}
+
+function responsesCacheWriteTokens(scalar: unknown, nested: unknown, topLevel: unknown): number | undefined {
+	// OpenAI nests the TTL breakdown; Codex can report it at the top level.
+	// A scalar, including zero, always wins over either form.
+	if (typeof scalar === "number") return scalar;
+	const ttl = responsesCacheWriteTtlTotal(nested) ?? responsesCacheWriteTtlTotal(topLevel);
+	return ttl !== undefined && ttl > 0 ? ttl : undefined;
+}
+
 /** Populate `output.usage` from a Responses-API `response.usage` payload. Does not invoke `calculateCost`. */
 export function populateResponsesUsageFromResponse(
 	output: AssistantMessage,
@@ -4328,9 +4346,11 @@ export function populateResponsesUsageFromResponse(
 				input_tokens_details?: {
 					cached_tokens?: number | null;
 					cache_write_tokens?: number | null;
+					cache_write_tokens_details?: unknown;
 					orchestration_input_tokens?: number | null;
 					orchestration_input_cached_tokens?: number | null;
 				} | null;
+				cache_write_tokens_details?: unknown;
 				output_tokens_details?: {
 					reasoning_tokens?: number | null;
 					orchestration_output_tokens?: number | null;
@@ -4364,7 +4384,11 @@ export function populateResponsesUsageFromResponse(
 		outputTokens: Math.max(0, reportedOutputTokens - (primaryIncludesOrchestration ? orchestrationOutputTokens : 0)),
 		cachedTokens: Math.max(0, reportedCachedTokens - (primaryIncludesOrchestration ? orchestrationInputCached : 0)),
 		reasoningTokens: outputDetails?.reasoning_tokens ?? 0,
-		cacheWriteOpenRouter: details?.cache_write_tokens ?? undefined,
+		cacheWriteOpenRouter: responsesCacheWriteTokens(
+			details?.cache_write_tokens,
+			details?.cache_write_tokens_details,
+			usage.cache_write_tokens_details,
+		),
 		cacheWriteDeepSeek: usage.prompt_cache_miss_tokens ?? undefined,
 		hasDeepSeekCacheHitAndMiss:
 			usage.prompt_cache_hit_tokens !== undefined && usage.prompt_cache_miss_tokens !== undefined,

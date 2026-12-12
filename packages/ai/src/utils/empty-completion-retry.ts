@@ -21,6 +21,9 @@ import { waitForRetry } from "./retry-wait";
 export const MAX_EMPTY_COMPLETION_RETRIES = 2;
 export const EMPTY_COMPLETION_BASE_DELAY_MS = 500;
 
+/** Per-message vetoes for the immediate replay only, independent of session-level recovery. */
+export const providerReplayVetoedMessages = new WeakSet<AssistantMessage>();
+
 const NON_WHITESPACE_RE = /\S/;
 
 /**
@@ -75,11 +78,13 @@ export interface ReplaySafeStreamRetryPolicy {
 
 class FinalizedProviderStreamError extends Error {
 	readonly status?: number;
+	readonly errorId?: number;
 
-	constructor(message: string, status: number | undefined) {
+	constructor(message: string, status: number | undefined, errorId: number | undefined) {
 		super(message);
 		this.name = "FinalizedProviderStreamError";
 		this.status = status;
+		this.errorId = errorId;
 	}
 }
 
@@ -154,9 +159,13 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 				failedMessage?.stopReason === "error" &&
 				failedMessage.errorMessage !== undefined &&
 				providerErrorRetries < (policy.maxProviderErrorRetries ?? 0) &&
-				!AIError.is(failedMessage.errorId, AIError.Flag.RetriesExhausted) &&
+				!providerReplayVetoedMessages.has(failedMessage) &&
 				AIError.isProviderRetryableError(
-					new FinalizedProviderStreamError(failedMessage.errorMessage, failedMessage.errorStatus),
+					new FinalizedProviderStreamError(
+						failedMessage.errorMessage,
+						failedMessage.errorStatus,
+						failedMessage.errorId,
+					),
 				);
 
 			let delayMs: number | undefined;
@@ -172,15 +181,22 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 				try {
 					await waitForRetry(options?.providerRetryWait, delayMs, signal);
 				} catch (waitError) {
-					flush();
-					if (signal?.aborted) {
-						if (terminal) outer.push(terminal);
-					} else {
+					if (!signal?.aborted) {
+						flush();
 						outer.fail(waitError);
+						return;
 					}
-					return;
 				}
-				continue;
+				if (!signal?.aborted) continue;
+			}
+
+			if (retryProviderError && signal?.aborted) {
+				const result = await AIError.finalize(new AIError.AbortError(), { signal });
+				failedMessage.stopReason = result.stopReason;
+				failedMessage.errorId = result.id;
+				failedMessage.errorStatus = result.status;
+				failedMessage.errorMessage = result.message;
+				terminal = { type: "error", reason: result.stopReason, error: failedMessage };
 			}
 
 			flush();

@@ -433,6 +433,24 @@ function containsUserInputText(input: unknown[] | undefined, text: string): bool
 }
 
 describe("OpenAI responses history payload", () => {
+	it("keeps status on Codex native messages and calls but strips it for ordinary Responses", () => {
+		const items = [
+			{ type: "message", role: "assistant", status: "completed", content: [] },
+			{ type: "function_call", name: "read", call_id: "call_read", arguments: "{}", status: "completed" },
+			{ type: "custom_tool_call", name: "apply_patch", call_id: "call_patch", input: "patch", status: "completed" },
+			{ type: "compaction", encrypted_content: "enc", status: "completed" },
+			{ type: "compaction_summary", encrypted_content: "enc-summary", status: "completed" },
+		];
+		const codexReplay: unknown[] = sanitizeOpenAIResponsesHistoryItemsForReplay(items, { keepItemStatus: true });
+		const ordinaryReplay: unknown[] = sanitizeOpenAIResponsesHistoryItemsForReplay(items);
+		expect(codexReplay.slice(0, 3)).toEqual(items.slice(0, 3));
+		expect(codexReplay.slice(3)).toEqual([
+			{ type: "compaction", encrypted_content: "enc" },
+			{ type: "compaction_summary", encrypted_content: "enc-summary" },
+		]);
+		expect(ordinaryReplay).toEqual(items.map(({ status: _status, ...item }) => item));
+	});
+
 	it("clamps stored original image hints when replay support is unknown", () => {
 		const items = [
 			{ type: "input_image", detail: "original", image_url: "data:image/png;base64,ZmFrZQ==" },

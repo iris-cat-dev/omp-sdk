@@ -93,7 +93,7 @@ export interface OAuthCallbackFlowOptions {
 	preferredPort: number;
 	callbackPath?: string;
 	callbackHostname?: string;
-	/** Exact redirect URI advertised to the provider; disables port fallback. */
+	/** Exact redirect URI advertised to the provider; disables random port fallback. */
 	redirectUri?: string;
 	/**
 	 * Whether the flow may bind to a random port when {@link preferredPort} is
@@ -109,6 +109,8 @@ export interface OAuthCallbackFlowOptions {
 	 * an actionable message before opening the browser.
 	 */
 	allowPortFallback?: boolean;
+	/** Another loopback port registered for the same redirect URI. */
+	fallbackPort?: number;
 	/** Skip the local callback server entirely; the user pastes the code or redirect URL back. */
 	manualInputOnly?: boolean;
 	/** Receive a custom-scheme redirect through the native OS handler when supported. */
@@ -160,6 +162,7 @@ export abstract class OAuthCallbackFlow {
 	callbackHostname: string;
 	redirectUri?: string;
 	allowPortFallback: boolean;
+	#fallbackPort?: number;
 	#manualInputOnly: boolean;
 	#nativeScheme: boolean;
 	#callbackResolve?: (result: CallbackResult) => void;
@@ -194,6 +197,7 @@ export abstract class OAuthCallbackFlow {
 		this.callbackHostname = preferredPortOrOptions.callbackHostname ?? DEFAULT_HOSTNAME;
 		this.redirectUri = preferredPortOrOptions.redirectUri;
 		this.allowPortFallback = preferredPortOrOptions.allowPortFallback ?? true;
+		this.#fallbackPort = preferredPortOrOptions.fallbackPort;
 		this.#manualInputOnly = preferredPortOrOptions.manualInputOnly ?? false;
 		this.#nativeScheme = preferredPortOrOptions.nativeScheme ?? false;
 	}
@@ -360,7 +364,7 @@ export abstract class OAuthCallbackFlow {
 	}
 
 	/**
-	 * Start callback server, trying preferred port first, falling back to random.
+	 * Start the callback server on the preferred, registered fallback, or random port, in that order.
 	 * `launchUrl` is `undefined` when the caller configured `callbackPath` to
 	 * collide with {@link LAUNCH_PATH} — the callback handler resolves the real
 	 * callback in that case, so advertising a self-redirecting URL would be
@@ -369,38 +373,81 @@ export abstract class OAuthCallbackFlow {
 	async #startCallbackServer(
 		expectedState: string,
 	): Promise<{ server: CallbackServer; redirectUri: string; launchUrl: string | undefined }> {
+		let server: CallbackServer;
+		let redirectUri = this.redirectUri;
+		let registeredFallback = false;
 		try {
-			const server = await this.#createServer(this.preferredPort, expectedState);
-			// `preferredPort: 0` opts into a random port — read the actual bound
-			// port from the server so both the redirect URI and launch URL point at
-			// a reachable socket, not the sentinel.
-			const actualPort = this.#resolveServerPort(server);
-			const launchUrl = this.#launchUrlIfSafe(actualPort);
-			if (this.redirectUri) {
-				return { server, redirectUri: this.redirectUri, launchUrl };
-			}
-			const redirectUri = `http://${this.callbackHostname}:${actualPort}${this.callbackPath}`;
-			return { server, redirectUri, launchUrl };
+			server = await this.#createServer(this.preferredPort, expectedState);
 		} catch (cause) {
-			if (this.redirectUri) {
-				throw new AIError.ConfigurationError(
-					`OAuth callback port ${this.preferredPort} is in use, but oauth.redirectUri (${this.redirectUri}) requires this exact port. Free port ${this.preferredPort} (e.g. stop the process bound to it) and retry, or change oauth.redirectUri to point at an available port.`,
-					{ cause },
-				);
+			const fallbackPort = this.#fallbackPort;
+			const fallbackUri = fallbackPort === undefined ? undefined : this.#registeredFallbackUri(fallbackPort);
+			if (fallbackPort !== undefined && fallbackUri !== undefined) {
+				if (!isAddressInUse(cause)) throw cause;
+				try {
+					server = await this.#createServer(fallbackPort, expectedState);
+					redirectUri = fallbackUri;
+					registeredFallback = true;
+				} catch (fallbackCause) {
+					if (!isAddressInUse(fallbackCause)) throw fallbackCause;
+					if (this.redirectUri || !this.allowPortFallback) {
+						throw new AIError.ConfigurationError(
+							`OAuth callback ports ${this.preferredPort} and ${fallbackPort} are in use. Free either registered port and retry.`,
+							{ cause: fallbackCause },
+						);
+					}
+					server = await this.#createServer(0, expectedState);
+				}
+			} else {
+				if (this.redirectUri) {
+					throw new AIError.ConfigurationError(
+						`OAuth callback port ${this.preferredPort} is in use, but oauth.redirectUri (${this.redirectUri}) requires this exact port. Free port ${this.preferredPort} (e.g. stop the process bound to it) and retry, or change oauth.redirectUri to point at an available port.`,
+						{ cause },
+					);
+				}
+				if (!this.allowPortFallback) {
+					throw new AIError.ConfigurationError(
+						`OAuth callback port ${this.preferredPort} is in use. The OAuth provider validates redirect URIs against its registered callback, so falling back to a random port would be rejected. Free port ${this.preferredPort} (e.g. stop the process bound to it) and retry, or set oauth.callbackPort/oauth.redirectUri to a port the provider has registered.`,
+						{ cause },
+					);
+				}
+				server = await this.#createServer(0, expectedState);
 			}
-			if (!this.allowPortFallback) {
-				throw new AIError.ConfigurationError(
-					`OAuth callback port ${this.preferredPort} is in use. The OAuth provider validates redirect URIs against its registered callback, so falling back to a random port would be rejected. Free port ${this.preferredPort} (e.g. stop the process bound to it) and retry, or set oauth.callbackPort/oauth.redirectUri to a port the provider has registered.`,
-					{ cause },
-				);
-			}
-			const server = await this.#createServer(0, expectedState);
-			const actualPort = this.#resolveServerPort(server);
-			const redirectUri = `http://${this.callbackHostname}:${actualPort}${this.callbackPath}`;
-			const launchUrl = this.#launchUrlIfSafe(actualPort);
-			this.ctrl.onProgress?.(`Preferred port ${this.preferredPort} unavailable, using port ${actualPort}`);
-			return { server, redirectUri, launchUrl };
 		}
+		try {
+			// Port 0 is a request for an ephemeral port, not a reachable endpoint.
+			const actualPort = this.#resolveServerPort(server);
+			if (actualPort !== this.preferredPort && this.preferredPort !== 0) {
+				const kind = registeredFallback ? "registered port" : "port";
+				this.ctrl.onProgress?.(`Preferred port ${this.preferredPort} unavailable, using ${kind} ${actualPort}`);
+			}
+			return {
+				server,
+				redirectUri: redirectUri ?? `http://${this.callbackHostname}:${actualPort}${this.callbackPath}`,
+				launchUrl: this.#launchUrlIfSafe(actualPort),
+			};
+		} catch (error) {
+			await server.stop(true);
+			throw error;
+		}
+	}
+
+	#registeredFallbackUri(port: number): string | undefined {
+		if (!Number.isInteger(port) || port < 1 || port > 65535 || port === this.preferredPort) return undefined;
+		const hostname = this.callbackHostname;
+		if (hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "[::1]") return undefined;
+		if (!this.redirectUri) return `http://${hostname}:${port}${this.callbackPath}`;
+		const uri = URL.parse(this.redirectUri);
+		if (
+			!uri ||
+			uri.protocol !== "http:" ||
+			uri.hostname !== hostname ||
+			uri.pathname !== this.callbackPath ||
+			Number(uri.port || 80) !== this.preferredPort
+		) {
+			return undefined;
+		}
+		uri.port = String(port);
+		return uri.href;
 	}
 
 	/**

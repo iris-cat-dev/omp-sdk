@@ -202,6 +202,26 @@ describe("Gemini GenerateContent segmented responses", () => {
 		expect(result.content).toEqual([{ type: "text", text: "First last" }]);
 	});
 
+	it.each([false, true])("never restarts generation after a failed resume (retry veto: %s)", async veto => {
+		const { fetch, posts } = recordPosts((_post, index) => {
+			if (index === 0) return sse({ candidates: [{ finishReason: "CONTINUATION", continuationToken: "t1" }] });
+			const headers = { "Retry-After": "0", ...(veto ? { "x-should-retry": "false" } : undefined) };
+			return new Response("Origin timed out", { status: 524, headers });
+		});
+		const result = await streamGoogle(hydrogen, context, {
+			apiKey: "test-key",
+			maxTokens: cap,
+			maxRetryDelayMs: 1,
+			providerRetryWait: async () => {},
+			fetch,
+		}).result();
+
+		expect(posts.map(post => post.body.continuationToken)).toEqual(
+			veto ? [undefined, "t1"] : [undefined, "t1", "t1", "t1", "t1"],
+		);
+		expect(result.errorStatus).toBe(524);
+	});
+
 	it("reports length at the requested cap and sizes context from the latest segment when Google omits the total", async () => {
 		const { fetch } = recordPosts((_post, index) =>
 			index === 0
@@ -288,28 +308,29 @@ describe("Vertex API-key routing", () => {
 		});
 	});
 
-	it("uses the ambient project and resumes on the global endpoint that accepted the first segment", async () => {
+	it("replays past a regional veto and resumes on the global endpoint that accepted the first segment", async () => {
 		await withEnv(
 			{ ...clearVertexEnv, GCP_PROJECT: "env-project", GOOGLE_VERTEX_LOCATION: "europe-west4" },
 			async () => {
-				const { fetch, posts } = recordPosts((_post, index) => {
-					if (index === 0) return new Response("global only", { status: 404 });
-					if (index === 1) return sse(firstSegment);
-					return sse(end);
+				const { fetch, posts } = recordPosts((post, index) => {
+					if (post.url.includes("europe-west4-aiplatform")) {
+						return new Response("global only", { status: 404, headers: { "x-should-retry": "false" } });
+					}
+					if (index === 1) return new Response("Origin timed out", { status: 524 });
+					return sse(post.body.continuationToken ? end : firstSegment);
 				});
 				const result = await streamGoogleVertex(vertexHydrogen, context, {
 					apiKey: "test-key",
 					maxTokens: vertexHydrogen.maxTokens ?? undefined,
+					providerRetryWait: async () => {},
 					fetch,
 				}).result();
 
 				const globalUrl = `https://aiplatform.googleapis.com/v1beta1/projects/env-project/locations/global/${vertexModelPath(vertexHydrogen.id)}`;
-				expect(posts.map(post => post.url)).toEqual([
-					`https://europe-west4-aiplatform.googleapis.com/v1beta1/projects/env-project/locations/europe-west4/${vertexModelPath(vertexHydrogen.id)}`,
-					globalUrl,
-					globalUrl,
-				]);
-				expect(posts[2]?.body).toEqual({ ...posts[1]?.body, continuationToken: "t1" });
+				const regionalUrl = `https://europe-west4-aiplatform.googleapis.com/v1beta1/projects/env-project/locations/europe-west4/${vertexModelPath(vertexHydrogen.id)}`;
+				expect(posts.map(post => post.url)).toEqual([regionalUrl, globalUrl, regionalUrl, globalUrl, globalUrl]);
+				expect(posts[3]?.body).toEqual(posts[0]?.body);
+				expect(posts[4]?.body).toEqual({ ...posts[3]?.body, continuationToken: "t1" });
 				expect(result.content).toEqual([{ type: "text", text: "First last" }]);
 			},
 		);

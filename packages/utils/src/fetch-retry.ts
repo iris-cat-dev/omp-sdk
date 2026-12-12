@@ -539,8 +539,25 @@ export function isUnexpectedSocketCloseMessage(message: string): boolean {
 	);
 }
 
+const TRANSIENT_ERRNO_PATTERN =
+	/^(?:E(?:CONNRESET|CONNABORTED|CONNREFUSED|PIPE|TIMEDOUT|TIMEOUT|AI_AGAIN|NOTFOUND|NETUNREACH|HOSTUNREACH)|UND_ERR_(?:BODY_TIMEOUT|CLOSED|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET))$/i;
+
+/** Whether an errno identifies a transient network failure. */
+export function isTransientErrnoCode(code: string): boolean {
+	return TRANSIENT_ERRNO_PATTERN.test(code);
+}
+
+function hasTransientErrnoCode(error: unknown): boolean {
+	for (let depth = 0; depth <= 2 && error !== null && typeof error === "object"; depth++) {
+		const { code, cause } = error as { code?: unknown; cause?: unknown };
+		if (typeof code === "string" && isTransientErrnoCode(code)) return true;
+		error = cause;
+	}
+	return false;
+}
+
 const TRANSIENT_MESSAGE_PATTERN =
-	/overloaded|rate.?limit|too many requests|service.?unavailable|server error|internal error|connection.?error|unable to connect|fetch failed|network error|stream stall|other side closed|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)/i;
+	/overloaded|rate.?limit|too many requests|service.?unavailable|server error|internal error|connection.?error|connection reset|unable to connect|fetch failed|network error|stream stall|other side closed|socket hang up|\bE(?:CONNRESET|CONNABORTED|CONNREFUSED|PIPE|TIMEDOUT|TIMEOUT|AI_AGAIN|NOTFOUND|NETUNREACH|HOSTUNREACH)\b|\bUND_ERR_(?:BODY_TIMEOUT|CLOSED|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET)\b|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)/i;
 
 const VALIDATION_MESSAGE_PATTERN =
 	/invalid|validation|bad request|unsupported|schema|missing required|not found|unauthorized|forbidden/i;
@@ -563,6 +580,7 @@ export function isRetryableError(error: unknown): boolean {
 		if (status >= 400 && status < 500) return false;
 	}
 
+	if (hasTransientErrnoCode(error)) return true;
 	if (VALIDATION_MESSAGE_PATTERN.test(message)) return false;
 	return isUnexpectedSocketCloseMessage(message) || TRANSIENT_MESSAGE_PATTERN.test(message);
 }

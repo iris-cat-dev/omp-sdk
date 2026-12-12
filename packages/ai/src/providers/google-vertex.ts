@@ -27,9 +27,9 @@ export const streamGoogleVertex: StreamFunction<"google-vertex"> = (
 ): AssistantMessageEventStream => {
 	return streamGoogleGenAI({
 		model,
+		context,
 		options,
-		api: "google-vertex",
-		prepare: async (): Promise<GoogleGenAIRequestPlan> => {
+		prepare: async (model, context, options): Promise<GoogleGenAIRequestPlan> => {
 			const apiKey = resolveApiKey(options);
 			const params = buildGoogleGenerateContentParams(model, context, options ?? {});
 			params.config ||= {};

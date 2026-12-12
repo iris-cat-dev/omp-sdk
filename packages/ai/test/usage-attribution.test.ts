@@ -343,6 +343,44 @@ describe("openai-responses usage attribution", () => {
 		expect(output.usage.totalTokens).toBe(270);
 	});
 
+	it.each([
+		{ name: "top-level TTL buckets", details: { cached_tokens: 30 }, expected: 100 },
+		{
+			name: "nested numeric buckets over the top-level breakdown",
+			details: { cached_tokens: 30, cache_write_tokens_details: { ttl_30m_tokens: 25, ttl_12h_tokens: "80" } },
+			expected: 25,
+		},
+		{
+			name: "an explicit zero scalar over either breakdown",
+			details: { cached_tokens: 30, cache_write_tokens: 0, cache_write_tokens_details: { ttl_30m_tokens: 25 } },
+			expected: 0,
+		},
+	])("accounts for $name", ({ details, expected }) => {
+		const output: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-6.3-astra",
+			usage: blankUsage(),
+			stopReason: "stop",
+			timestamp: 0,
+		};
+		populateResponsesUsageFromResponse(output, {
+			input_tokens: 200,
+			output_tokens: 10,
+			total_tokens: 210,
+			input_tokens_details: details,
+			cache_write_tokens_details: { ttl_30m_tokens: 60, ttl_12h_tokens: 40 },
+		});
+		expect(output.usage).toMatchObject({
+			input: 170 - expected,
+			cacheRead: 30,
+			cacheWrite: expected,
+			totalTokens: 210,
+		});
+	});
+
 	it("does not label Codex orchestration input as an uncached prompt miss when primary totals include it", () => {
 		const output: AssistantMessage = {
 			role: "assistant",

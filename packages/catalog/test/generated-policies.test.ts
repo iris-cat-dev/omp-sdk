@@ -315,6 +315,22 @@ describe("generated model policies", () => {
 		expect(models[2]?.cost.longContext).toBeUndefined();
 	});
 
+	it("bills Astra 6.3 API long context without applying that rate to the subscription", () => {
+		const id = "gpt-6.3-astra";
+		const cost = { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 };
+		const api = buildGenerated(createSpec({ id, provider: "openai", api: "openai-responses", cost }));
+		const codex = buildGenerated(createSpec({ id, provider: "openai-codex", api: "openai-codex-responses", cost }));
+		expect(api.cost.longContext).toEqual({
+			inputThreshold: 272_000,
+			input: 16,
+			output: 60,
+			cacheRead: 0.8,
+			cacheWrite: 20,
+		});
+		expect(codex.cost.longContext).toBeUndefined();
+		expect(codex.cost.cacheWrite).toBe(0);
+	});
+
 	it("prices GPT-6 Sol and Luna API requests above 272K without charging Codex subscriptions", () => {
 		for (const [id, shortInput, longInput, longOutput, longRead] of [
 			["gpt-6-sol", 2, 4, 15, 0.4],

@@ -9,7 +9,6 @@ import { renderDemotedThinking } from "../dialect/demotion";
 import { ThinkingFenceStripper } from "../dialect/thinking-fence-strip";
 import * as AIError from "../error";
 import type {
-	Api,
 	AssistantMessage,
 	Context,
 	FetchImpl,
@@ -26,6 +25,7 @@ import type {
 } from "../types";
 import { shouldSendServiceTier } from "../types";
 import { normalizeSystemPrompts, normalizeToolCallId } from "../utils";
+import { providerReplayVetoedMessages, withReplaySafeStreamRetry } from "../utils/empty-completion-retry";
 import { AssistantMessageEventStream } from "../utils/event-stream";
 import type { RawHttpRequestDump } from "../utils/http-inspector";
 import { armPreResponseTimeout, getStreamFirstEventTimeoutMs, getStreamIdleTimeoutMs } from "../utils/idle-iterator";
@@ -468,6 +468,7 @@ export function mapStopReason(reason: FinishReason): StopReason {
 		case "OTHER":
 		case "LANGUAGE":
 		case "MALFORMED_FUNCTION_CALL":
+		case "MALFORMED_RESPONSE":
 		case "UNEXPECTED_TOOL_CALL":
 		case "NO_IMAGE":
 			return "error";
@@ -1084,13 +1085,18 @@ export interface GoogleGenAIRequestPlan {
 	supportsContinuation: boolean;
 }
 
-export function streamGoogleGenAI<T extends "google-generative-ai" | "google-vertex">(args: {
-	model: Model<T>;
-	options: GoogleSharedStreamOptions | undefined;
-	api: T;
-	prepare: () => GoogleGenAIRequestPlan | Promise<GoogleGenAIRequestPlan>;
-}): AssistantMessageEventStream {
-	const { model, options, api, prepare } = args;
+type GoogleGenAIPlanBuilder<T extends "google-generative-ai" | "google-vertex", O extends GoogleSharedStreamOptions> = (
+	model: Model<T>,
+	context: Context,
+	options: O | undefined,
+) => GoogleGenAIRequestPlan | Promise<GoogleGenAIRequestPlan>;
+
+function streamGoogleGenAIOnce<T extends "google-generative-ai" | "google-vertex", O extends GoogleSharedStreamOptions>(
+	model: Model<T>,
+	context: Context,
+	options: O | undefined,
+	prepare: GoogleGenAIPlanBuilder<T, O>,
+): AssistantMessageEventStream {
 	const stream = new AssistantMessageEventStream();
 
 	(async () => {
@@ -1100,7 +1106,7 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 		const output: AssistantMessage = {
 			role: "assistant",
 			content: [],
-			api: api as Api,
+			api: model.api,
 			provider: model.provider,
 			model: model.id,
 			usage: {
@@ -1115,9 +1121,11 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			timestamp: Date.now(),
 		};
 		let rawRequestDump: RawHttpRequestDump | undefined;
+		let skipProviderReplay = false;
 
 		try {
-			const plan = await prepare();
+			options?.signal?.throwIfAborted();
+			const plan = await prepare(model, context, options);
 			let params = plan.params;
 			const replacement = await options?.onPayload?.(params, model);
 			if (replacement !== undefined) {
@@ -1157,7 +1165,12 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 				requestBody: string,
 				isContinuation = false,
 			): Promise<ReadableStream<Uint8Array>> => {
+				options?.signal?.throwIfAborted();
+				// A regional 404's veto does not govern the global fallback. A
+				// continuation already has its own retry budget for the resume POST.
+				skipProviderReplay = isContinuation;
 				let clearWatchdog: (() => void) | undefined;
+				let watchdogSignal: AbortSignal | undefined;
 				const init = {
 					method: "POST",
 					headers: { ...plan.headers, "Content-Type": "application/json", Accept: "text/event-stream" },
@@ -1173,6 +1186,7 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 							fetch: fetchImpl,
 							maxAttempts: CONTINUATION_MAX_ATTEMPTS,
 							maxDelayMs: options?.maxRetryDelayMs === 0 ? Number.POSITIVE_INFINITY : options?.maxRetryDelayMs,
+							shouldRetryResponse: response => response.headers.get("x-should-retry") !== "false",
 							prepareInit: () => {
 								// The watchdog is per attempt; the caller's signal governs backoff.
 								clearWatchdog?.();
@@ -1184,16 +1198,29 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 					} else {
 						const watchdog = armPreResponseTimeout(options?.signal, firstEventTimeoutMs);
 						clearWatchdog = watchdog.clear;
+						watchdogSignal = watchdog.signal;
 						response = await fetchImpl(requestUrl, { ...init, signal: watchdog.signal });
 					}
 					if (!response.ok) {
+						if (response.status === 429 || response.headers.get("x-should-retry") === "false") {
+							skipProviderReplay = true;
+						}
 						const errorText = await response.text().catch(() => "");
+						const detail = extractGoogleErrorMessage(
+							errorText,
+							response.status,
+							response.headers.get("content-type"),
+						);
 						throw new AIError.GoogleApiError(
-							`Google API error (${response.status}): ${extractGoogleErrorMessage(errorText, response.status)}`,
+							`Google API error (${response.status}): ${detail}`,
 							response.status,
 							{ headers: response.headers },
 						);
 					}
+				} catch (error) {
+					// Do not silently restart a request that already spent its first-event budget.
+					if (watchdogSignal?.aborted) skipProviderReplay = true;
+					throw error;
 				} finally {
 					// Cleared once headers (or a finite error body) arrive: an absolute
 					// deadline would keep aborting an actively streaming body. Stream
@@ -1268,6 +1295,7 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 					break;
 				}
 				if (emptyAttempt >= MAX_EMPTY_STREAM_RETRIES) {
+					skipProviderReplay = true;
 					throw new AIError.ProviderResponseError(
 						`Google API returned an empty response (finishReason STOP with no content) after ${MAX_EMPTY_STREAM_RETRIES + 1} attempts`,
 						{ provider: model.provider, kind: "empty-body" },
@@ -1287,7 +1315,14 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 			stream.push({ type: "done", reason: output.stopReason as "length" | "stop" | "toolUse", message: output });
 			stream.end();
 		} catch (error) {
-			const result = await AIError.finalize(error, { api: model.api, signal: options?.signal, rawRequestDump });
+			const result = await AIError.finalize(error, {
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				signal: options?.signal,
+				rawRequestDump,
+			});
+			if (skipProviderReplay) providerReplayVetoedMessages.add(output);
 			output.stopReason = result.stopReason;
 			output.errorStatus = result.status;
 			output.errorId = result.id;
@@ -1300,6 +1335,24 @@ export function streamGoogleGenAI<T extends "google-generative-ai" | "google-ver
 	})();
 
 	return stream;
+}
+
+export function streamGoogleGenAI<
+	T extends "google-generative-ai" | "google-vertex",
+	O extends GoogleSharedStreamOptions,
+>(args: {
+	model: Model<T>;
+	context: Context;
+	options: O | undefined;
+	prepare: GoogleGenAIPlanBuilder<T, O>;
+}): AssistantMessageEventStream {
+	return withReplaySafeStreamRetry(
+		args.model,
+		args.context,
+		args.options,
+		(model, context, options) => streamGoogleGenAIOnce(model, context, options, args.prepare),
+		{ retryProviderErrors: true, maxProviderErrorRetries: 1 },
+	);
 }
 
 /**
@@ -1352,7 +1405,7 @@ function paramsToWireBody(params: GenerateContentParameters): Record<string, unk
  * hid both, so every billing 429 replayed as a transient rate limit (#13090).
  * The Cloud Code Assist path keeps the whole raw body for the same reason.
  */
-export function extractGoogleErrorMessage(errorText: string, status: number): string {
+export function extractGoogleErrorMessage(errorText: string, status: number, contentType?: string | null): string {
 	if (!errorText) return "Unknown error";
 	try {
 		const parsed = JSON.parse(errorText) as {
@@ -1366,6 +1419,6 @@ export function extractGoogleErrorMessage(errorText: string, status: number): st
 			? error.message
 			: `${error.message} ${JSON.stringify(residue)}`;
 	} catch {
-		return errorText;
+		return AIError.summarizeHtmlErrorBody(errorText, status, contentType) ?? errorText;
 	}
 }
