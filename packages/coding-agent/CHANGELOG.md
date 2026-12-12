@@ -51,6 +51,8 @@
 
 ### Fixed
 
+- RPC `get_available_models` accepts `refresh: true` to bypass discovery cache freshness and return the updated catalog, retaining native fallback behavior if discovery fails. Omit the flag for normal cached reads.
+- Keep the last validated, account-scoped official Codex model catalog visible when changing client versions and discovery is unavailable. A cache from another client version is stale fallback only and never prevents an online refresh.
 - Apply the selected Codex credential's proxy route and DeviceCheck policy to both Live signaling and its sideband WebSocket.
 - Codex ChatGPT-account model denials reported as `model_not_found` now get up to two backoff retries in the same turn if account rotation and configured model fallback cannot continue. The normal retry settings still apply; other model and account denials are unchanged.
 - Fixed Windows `eval` sessions and background SDK helpers opening visible console windows in GUI hosts: isolated JavaScript eval workers now default `windowsHide: true` on `node:child_process` and `Bun.spawn`, Python eval kernels pass `CREATE_NO_WINDOW` to internal shell/installer/cleanup children and default it for nested subprocesses under hidden hosts, Electron hosts no longer invent an inheritable console when native probing fails without TTY stdio, and background media/direnv/tunnel/package-install helpers set `windowsHide: true` ([#174](https://github.com/iris-cat-dev/omp/issues/174)).

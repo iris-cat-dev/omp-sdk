@@ -541,8 +541,8 @@
 			},
 			{
 				"name": "get_available_models",
-				"doc": "List available models.",
-				"params": null,
+				"doc": "List available models; refresh bypasses discovery caches.",
+				"params": "GetAvailableModelsParams",
 				"result": "GetAvailableModelsResult",
 				"nullable": false,
 				"unwrap": "models",
@@ -7441,6 +7441,14 @@
 			"required": [
 				"policy"
 			]
+		},
+		"GetAvailableModelsParams": {
+			"type": "object",
+			"properties": {
+				"refresh": {
+					"type": "boolean"
+				}
+			}
 		},
 		"GetAvailableModelsResult": {
 			"type": "object",

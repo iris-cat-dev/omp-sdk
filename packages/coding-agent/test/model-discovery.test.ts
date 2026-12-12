@@ -147,7 +147,8 @@ describe("ModelRegistry runtime discovery", () => {
 			| "LM_STUDIO_BASE_URL"
 			| "OLLAMA_BASE_URL"
 			| "OLLAMA_CONTEXT_LENGTH"
-			| "OLLAMA_HOST",
+			| "OLLAMA_HOST"
+			| "PI_AI_CODEX_CLIENT_VERSION",
 		value: string | undefined,
 	) {
 		const original = Bun.env[name];
@@ -733,6 +734,53 @@ describe("ModelRegistry runtime discovery", () => {
 		expect(await registry.getApiKey(oldModel, "pool-b")).toBe("token-b-rotated");
 		await registry.refreshProvider("openai-codex", "online-if-uncached");
 		expect(requests).toEqual(["a", "a", "b", "c"]);
+	});
+
+	test("recovers the last official Codex catalog across client version changes and network failure", async () => {
+		using _version = withEnv("PI_AI_CODEX_CLIENT_VERSION", "0.177.3");
+		await authStorage.credentials.set("openai-codex", codexPoolCredential("a"));
+		const requests: string[] = [];
+		const rosters = { a: ["previous-release"] };
+		const online = mockCodexPoolDiscovery(rosters, requests);
+		let offline = false;
+		const openRegistry = () =>
+			new ModelRegistry(authStorage, modelsJsonPath, {
+				fetch: async (input, init) => {
+					if (offline) throw new Error("synthetic discovery outage");
+					return online(input, init);
+				},
+			});
+		await openRegistry().refreshProvider("openai-codex", "online");
+		expect(requests).toEqual(["a"]);
+
+		Bun.env.PI_AI_CODEX_CLIENT_VERSION = "0.178.0";
+		offline = true;
+		const reopened = openRegistry();
+		expect(reopened.find("openai-codex", "previous-release")?.accountAccess).toEqual({ a: {} });
+		await reopened.refreshProvider("openai-codex", "online");
+		expect(reopened.find("openai-codex", "previous-release")?.accountAccess).toEqual({ a: {} });
+		expect(reopened.getProviderDiscoveryState("openai-codex")).toMatchObject({
+			source: "cache",
+			stale: true,
+		});
+		expect(openRegistry().find("openai-codex", "previous-release")).toBeDefined();
+
+		rosters.a = ["current-release"];
+		offline = false;
+		await reopened.refreshProvider("openai-codex", "online");
+		expect(reopened.find("openai-codex", "current-release")?.accountAccess).toEqual({ a: {} });
+		expect(reopened.find("openai-codex", "previous-release")).toBeUndefined();
+
+		Bun.env.PI_AI_CODEX_CLIENT_VERSION = "0.178.1";
+		const nextVersion = openRegistry();
+		expect(nextVersion.find("openai-codex", "current-release")).toBeDefined();
+		expect(nextVersion.find("openai-codex", "previous-release")).toBeUndefined();
+		await authStorage.credentials.set("openai-codex", codexPoolCredential("b"));
+		const changedAccount = openRegistry();
+		await changedAccount.refreshProvider("openai-codex", "offline");
+		expect(changedAccount.find("openai-codex", "previous-release")).toBeUndefined();
+		expect(changedAccount.find("openai-codex", "current-release")).toBeUndefined();
+		expect(requests).toEqual(["a", "a"]);
 	});
 
 	test("a new registry keeps the offline Codex snapshot but refreshes its old account scope before a request", async () => {

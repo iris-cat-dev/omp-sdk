@@ -29,7 +29,12 @@ import {
 	resolveMaxContextWindow,
 } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { applyCatalogMetrics, CatalogMetricsIndex } from "@oh-my-pi/pi-catalog/identity/metrics";
-import { getModelCacheWriteStats, readModelCache, retainModelCacheConnection } from "@oh-my-pi/pi-catalog/model-cache";
+import {
+	getModelCacheWriteStats,
+	readCodexModelCacheFallback,
+	readModelCache,
+	retainModelCacheConnection,
+} from "@oh-my-pi/pi-catalog/model-cache";
 import {
 	createModelManager,
 	fingerprintStaticModels,
@@ -1473,7 +1478,12 @@ export class ModelRegistry {
 		using _cacheConnection = retainModelCacheConnection(this.#cacheDbPath);
 		for (const providerId of providerIds) {
 			const cacheProviderId = this.#resolveStartupModelCacheProviderId(providerId);
-			const cache = readModelCache<Api>(cacheProviderId, 24 * 60 * 60 * 1000, Date.now, this.#cacheDbPath);
+			const exactCache = readModelCache<Api>(cacheProviderId, 24 * 60 * 60 * 1000, Date.now, this.#cacheDbPath);
+			const accountScope = this.#accountDiscoveryScope(providerId);
+			const cache =
+				!exactCache?.payloadAuthoritative && accountScope !== undefined
+					? (readCodexModelCacheFallback<Api>(cacheProviderId, accountScope, this.#cacheDbPath) ?? exactCache)
+					: exactCache;
 			const sharedCatalogProvider = MODELS_DEV_CATALOG_PROVIDER_ID_LOOKUP[providerId] === true;
 			const additiveSharedCatalogProvider = ADDITIVE_MODELS_DEV_CATALOG_PROVIDER_ID_LOOKUP[providerId] === true;
 			if (!cache) {
@@ -1496,7 +1506,6 @@ export class ModelRegistry {
 				}
 				continue;
 			}
-			const accountScope = this.#accountDiscoveryScope(providerId);
 			const accountScopeMatches =
 				accountScope === undefined || cache.staticFingerprint.endsWith(`:scope:${accountScope}`);
 			if (cache.fresh && cache.authoritative && accountScopeMatches) {

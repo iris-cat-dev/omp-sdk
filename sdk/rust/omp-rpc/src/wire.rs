@@ -5762,6 +5762,12 @@ pub struct SetProxyPolicyResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetAvailableModelsParams {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetAvailableModelsResult {
 	pub models: Vec<ModelInfo>,
 }
@@ -7414,9 +7420,12 @@ impl Command for CycleModelCommand {
 	}
 }
 
-/// List available models.
+/// List available models; refresh bypasses discovery caches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct GetAvailableModelsCommand {}
+pub struct GetAvailableModelsCommand {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub refresh: Option<bool>,
+}
 
 impl Command for GetAvailableModelsCommand {
 	const NAME: &'static str = "get_available_models";

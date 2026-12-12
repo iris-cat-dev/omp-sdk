@@ -3,7 +3,13 @@ import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { buildModel } from "./build";
 import { collapseBuiltVariants } from "./compat/collapse";
 import { applyCatalogMetrics, CatalogMetricsIndex } from "./identity/metrics";
-import { readModelCache, retainModelCacheConnection, writeModelCacheAsync } from "./model-cache";
+import {
+	type CacheEntry,
+	readCodexModelCacheFallback,
+	readModelCache,
+	retainModelCacheConnection,
+	writeModelCacheAsync,
+} from "./model-cache";
 import { type GeneratedProvider, getBundledModels } from "./models";
 import { isTimeBasedCost } from "./pricing";
 import {
@@ -278,15 +284,17 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const dynamicModelsAuthoritative = options.dynamicModelsAuthoritative ?? false;
 	const isAuthoritativeDynamicCache = dynamicModelsAuthoritative && (cache?.payloadAuthoritative ?? false);
 	const cacheAdditiveStaticModelIds = isAuthoritativeDynamicCache ? undefined : modelsDevAdditiveStaticModelIds;
-	const restoredCache = restoreCachedModelHeaders(
-		cache?.models ?? [],
-		staticModels,
-		cache?.headerOmittedModelIds ?? [],
-		cache?.unrestorableHeaderModelIds ?? [],
-		cache?.legacyHeaderRestoreMarkers ?? false,
-		restorableHeaderFallback,
-		options.restoreCachedHeaders,
-	);
+	const restoreHeaders = (entry: CacheEntry<TApi> | null) =>
+		restoreCachedModelHeaders(
+			entry?.models ?? [],
+			staticModels,
+			entry?.headerOmittedModelIds ?? [],
+			entry?.unrestorableHeaderModelIds ?? [],
+			entry?.legacyHeaderRestoreMarkers ?? false,
+			restorableHeaderFallback,
+			options.restoreCachedHeaders,
+		);
+	const restoredCache = restoreHeaders(cache);
 	const usableCachedModels = restoredCache.models.filter(model => !restoredCache.unresolvedModelIds.has(model.id));
 	const cacheHasUnresolvedHeaders = restoredCache.unresolvedModelIds.size > 0;
 	const mergeAuthority: DynamicMergeAuthority = {
@@ -377,17 +385,39 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 		(!hasDynamicFetcher || dynamicFetchSucceeded);
 	const authoritativeDynamicFetchSucceeded = dynamicModelsAuthoritative && dynamicFetchSucceeded;
 	const remoteResolutionComplete = authoritativeDynamicFetchSucceeded || allConfiguredRemoteFetchesSucceeded;
+	// A snapshot from another client version cannot satisfy online freshness.
+	// Only consider it after selecting the current version's network strategy.
+	let fallbackCache = cache;
+	let fallbackModels = usableCachedModels;
+	if (
+		!remoteResolutionComplete &&
+		dynamicModelsAuthoritative &&
+		!cache?.payloadAuthoritative &&
+		options.cacheScope !== undefined
+	) {
+		const previous = readCodexModelCacheFallback<TApi>(cacheProviderId, options.cacheScope, dbPath);
+		if (previous) {
+			const restored = restoreHeaders(previous);
+			const usable = restored.models.filter(model => !restored.unresolvedModelIds.has(model.id));
+			if (usable.length > 0) {
+				fallbackCache = previous;
+				fallbackModels = usable;
+			}
+		}
+	}
+	const fallbackIsAuthoritative = dynamicModelsAuthoritative && (fallbackCache?.payloadAuthoritative ?? false);
 	const preparedCacheModels = remoteResolutionComplete
 		? []
 		: prepareCacheModelsForStaticMismatch(
-				usableCachedModels,
+				fallbackModels,
 				staticModels,
-				cacheFingerprintMatches,
+				fallbackCache === cache ? cacheFingerprintMatches : fallbackCache?.staticFingerprint === staticFingerprint,
 				options.dropCachedModelIdsOnStaticMismatch,
 			);
-	const cacheModels = cacheAdditiveStaticModelIds
-		? preparedCacheModels.filter(model => !cacheAdditiveStaticModelIds.has(model.id))
-		: preparedCacheModels;
+	const cacheModels =
+		cacheAdditiveStaticModelIds && !fallbackIsAuthoritative
+			? preparedCacheModels.filter(model => !cacheAdditiveStaticModelIds.has(model.id))
+			: preparedCacheModels;
 	const dynamicModels = fetchedDynamicModels?.models ?? [];
 	// A successful empty endpoint result stays authoritative for THIS cycle (so an
 	// intentional catalog emptying still prunes removed models downstream), but
@@ -421,8 +451,8 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const models = collapseBuiltVariants(
 		authoritativeDynamicFetchSucceeded
 			? retainModelIds(mergedModels, dynamicModels)
-			: !dynamicFetchSucceeded && isAuthoritativeDynamicCache && usableCachedModels.length > 0
-				? retainModelIds(mergedModels, usableCachedModels)
+			: !dynamicFetchSucceeded && fallbackIsAuthoritative && fallbackModels.length > 0
+				? retainModelIds(mergedModels, fallbackModels)
 				: mergedModels,
 	);
 	const resolutionAuthoritative = !hasRemoteFetcher || remoteResolutionComplete || shouldUseFreshCacheAsAuthoritative;
@@ -450,16 +480,9 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 			// refetch for NON_AUTHORITATIVE_RETRY_MS, hiding every discovery-only
 			// model until it ages out. Writing nothing lets the next launch retry
 			// immediately (#10964).
-			const latestCache = readModelCache<TApi>(cacheProviderId, ttlMs, now, dbPath);
-			const latestRestoredCache = restoreCachedModelHeaders(
-				latestCache?.models ?? cache?.models ?? [],
-				staticModels,
-				latestCache?.headerOmittedModelIds ?? cache?.headerOmittedModelIds ?? [],
-				latestCache?.unrestorableHeaderModelIds ?? cache?.unrestorableHeaderModelIds ?? [],
-				latestCache?.legacyHeaderRestoreMarkers ?? cache?.legacyHeaderRestoreMarkers ?? false,
-				restorableHeaderFallback,
-				options.restoreCachedHeaders,
-			);
+			// Don't copy another client version's roster into the current version's row.
+			const latestCache = readModelCache<TApi>(cacheProviderId, ttlMs, now, dbPath) ?? cache;
+			const latestRestoredCache = restoreHeaders(latestCache);
 			const latestUsableCacheModels = latestRestoredCache.models.filter(
 				model => !latestRestoredCache.unresolvedModelIds.has(model.id),
 			);
@@ -482,7 +505,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 					? retainModelIds(mergedFallbackModels, latestUsableCacheModels)
 					: mergedFallbackModels,
 			);
-			if (fallbackSnapshotModels.length > 0 || latestCache !== null || cache !== null) {
+			if (fallbackSnapshotModels.length > 0 || latestCache !== null) {
 				await writeModelCacheAsync(
 					cacheProviderId,
 					now(),
@@ -508,12 +531,12 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 				: "bundled";
 	return {
 		models,
-		stale: !resolutionAuthoritative,
+		stale: !resolutionAuthoritative || fallbackCache !== cache,
 		source,
 		...(remoteUpdatedAt !== undefined
 			? { updatedAt: remoteUpdatedAt }
-			: cacheContributed && cache
-				? { updatedAt: cache.updatedAt }
+			: cacheContributed && fallbackCache
+				? { updatedAt: fallbackCache.updatedAt }
 				: {}),
 	};
 }

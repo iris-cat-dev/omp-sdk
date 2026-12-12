@@ -3086,6 +3086,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 			case "get_available_models": {
 				await session.modelRegistry.awaitBackgroundRefresh();
+				if (command.refresh) await session.modelRegistry.refresh("online");
 				const models = session.getAvailableModels();
 				return success(id, "get_available_models", { models });
 			}

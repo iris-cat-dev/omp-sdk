@@ -1,6 +1,6 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { CHARM_HYPER_API_BASE_URL, normalizeCharmHyperBaseUrl } from "../wire/charm-hyper";
-import { CODEX_BASE_URL, isOfficialCodexApiUrl } from "../wire/codex";
+import { CODEX_BASE_URL, isOfficialCodexApiUrl, OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE } from "../wire/codex";
 import { getCodexClientVersion } from "../wire/codex-version";
 import { CURSOR_DEFAULT_BASE_URL } from "../wire/cursor";
 import { type AccountScope, factoryDroidModelCacheProviderId } from "../wire/factory-droid";
@@ -107,8 +107,8 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 			// old /models fallback. Compatible gateways still accept that route.
 			const baseUrl = options.baseUrl?.trim().replace(/\/+$/, "");
 			const version = getCodexClientVersion();
-			if (!baseUrl || baseUrl === CODEX_BASE_URL) return `${providerId}:models-v2:${version}`;
-			const namespace = isOfficialCodexApiUrl(baseUrl) ? `${providerId}:models-v2` : providerId;
+			if (!baseUrl || baseUrl === CODEX_BASE_URL) return `${OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE}:${version}`;
+			const namespace = isOfficialCodexApiUrl(baseUrl) ? OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE : providerId;
 			return `${namespace}:${version}:${runtime.hash(baseUrl).toString(36)}`;
 		}
 		case "ollama":

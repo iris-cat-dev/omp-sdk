@@ -8953,10 +8953,15 @@ func (c Commands) CycleModel(ctx context.Context) (*ModelCycleResult, error) {
 	return out, err
 }
 
-// GetAvailableModels sends "get_available_models": List available models.
-func (c Commands) GetAvailableModels(ctx context.Context) ([]ModelInfo, error) {
+// GetAvailableModelsCommand holds the parameters of "get_available_models".
+type GetAvailableModelsCommand struct {
+	Refresh *bool `json:"refresh,omitempty"`
+}
+
+// GetAvailableModels sends "get_available_models": List available models; refresh bypasses discovery caches.
+func (c Commands) GetAvailableModels(ctx context.Context, p GetAvailableModelsCommand) ([]ModelInfo, error) {
 	var out GetAvailableModelsResult
-	err := c.call(ctx, "get_available_models", nil, 0, &out)
+	err := c.call(ctx, "get_available_models", p, 0, &out)
 	return out.Models, err
 }
 

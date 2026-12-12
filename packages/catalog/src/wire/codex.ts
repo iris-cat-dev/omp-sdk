@@ -4,6 +4,9 @@
 
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 
+/** Versioned namespace for the dedicated official Codex catalog. */
+export const OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE = "openai-codex:models-v2";
+
 const OFFICIAL_CODEX_URL = new URL(CODEX_BASE_URL);
 
 /** Strict official-Codex endpoint check; exact origin or a path boundary after {@link CODEX_BASE_URL}. */

@@ -1908,6 +1908,10 @@ export interface SetProxyPolicyResult {
 	policy: ProxyPolicy;
 }
 
+export interface GetAvailableModelsParams {
+	refresh?: boolean;
+}
+
 export interface GetAvailableModelsResult {
 	models: ModelInfo[];
 }
@@ -2136,7 +2140,7 @@ export interface RpcWireCommands {
 	set_model: { params: SetModelParams; result: ModelInfo };
 	set_proxy_policy: { params: SetProxyPolicyParams; result: SetProxyPolicyResult };
 	cycle_model: { params: undefined; result: ModelCycleResult | null };
-	get_available_models: { params: undefined; result: GetAvailableModelsResult };
+	get_available_models: { params: GetAvailableModelsParams; result: GetAvailableModelsResult };
 	set_thinking_level: { params: SetThinkingLevelParams; result: undefined };
 	cycle_thinking_level: { params: undefined; result: ThinkingLevelCycleResult | null };
 	get_available_thinking_levels: { params: undefined; result: GetAvailableThinkingLevelsResult };

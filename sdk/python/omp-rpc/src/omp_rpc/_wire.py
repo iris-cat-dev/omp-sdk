@@ -3883,9 +3883,11 @@ class WireClient:
         data = self._command("cycle_model", params)
         return None if data is None else parse_model_cycle_result(data, "cycle_model")
 
-    def get_available_models(self) -> tuple[ModelInfo, ...]:
-        """List available models."""
+    def get_available_models(self, refresh: bool | None = None) -> tuple[ModelInfo, ...]:
+        """List available models; refresh bypasses discovery caches."""
         params: dict[str, object] = {}
+        if refresh is not None:
+            params["refresh"] = refresh
         return required(expect_object(self._command("get_available_models", params), "get_available_models"), "models", array(parse_model_info), "get_available_models")
 
     def set_thinking_level(self, level: ThinkingLevel) -> None:

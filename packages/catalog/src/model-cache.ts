@@ -18,6 +18,7 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import type { Database } from "@oh-my-pi/pi-utils/sqlite-driver";
 import RULES from "./compat/rules.json" with { type: "json" };
 import type { Api, Model } from "./types";
+import { OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE } from "./wire/codex";
 
 // Rows persist fully materialized Models so compatible warm-cache reads do not
 // rerun the compat cascade. Request headers are intentionally omitted:
@@ -582,6 +583,63 @@ export function readModelCache<TApi extends Api>(
 	}
 }
 
+const VERSIONED_CODEX_CACHE_KEY = /^\d+\.\d+\.\d+(:desktop-team:\d+)?$/u;
+
+/** Last successful official Codex roster for the same account scope, usable only as stale fallback. */
+export function readCodexModelCacheFallback<TApi extends Api>(
+	providerId: string,
+	accountScope: string,
+	dbPath?: string,
+): CacheEntry<TApi> | null {
+	const prefix = `${OFFICIAL_CODEX_MODEL_CACHE_NAMESPACE}:`;
+	if (!providerId.startsWith(prefix)) return null;
+	const key = VERSIONED_CODEX_CACHE_KEY.exec(providerId.slice(prefix.length));
+	if (!key) return null;
+	const scopeSuffix = `:scope:${accountScope}`;
+	try {
+		const candidates = withModelCacheDb(dbPath, db => {
+			const stmt = db.query<
+				{ provider_id: string; fetched_at: number },
+				[string, string, number, string, string, string]
+			>(
+				`SELECT m.provider_id, CASE
+					WHEN r.authoritative = 1 AND r.payload_updated_at = m.updated_at THEN r.updated_at
+					ELSE m.updated_at END AS fetched_at
+				FROM model_cache m
+				LEFT JOIN model_cache_refresh r ON r.provider_id = m.provider_id
+				WHERE m.provider_id GLOB ? AND m.provider_id <> ?
+					AND m.authoritative = 1 AND m.version = ? AND m.materialization_policy = ?
+					AND substr(m.static_fingerprint, -length(?)) = ?
+				ORDER BY fetched_at DESC, m.provider_id DESC`,
+			);
+			try {
+				return stmt.all(
+					`${prefix}[0-9]*${key[1] ?? ""}`,
+					providerId,
+					CACHE_SCHEMA_VERSION,
+					materializationPolicy(),
+					scopeSuffix,
+					scopeSuffix,
+				);
+			} finally {
+				stmt.finalize();
+			}
+		});
+		for (const candidate of candidates) {
+			// Exclude gateway URL hashes and match the same bound credential, if any.
+			const candidateKey = VERSIONED_CODEX_CACHE_KEY.exec(candidate.provider_id.slice(prefix.length));
+			if (!candidateKey || candidateKey[1] !== key[1]) continue;
+			const entry = readModelCache<TApi>(candidate.provider_id, 0, Date.now, dbPath);
+			if (entry?.payloadAuthoritative && entry.staticFingerprint.endsWith(scopeSuffix) && entry.models.length > 0) {
+				return { ...entry, fresh: false, authoritative: false, updatedAt: candidate.fetched_at };
+			}
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
 function queryRow<T>(db: Database, sql: string, providerId: string): T | null {
 	const stmt = db.query<T, [string]>(sql);
 	try {
@@ -743,7 +801,8 @@ class CacheRowBuilder<TApi extends Api> {
 			this.#headerOmittedModelIds.push(model.id);
 			// Synthesized variant headers may come from the requestModelId base.
 			const source =
-				this.#staticById.get(model.id) ?? (model.requestModelId ? this.#staticById.get(model.requestModelId) : undefined);
+				this.#staticById.get(model.id) ??
+				(model.requestModelId ? this.#staticById.get(model.requestModelId) : undefined);
 			const restorable = model.resolveHeaders
 				? source?.resolveHeaders === model.resolveHeaders
 				: headersEqual(model.headers, source ? source.headers : this.restorableHeaderFallback);

@@ -317,7 +317,8 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{ name: "cycle_model", doc: "Cycle to the next model.", result: "ModelCycleResult", nullable: true },
 	{
 		name: "get_available_models",
-		doc: "List available models.",
+		doc: "List available models; refresh bypasses discovery caches.",
+		params: { "refresh?": "boolean" },
 		result: { models: "ModelInfo[]" },
 		unwrap: "models",
 	},

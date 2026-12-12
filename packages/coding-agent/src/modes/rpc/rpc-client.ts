@@ -1074,10 +1074,10 @@ export class RpcClient {
 	}
 
 	/**
-	 * Get list of available models.
+	 * Get available models, optionally bypassing discovery caches.
 	 */
-	async getAvailableModels(): Promise<ModelInfo[]> {
-		const response = await this.#send({ type: "get_available_models" });
+	async getAvailableModels(refresh = false): Promise<ModelInfo[]> {
+		const response = await this.#send({ type: "get_available_models", refresh: refresh || undefined });
 		return this.#getData<{ models: ModelInfo[] }>(response).models;
 	}
 
