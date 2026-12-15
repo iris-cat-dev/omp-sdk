@@ -9,6 +9,7 @@ import { cursorRankingStrategy, cursorUsageProvider } from "./cursor";
 import { devinUsageProvider } from "./devin";
 import { factoryDroidRankingStrategy, factoryDroidUsageProvider } from "./factory-droid";
 import { googleGeminiCliUsageProvider } from "./gemini";
+import { googleAiUltraRankingStrategy, googleAiUltraUsageProvider } from "./google-ai-ultra";
 import { githubCopilotUsageProvider } from "./github-copilot";
 import { kimiRankingStrategy, kimiUsageProvider } from "./kimi";
 import { museCodeUsageProvider } from "./muse-code";
@@ -42,6 +43,7 @@ export const DEFAULT_USAGE_PROVIDERS: readonly UsageProvider[] = [
 	opencodeGoUsageProvider,
 	githubCopilotUsageProvider,
 	cursorUsageProvider,
+	googleAiUltraUsageProvider,
 	syntheticUsageProvider,
 	xaiOauthUsageProvider,
 	devinUsageProvider,
@@ -63,6 +65,7 @@ const DEFAULT_RANKING_STRATEGIES = new Map<Provider, CredentialRankingStrategy>(
 	["openai-codex", codexRankingStrategy],
 	["anthropic", claudeRankingStrategy],
 	["cursor", cursorRankingStrategy],
+	["google-ai-ultra", googleAiUltraRankingStrategy],
 	["factory-droid", factoryDroidRankingStrategy],
 	["kimi-code", kimiRankingStrategy],
 	["zai", zaiRankingStrategy],

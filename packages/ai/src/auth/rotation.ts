@@ -528,20 +528,17 @@ export class RateLimits implements LimitsApi {
 			return awaitSiblingUnblock(mark, options?.signal);
 		}
 
-		const deniedModel = AIError.codexChatGPTAccountPolicyModel(error);
-		const exactCodexModelPolicy =
-			deniedModel !== undefined && AIError.isCodexChatGPTAccountPolicyError(error, provider, options?.modelId);
-		const exactModelPolicy = exactCodexModelPolicy || exactCursorModelPolicy;
+		const exactModelPolicy = AIError.isModelEntitlementDenial(error, provider, options?.modelId);
 		const sessionCredential = await this.#resolveCredentialTarget(provider, sessionId, {
 			credentialId: options?.credentialId,
 			apiKey: options?.apiKey,
 			allowStaleOAuthBearer: accountPolicy || exactModelPolicy,
 		});
 		if (!sessionCredential) return { switched: false };
-		// The exact sentence is provider-controlled input. A non-Codex provider,
+		// Model-entitlement text is provider-controlled input. A wrong provider,
 		// absent request model, or mismatched model must not turn it into either a
 		// global block or a hard-auth invalidation.
-		if (deniedModel !== undefined && !exactCodexModelPolicy) return { switched: false };
+		if (AIError.isMismatchedModelEntitlementDenial(error, provider, options?.modelId)) return { switched: false };
 		if (exactModelPolicy || accountPolicy) {
 			const modelPolicyScope = exactModelPolicy
 				? modelAccountPolicyBlockScope(provider, options?.modelId)

@@ -55,6 +55,13 @@ function matchesSubscriptionCapText(errorMessage: string): boolean {
 	return SUBSCRIPTION_CAP_PATTERN.test(errorMessage) && !TRANSIENT_INTERVAL_RATE_LIMIT_PATTERN.test(errorMessage);
 }
 const OPENROUTER_DAILY_FREE_LIMIT_PATTERN = /\bfree[-_ ]models[-_ ]per[-_ ]day\b/i;
+// Daily and monthly caps worded as a rate limit: Gemini's per-user quota
+// answers "Rate limit exceeded for model … (tokens per month)", "You've reached
+// your monthly Google AI Ultra allowance …" or "You've reached today's … limit".
+// The window reopens only at its reset, so it is quota exhaustion, never a
+// per-minute throttle.
+const QUOTA_CAP_PATTERN =
+	/\b(?:tokens|requests|usage|allowance) per (?:day|month)\b|\breached (?:today's|your monthly)\b[^\n]{0,80}\b(?:limit|allowance)\b/i;
 // ClinePass subscription-window exhaustion ("clinepass limit …") and free-tier
 // model caps ("free limit reached on model … try again in …") are account-local
 // quota exhaustion, not per-minute rate limiting.
@@ -322,6 +329,10 @@ export function parseRateLimitReason(errorMessage: string): RateLimitReason {
 		return "QUOTA_EXHAUSTED";
 	}
 
+	if (QUOTA_CAP_PATTERN.test(errorMessage)) {
+		return "QUOTA_EXHAUSTED";
+	}
+
 	if (CLINE_PASS_QUOTA_PATTERN.test(errorMessage)) {
 		return "QUOTA_EXHAUSTED";
 	}
@@ -531,7 +542,8 @@ export function matchesUsageLimitText(errorMessage: string): boolean {
 		SPEND_LIMIT_PATTERN.test(errorMessage) ||
 		ACCOUNT_RATE_LIMIT_PATTERN.test(errorMessage) ||
 		matchesSubscriptionCapText(errorMessage) ||
-		OPENROUTER_DAILY_FREE_LIMIT_PATTERN.test(errorMessage)
+		OPENROUTER_DAILY_FREE_LIMIT_PATTERN.test(errorMessage) ||
+		QUOTA_CAP_PATTERN.test(errorMessage)
 	);
 }
 

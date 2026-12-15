@@ -35,6 +35,7 @@ export type KnownProvider =
 	| "gitlab-duo-agent"
 	| "gmi-cloud"
 	| "google"
+	| "google-ai-ultra"
 	| "google-antigravity"
 	| "google-gemini-cli"
 	| "google-vertex"

@@ -1,5 +1,6 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { scheduler } from "node:timers/promises";
+import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { isSqliteBusyError, logger, postmortem } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { getOAuthProvider, normalizeOAuthCredentialExpiry, refreshOAuthToken } from "../registry/oauth";
@@ -9,7 +10,7 @@ import { resolveCodexAccountIdentity } from "../providers/openai-codex/account-i
 import { installProxyFetch, withProxyAccount } from "../utils/proxy";
 import { raceSignal } from "./abort";
 import type { CredentialBlocks } from "./blocks";
-import { authCredentialEquals, type CredentialPool, credentialDisabledEvent } from "./pool";
+import { authCredentialEquals, type CredentialPool, credentialDisabledEvent, redactCredentialForWire } from "./pool";
 import { resolveCredentialIdentityKey, serializeCredential } from "./sqlite-credential-store";
 import {
 	type AuthCredentialStore,
@@ -18,7 +19,6 @@ import {
 	hasRefreshLeases,
 } from "./store";
 import {
-	REMOTE_REFRESH_SENTINEL,
 	type AuthCredentialSnapshotEntry,
 	type AuthStorageOptions,
 	type OAuthCredential,
@@ -42,6 +42,11 @@ import {
  * the rotation cadence by <4%.
  */
 export const OAUTH_REFRESH_SKEW_MS = 60_000;
+/** How long before expiry `provider`'s OAuth access tokens are refreshed. */
+export function oauthRefreshSkewMs(provider: string): number {
+	const refresh = authPolicyFor(provider)?.refresh;
+	return (refresh?.kind === "hook" ? refresh.windowMs : undefined) ?? OAUTH_REFRESH_SKEW_MS;
+}
 /**
  * How long auth recovery may reuse a token minted moments ago — by this
  * refresher or, through the shared store, by another process.
@@ -132,8 +137,16 @@ export function mergeRefreshedCredential<T extends OAuthCredential>(current: T, 
 		projectId: refreshed.projectId ?? current.projectId,
 		enterpriseUrl: refreshed.enterpriseUrl ?? current.enterpriseUrl,
 		apiEndpoint: refreshed.apiEndpoint ?? current.apiEndpoint,
+		dpopNonce: refreshed.dpopNonce ?? current.dpopNonce,
+		scope: refreshed.scope ?? current.scope,
 		...mergeRefreshedOrganizationScope(current, refreshed),
 		authorizedAt: refreshed.authorizedAt ?? current.authorizedAt,
+		// Login states when the grant ends. A refresh may report a per-rotation
+		// lifetime, so it can only bring a known end forward.
+		refreshExpires:
+			current.refreshExpires === undefined
+				? undefined
+				: Math.min(current.refreshExpires, refreshed.refreshExpires ?? current.refreshExpires),
 	};
 }
 
@@ -182,7 +195,7 @@ export class OAuthRefresher {
 		if (
 			credential?.type !== "oauth" ||
 			credential.access !== mint.access ||
-			credential.expires <= now + OAUTH_REFRESH_SKEW_MS
+			credential.expires <= now + oauthRefreshSkewMs(mint.provider)
 		) {
 			this.#recentMints.delete(id);
 			return undefined;
@@ -410,7 +423,7 @@ export class OAuthRefresher {
 		provider: string,
 		options: StoredOAuthRefreshOptions<T>,
 	): Promise<StoredOAuthRefreshResult<T>> {
-		const refreshSkewMs = options.refreshSkewMs ?? OAUTH_REFRESH_SKEW_MS;
+		const refreshSkewMs = options.refreshSkewMs ?? oauthRefreshSkewMs(provider);
 		const leaseStore = hasRefreshLeases(this.#deps.store) ? this.#deps.store : undefined;
 		const owner = crypto.randomUUID();
 		let leasedCredentialId: number | undefined;
@@ -945,7 +958,7 @@ export class OAuthRefresher {
 				);
 			}
 		}
-		if (Date.now() + OAUTH_REFRESH_SKEW_MS < credential.expires) return credential;
+		if (Date.now() + oauthRefreshSkewMs(provider) < credential.expires) return credential;
 		// Shutdown drains existing exchanges and serves fresh tokens; it won't start another exchange.
 		if (this.#shuttingDown) throw new AIError.AbortError("OAuth refresh stopped during shutdown");
 		// A caller that already left must not own a refresh that later callers join:
@@ -1011,7 +1024,7 @@ export class OAuthRefresher {
 					// are legitimately short-lived); the next resolve simply treats it as
 					// due for refresh again instead of rejecting a token we just minted.
 					if (Date.now() < result.credential.expires) return result.credential;
-				} else if (Date.now() + OAUTH_REFRESH_SKEW_MS < result.credential.expires) {
+				} else if (Date.now() + oauthRefreshSkewMs(provider) < result.credential.expires) {
 					// Reloaded (not refreshed by us) credential — match refresh's
 					// freshness contract: a reload within the refresh skew still counts as
 					// needing refresh, so returning it here would make the final candidate pass
@@ -1243,7 +1256,7 @@ function snapshotEntry(id: number, provider: string, credential: OAuthCredential
 	return {
 		id,
 		provider,
-		credential: { ...credential, refresh: REMOTE_REFRESH_SENTINEL },
+		credential: redactCredentialForWire(credential),
 		identityKey: resolveCredentialIdentityKey(provider, credential),
 	};
 }

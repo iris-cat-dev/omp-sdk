@@ -32,6 +32,20 @@ export function usageStatus(usedFraction: number | undefined): UsageStatus {
 	return "ok";
 }
 
+/** Builds a percent-unit amount from a used percentage, clamped to 0–100; shared by percent-reporting quota endpoints. */
+export function percentUsageAmount(usedPercent: number): UsageAmount {
+	const clamped = Math.min(Math.max(usedPercent, 0), 100);
+	const usedFraction = clamped / 100;
+	return {
+		used: clamped,
+		limit: 100,
+		remaining: Math.max(0, 100 - clamped),
+		usedFraction,
+		remainingFraction: Math.max(0, 1 - usedFraction),
+		unit: "percent",
+	};
+}
+
 /**
  * Builds an amount from absolute counters. Without an authoritative
  * `usedFraction`, it derives one from `used / limit` (capped at 1).

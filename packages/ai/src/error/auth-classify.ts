@@ -1,8 +1,12 @@
 import { extractHttpStatusFromError } from "@oh-my-pi/pi-utils";
 import { ProviderDisabledError } from "./auth";
 import {
+	classify,
+	Flag,
+	is,
 	isAccountPolicyError,
 	isClinePassSurfaceGateMessage,
+	isClientAccessDisabledMessage,
 	isCodexCyberPolicyError,
 	isOAuthExpiry,
 	isUsageLimit,
@@ -12,12 +16,39 @@ import { isConcurrencyCapExclusion, isUsageLimitOutcome } from "./rate-limit";
 
 /**
  * Whether an OAuth refresh failure is definitive (the credential must be
- * disabled) versus transient. Thin alias over the {@link Flag.OAuthExpiry}
- * text classifier {@link isOAuthExpiry}; retained as the public
- * `@oh-my-pi/pi-ai` entrypoint name used by the coding agent and auth-broker.
+ * disabled) versus transient. An {@link OAuthError} on the error's cause chain
+ * that carries a provider verdict (`definitive` set either way) decides first;
+ * then a typed {@link Flag.OAuthExpiry} marker; otherwise the message text
+ * classifier {@link isOAuthExpiry} covers providers that do not judge their
+ * failures.
  */
-export function isDefinitiveOAuthFailure(errorMsg: string): boolean {
-	return isOAuthExpiry(errorMsg);
+export function isDefinitiveOAuthFailure(error: unknown): boolean {
+	const verdict = oauthGrantVerdict(error);
+	if (verdict !== undefined) return verdict;
+	if (is(classify(error), Flag.OAuthExpiry)) return true;
+	return isOAuthExpiry(error instanceof Error ? error.message : String(error));
+}
+
+/** The first provider verdict an {@link OAuthError} on `error`'s cause chain carries. */
+function oauthGrantVerdict(error: unknown, depth = 0): boolean | undefined {
+	if (depth > 6 || !(error instanceof Error)) return undefined;
+	if (error instanceof OAuthError && error.definitive !== undefined) return error.definitive;
+	return oauthGrantVerdict(error.cause, depth + 1);
+}
+
+/** HTTP status and message of an upstream failure: an Error, a bare string, or a stream error record. */
+function upstreamFailure(error: unknown): { status: number | undefined; message: string | undefined } {
+	let httpStatus = extractHttpStatusFromError(error);
+	let message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
+	if (typeof error === "object" && error !== null) {
+		if (httpStatus === undefined && "errorStatus" in error && typeof error.errorStatus === "number") {
+			httpStatus = error.errorStatus;
+		}
+		if (message === undefined && "errorMessage" in error && typeof error.errorMessage === "string") {
+			message = error.errorMessage;
+		}
+	}
+	return { status: httpStatus ?? (message ? extractHttpStatusFromError({ message }) : undefined), message };
 }
 
 const INVALIDATED_OAUTH_TOKEN_PATTERN = /\binvalidated oauth token\b/i;
@@ -48,21 +79,13 @@ export function isAuthRetryableError(error: unknown): boolean {
 	// Never replay a `cyber_policy` flagged prompt onto sibling accounts.
 	if (isCodexCyberPolicyError(error)) return false;
 	if (error instanceof OAuthError && error.kind === "token-refresh") return true;
+	const { status, message } = upstreamFailure(error);
+	// The provider switched off omp's own client: every account and every fresh
+	// token fails identically, so refresh and rotation only burn requests.
+	if (isClientAccessDisabledMessage(message)) return false;
 	if (isUsageLimit(error)) return true;
 	if (isAccountPolicyError(error)) return true;
 	if (isInvalidatedOAuthTokenError(error)) return true;
-	let httpStatus = extractHttpStatusFromError(error);
-	let message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-	if (typeof error === "object" && error !== null) {
-		if (httpStatus === undefined && "errorStatus" in error && typeof error.errorStatus === "number") {
-			httpStatus = error.errorStatus;
-		}
-		if (message === undefined && "errorMessage" in error && typeof error.errorMessage === "string") {
-			message = error.errorMessage;
-		}
-	}
-	const embeddedStatus = message ? extractHttpStatusFromError({ message }) : undefined;
-	const status = httpStatus ?? embeddedStatus;
 	if (isConcurrencyCapExclusion(status, message)) return false;
 	// A Cline surface-gate 403 is per-model client policy, not a credential
 	// problem: sibling keys fail identically, so rotation only burns them.

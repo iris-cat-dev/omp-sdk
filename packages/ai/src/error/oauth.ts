@@ -34,6 +34,14 @@ export interface OAuthErrorOptions {
 	provider?: string;
 	status?: number;
 	cause?: unknown;
+	/** RFC 6749 §5.2 `error` code the token endpoint refused with. */
+	code?: string;
+	/**
+	 * Provider verdict on the persisted grant: `true` when retry cannot repair it
+	 * (reauthorization is required), `false` when it survives this failure.
+	 * Either value overrides message heuristics in `isDefinitiveOAuthFailure`.
+	 */
+	definitive?: boolean;
 }
 
 /**
@@ -46,6 +54,9 @@ export class OAuthError extends Error {
 	readonly kind: OAuthErrorKind;
 	readonly provider: string | undefined;
 	readonly status: number | undefined;
+	readonly code: string | undefined;
+	/** See {@link OAuthErrorOptions.definitive}; `undefined` when the provider gave no verdict. */
+	readonly definitive: boolean | undefined;
 
 	constructor(message: string, options: OAuthErrorOptions = {}) {
 		super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -53,9 +64,15 @@ export class OAuthError extends Error {
 		this.kind = options.kind ?? "http";
 		this.provider = options.provider;
 		this.status = options.status;
+		this.code = options.code;
+		this.definitive = options.definitive;
 		attach(
 			this,
-			this.kind === "timeout" || this.kind === "polling" ? create(Flag.Transient) : create(Flag.AuthFailed),
+			options.definitive
+				? create(Flag.AuthFailed | Flag.OAuthExpiry)
+				: this.kind === "timeout" || this.kind === "polling"
+					? create(Flag.Transient)
+					: create(Flag.AuthFailed),
 		);
 	}
 }

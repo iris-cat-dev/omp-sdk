@@ -11,6 +11,7 @@
 
 ### Added
 
+- Added Sign in with Google (AI Ultra) (`google-ai-ultra`) for Gemini on a Google AI Ultra plan over the `google-interactions` per-user quota transport, with device-held DPoP keys, 7-day grants, Disconnect revocation, plan-off handling, upgrade guidance, shared monthly allowance handling, and plan usage reporting. This fork requires an approved, fork-owned Google OAuth client configured on the host.
 - Added Node.js-compatible model transport and authentication storage adapters for headless SDK hosts.
 - Added per-session and exact per-provider proxy policies across model, OAuth, usage, discovery, media, judgment, compaction, and WebSocket traffic without interrupting active responses.
 - Added optional host-assigned user-message identities for correlating submissions with native records.
@@ -21,6 +22,7 @@
 
 ### Changed
 
+- Changed the client-disabled Google error to report that Google turned off access for omp's sign-in.
 - Cursor runs served through `omp auth-gateway` are limited to the client's own tools, all advertised as MCP; Cursor's built-in tools (file, shell, edit, todo, web fetch, SCM) are no longer offered on that path ([#17382](https://github.com/can1357/oh-my-pi/pull/17382) by [@eggpeat](https://github.com/eggpeat))
 
 ### Fixed

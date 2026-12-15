@@ -655,8 +655,16 @@ function refreshNode(node: KdlNodeView, login: CompiledLogin | undefined): Compi
 	}
 	if (node.args.length > 0) malformed(node);
 	if (propString(node, "hook") !== undefined) {
-		leaf(node, ["hook"]);
-		return { kind: "hook", hook: hookName(node, "hook") };
+		const refresh: Extract<CompiledRefresh, { kind: "hook" }> = { kind: "hook", hook: hookName(node, "hook") };
+		if (!node.children) {
+			leaf(node, ["hook"]);
+			return refresh;
+		}
+		for (const child of children(node, ["hook"])) {
+			if (child.name !== "window-ms" || refresh.windowMs !== undefined) unexpected(child, "refresh");
+			refresh.windowMs = singleInt(child);
+		}
+		return refresh;
 	}
 	const grant = login && (login.kind === "oauth-code" || login.kind === "device-code") ? login : undefined;
 	const refresh: Partial<Extract<CompiledRefresh, { kind: "request" }>> = { kind: "request", require: [] };
@@ -771,6 +779,42 @@ function provider(node: KdlNodeView): CompiledAuthProvider {
 				result.loginWarning = singleString(child);
 				if (!result.loginWarning.trim()) malformed(child);
 				break;
+			case "logo":
+				leaf(child, []);
+				result.logo = singleString(child);
+				if (!HOOK_NAME.test(result.logo) || result.logo === id) malformed(child);
+				break;
+			case "connected-name":
+				leaf(child, []);
+				result.connectedName = singleString(child);
+				if (!result.connectedName.trim()) malformed(child);
+				break;
+			case "active-notice":
+				leaf(child, []);
+				result.activeNotice = singleString(child);
+				if (!result.activeNotice.trim()) malformed(child);
+				break;
+			case "login-notice":
+				leaf(child, []);
+				result.loginNotice = singleString(child);
+				if (!result.loginNotice.trim()) malformed(child);
+				break;
+			case "manage-url": {
+				leaf(child, ["label"]);
+				result.manageUrl = singleString(child);
+				if (!URL.canParse(result.manageUrl)) malformed(child);
+				const label = propString(child, "label");
+				if (label !== undefined) {
+					if (!label.trim()) malformed(child);
+					result.manageLabel = label;
+				}
+				break;
+			}
+			case "required-scope":
+				leaf(child, []);
+				result.requiredScope = singleString(child);
+				if (!result.requiredScope.trim() || /\s/.test(result.requiredScope)) malformed(child);
+				break;
 			case "store-as":
 				leaf(child, []);
 				result.storeAs = singleString(child);
@@ -781,6 +825,16 @@ function provider(node: KdlNodeView): CompiledAuthProvider {
 			case "paste-code":
 				result.pasteCode = singleBool(child);
 				break;
+			case "device-bound":
+				result.deviceBound = singleBool(child);
+				break;
+			case "sign-out": {
+				leaf(child, ["hook", "label"]);
+				const label = propString(child, "label");
+				if (label !== undefined && !label.trim()) malformed(child);
+				result.signOut = { hook: hookName(child, "hook"), ...(label === undefined ? {} : { label }) };
+				break;
+			}
 			case "api-key-format": {
 				leaf(child, []);
 				const format = singleString(child);
@@ -831,14 +885,48 @@ function provider(node: KdlNodeView): CompiledAuthProvider {
 	return result as CompiledAuthProvider;
 }
 
+/**
+ * Applies a `login-group "<id>" … title="…" label="…"` node: its members, in
+ * menu order, share one row of the interactive `/login` picker.
+ */
+function applyLoginGroup(
+	node: KdlNodeView,
+	providers: ReadonlyMap<string, CompiledAuthProvider>,
+	titles: Set<string>,
+): void {
+	leaf(node, ["title", "label"]);
+	const title = requiredProp(node, "title");
+	const label = requiredProp(node, "label");
+	const members = positionalStrings(node);
+	if (!title.trim() || !label.trim() || members.length < 2) malformed(node);
+	if (titles.has(title)) throw new CompatCompileError(node.file, node.line, `duplicate login-group "${title}"`);
+	titles.add(title);
+	for (const [index, id] of members.entries()) {
+		const entry = providers.get(id);
+		if (!entry?.login || entry.showInLoginList === false || entry.loginGroup) {
+			throw new CompatCompileError(
+				node.file,
+				node.line,
+				`login-group "${title}" names unknown, unlisted or already grouped provider "${id}"`,
+			);
+		}
+		entry.loginGroup = { title, label, order: index + 1 };
+	}
+}
+
 /** Compiles the auth sources (`auth/*.kdl`) into display-ordered providers. */
 export function compileAuth(sources: { file: string; text: string }[]): CompiledAuth {
 	const providers = new Map<string, CompiledAuthProvider>();
+	const groups: KdlNodeView[] = [];
 	let order: string[] | undefined;
 	let orderFile: { file: string; line: number } | undefined;
 	for (const source of sources) {
 		for (const node of parseKdl(source.file, source.text)) {
 			if (source.file === ORDER_FILE) {
+				if (node.name === "login-group") {
+					groups.push(node);
+					continue;
+				}
 				if (node.name !== "login-order" || order) malformed(node);
 				leaf(node, []);
 				order = positionalStrings(node);
@@ -853,6 +941,8 @@ export function compileAuth(sources: { file: string; text: string }[]): Compiled
 			providers.set(compiled.id, compiled);
 		}
 	}
+	const titles = new Set<string>();
+	for (const node of groups) applyLoginGroup(node, providers, titles);
 	const ordered: CompiledAuthProvider[] = [];
 	const placed = new Set<string>();
 	for (const id of order ?? []) {

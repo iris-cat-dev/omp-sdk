@@ -248,6 +248,14 @@ const EMPTY_RESPONSE_PATTERN = /\bthought-only response without final output\b/i
 export const MALFORMED_RESPONSE_FINISH_PATTERN = /\bfinish reason:\s*MALFORMED_RESPONSE\b/i;
 const CONTENT_FILTER_PATTERN = /\b(?:incomplete:\s*)?content_filter\b/i;
 const ACCOUNT_POLICY_PATTERN = /\bcyber_policy\b|trusted access for cyber/i;
+/**
+ * A refusal of an account without an eligible Google AI plan: Gemini's own
+ * "Using your Google AI plan in third-party apps requires an active Google AI
+ * Pro or Google AI Ultra subscription", and the copy `google-interactions`
+ * gives every plan-eligibility 403. Another signed-in account may hold a plan,
+ * so the credential is parked rather than invalidated.
+ */
+const GOOGLE_AI_PLAN_REQUIRED_PATTERN = /\brequires an active Google AI\b[^\n]{0,60}\bsubscription\b/i;
 const CODEX_DEACTIVATED_WORKSPACE_PATTERN = /\bdeactivated_workspace\b/i;
 const CODEX_ACCOUNT_DEACTIVATED_PATTERN =
 	/\b(?:account_deactivated|account_suspended|account_terminated|user_deactivated)\b/i;
@@ -523,6 +531,11 @@ export function create(...flags: number[]): number {
 	return bits | Flag.Class;
 }
 
+/** Adds `flag` to an error id, preserving classified bits and never bitwise-ORing a bare HTTP status id. */
+export function addFlag(id: number | undefined, flag: Flag): number {
+	return (isClassified(id) ? id! : 0) | flag | Flag.Class;
+}
+
 export function is(id: number | undefined, flag: Flag): boolean {
 	return ((id ?? 0) & flag) !== 0;
 }
@@ -691,7 +704,10 @@ function classifyText(
 		) {
 			kinds |= Flag.AccountPolicy | Flag.ContentBlocked;
 		}
-		if (isAnthropicAccountPolicyText(errorMessage, provider, statusClean)) {
+		if (
+			isAnthropicAccountPolicyText(errorMessage, provider, statusClean) ||
+			GOOGLE_AI_PLAN_REQUIRED_PATTERN.test(errorMessage)
+		) {
 			kinds |= Flag.AccountPolicy;
 		}
 		if (isAuthFailureText(errorMessage)) kinds |= Flag.AuthFailed;
@@ -970,6 +986,62 @@ export function isCursorPlanAccountPolicyError(error: unknown, provider: string,
 	return "cause" in error && isCursorPlanAccountPolicyError(error.cause, provider, depth + 1);
 }
 
+// Gemini's per-user quota endpoint refuses a model the signed-in plan does not
+// serve: "Model gemini-4-argon is not supported for per-user quota requests."
+const PER_USER_QUOTA_MODEL_DENIAL_PATTERN = /\bModel (\S+) is not supported for per-user quota requests\b/;
+
+/** Model id from a Gemini per-user quota model refusal. */
+function perUserQuotaDeniedModelId(error: unknown, depth = 0): string | undefined {
+	if (depth > 6) return undefined;
+	if (typeof error === "string") return PER_USER_QUOTA_MODEL_DENIAL_PATTERN.exec(error)?.[1];
+	if (!error || typeof error !== "object") return undefined;
+	for (const text of [
+		"errorMessage" in error ? error.errorMessage : undefined,
+		"message" in error ? error.message : undefined,
+	]) {
+		const id = typeof text === "string" ? PER_USER_QUOTA_MODEL_DENIAL_PATTERN.exec(text)?.[1] : undefined;
+		if (id !== undefined) return id;
+	}
+	return "cause" in error ? perUserQuotaDeniedModelId(error.cause, depth + 1) : undefined;
+}
+
+/**
+ * Flags for a rejection that denies this credential only the requested model
+ * (Codex ChatGPT-account entitlement, Cursor plan, Gemini per-user quota model refusal),
+ * or 0. A denial that names a model must match `provider` and the requested `modelId`,
+ * so provider-controlled text cannot block another model.
+ */
+export function modelEntitlementDenialKinds(
+	error: unknown,
+	provider: string,
+	modelId: string | undefined,
+): number {
+	if (isCodexChatGPTAccountPolicyError(error, provider, modelId) || isCursorPlanAccountPolicyError(error, provider)) {
+		return Flag.AccountPolicy | Flag.ContentBlocked;
+	}
+	return !!modelId && perUserQuotaDeniedModelId(error) === modelId ? Flag.AccountPolicy : 0;
+}
+
+/** Whether `error` denies this credential only the requested `modelId` on `provider`. */
+export function isModelEntitlementDenial(
+	error: unknown,
+	provider: string,
+	modelId: string | undefined,
+): boolean {
+	return modelEntitlementDenialKinds(error, provider, modelId) !== 0;
+}
+
+/** Whether `error` names a denied model that does not match `provider` / `modelId`. */
+export function isMismatchedModelEntitlementDenial(
+	error: unknown,
+	provider: string,
+	modelId: string | undefined,
+): boolean {
+	const namesModel =
+		codexChatGPTAccountPolicyModel(error) !== undefined || perUserQuotaDeniedModelId(error) !== undefined;
+	return namesModel && !isModelEntitlementDenial(error, provider, modelId);
+}
+
 /**
  * Strict-tool rejection: grammar too large, schema too complex, or structured
  * outputs unsupported by the model/endpoint.
@@ -1014,6 +1086,19 @@ const CLINE_PASS_SURFACE_GATE_PATTERN = /only available via cline product surfac
  */
 export function isClinePassSurfaceGateMessage(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && CLINE_PASS_SURFACE_GATE_PATTERN.test(errorMessage);
+}
+
+/**
+ * omp's own copy for a provider that switched off omp's OAuth client or API
+ * ("Google has turned off Gemini access for omp's sign-in right now"). The
+ * outage is omp-wide, not the account's: refreshing, rotating siblings, signing
+ * in again, or disabling the credential cannot help.
+ */
+const CLIENT_ACCESS_DISABLED_PATTERN = /\bhas turned off [^\n]{0,60}\baccess for omp's sign-in\b/i;
+
+/** Whether `errorMessage` is a transport's client-disabled copy (see {@link CLIENT_ACCESS_DISABLED_PATTERN}). */
+export function isClientAccessDisabledMessage(errorMessage: string | undefined): boolean {
+	return errorMessage !== undefined && CLIENT_ACCESS_DISABLED_PATTERN.test(errorMessage);
 }
 
 const GITHUB_COPILOT_POLICY_DENIAL_PATTERN = /GitHub Copilot access denied \(HTTP 403\)/;

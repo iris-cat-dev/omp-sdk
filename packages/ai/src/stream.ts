@@ -10,6 +10,7 @@ import {
 	defaultSupportedEffort,
 	mapEffortToAnthropicAdaptiveEffort,
 	mapEffortToGoogleThinkingLevel,
+	minimumSupportedEffort,
 	requireSupportedEffort,
 	resolveWireModelId,
 	withoutUnverifiedThinking,
@@ -34,6 +35,7 @@ import { type GitLabDuoWorkflowOptions, streamGitLabDuoWorkflow } from "./provid
 import type { GoogleOptions } from "./providers/google";
 import { getVertexAccessToken } from "./providers/google-auth";
 import type { GoogleGeminiCliOptions } from "./providers/google-gemini-cli";
+import type { GoogleInteractionsOptions } from "./providers/google-interactions";
 import type { GoogleVertexOptions } from "./providers/google-vertex";
 import { streamKimi } from "./providers/kimi";
 import type { OllamaChatOptions } from "./providers/ollama";
@@ -48,6 +50,7 @@ import {
 	streamCursor,
 	streamDevin,
 	streamGoogle,
+	streamGoogleInteractions,
 	streamGoogleGeminiCli,
 	streamGoogleVertex,
 	streamOllama,
@@ -971,6 +974,13 @@ function streamDispatch<TApi extends Api>(
 		case "google-generative-ai":
 			return streamGoogle(providerModel as Model<"google-generative-ai">, context, providerOptions);
 
+		case "google-interactions":
+			return streamGoogleInteractions(
+				providerModel as Model<"google-interactions">,
+				context,
+				providerOptions as GoogleInteractionsOptions,
+			);
+
 		case "google-gemini-cli":
 			return streamGoogleGeminiCli(
 				providerModel as Model<"google-gemini-cli">,
@@ -1081,6 +1091,7 @@ function isRetryableUpstreamError(
 	if (AIError.isCodexCyberPolicyError(error)) return false;
 	if (AIError.isSignedContentRejection(model.api, { errorStatus: status, errorMessage: message })) return false;
 	if (AIError.isAuthRetryableError(error)) return true;
+	if (AIError.isClientAccessDisabledMessage(message)) return false;
 	// 401 means the credential is bad; 403 is its valid-token twin (access
 	// denied by plan, model policy, or org restriction — a sibling account may
 	// not share it). The exact ChatGPT-account model denial is rotatable only
@@ -1095,7 +1106,7 @@ function isRetryableUpstreamError(
 	// credential block. Transient 429s ("Too many requests", per-minute caps)
 	// classify as RATE_LIMIT_EXCEEDED in `parseRateLimitReason` and stay in the
 	// provider's own backoff layer instead of burning siblings.
-	if (AIError.isCodexChatGPTAccountPolicyError(error, model.provider, model.id)) return true;
+	if (AIError.isModelEntitlementDenial(error, model.provider, model.id)) return true;
 	if (status === 401 || (status === 403 && !isConcurrencyCapExclusion(status, message))) return true;
 	return isUsageLimitOutcome(status, message);
 }
@@ -1111,14 +1122,10 @@ function createAssistantAuthError(message: AssistantMessage): Error {
 }
 
 function contextualizeAuthRetryError(model: Model<Api>, error: unknown): unknown {
-	if (
-		!error ||
-		typeof error !== "object" ||
-		!AIError.isCodexChatGPTAccountPolicyError(error, model.provider, model.id)
-	) {
-		return error;
-	}
-	return AIError.attach(error, AIError.create(AIError.Flag.AccountPolicy | AIError.Flag.ContentBlocked));
+	if (!error || typeof error !== "object") return error;
+	const kinds = AIError.modelEntitlementDenialKinds(error, model.provider, model.id);
+	if (kinds === 0) return error;
+	return AIError.attach(error, AIError.create(kinds));
 }
 
 function emitBufferedEvents(stream: AssistantMessageEventStream, events: AssistantMessageEvent[]): void {
@@ -2170,6 +2177,25 @@ function mapOptionsForApi<TApi extends Api>(
 				hideThinkingSummary: options?.hideThinkingSummary,
 				toolChoice: mapGoogleToolChoice(options?.toolChoice),
 				cachedContent: options?.cachedContent,
+			});
+		}
+
+		case "google-interactions": {
+			// Gemini cannot turn thinking off; reasoning-off maps to the model's lowest
+			// level. `max_output_tokens` is sent only when the caller asked for a cap:
+			// the row's 65,536 default would only restate the server's own.
+			const thinkingOff = !options?.reasoning || options.disableReasoning || options.forceReasoningOff;
+			const thinkingLevel = !model.reasoning
+				? undefined
+				: thinkingOff || !options?.reasoning
+					? minimumSupportedEffort(model)
+					: requireSupportedEffort(model, options.reasoning);
+			return castApi<"google-interactions">({
+				...base,
+				maxTokens: rawOptions?.maxTokens,
+				thinkingLevel,
+				hideThinkingSummary: options?.hideThinkingSummary,
+				toolChoice: mapGoogleToolChoice(options?.toolChoice),
 			});
 		}
 

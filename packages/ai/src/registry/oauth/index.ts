@@ -20,12 +20,16 @@ export type * from "./types";
 
 const builtInOAuthProviders: OAuthProviderInfo[] = PROVIDER_REGISTRY.filter(
 	provider => provider.login && provider.showInLoginList !== false && !AIError.isProviderAccessRetired(provider.id),
-).map(provider => ({
-	id: provider.id,
-	name: provider.name,
-	available: provider.available ?? true,
-	storeCredentialsAs: provider.storeCredentialsAs,
-}));
+).map(provider => {
+	const policy = authPolicyFor(provider.id);
+	return {
+		id: provider.id,
+		name: provider.name,
+		available: provider.available ?? true,
+		storeCredentialsAs: provider.storeCredentialsAs,
+		...(policy?.loginGroup ? { loginGroup: policy.loginGroup } : {}),
+	};
+});
 
 const customOAuthProviders = new Map<string, OAuthProviderInterface>();
 

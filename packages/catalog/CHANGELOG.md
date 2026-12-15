@@ -5,6 +5,7 @@
 ### Added
 
 - Added Gemini 4 Neon for Google Gemini API keys, with `xhigh` thinking and Long Decode on the official streaming endpoint.
+- Added the `google-ai-ultra` provider with Gemini 4 Hydrogen, Gemini 4 Neon, Gemini 4 Carbon, and Gemini 3.5 Flash-Lite included in the signed-in Google AI Ultra plan, with accepted thinking levels per model, Gemini API list pricing, Flash-Lite fast-tier fallback, and Google Search grounding.
 
 - Added the public GPT-6.3 Astra API card and its long-context rates. Codex Astra 6.3 keeps the discovered default window, with 922K extended input and a 2× Fast multiplier on eligible subscriptions.
 - Added runtime Codex client version resolution (`getCodexClientVersion()`), refreshing from `@openai/codex` `latest` into the XDG cache directory (`codex-client-version.json`) with `CODEX_CLIENT_VERSION` as the floor.
@@ -15,6 +16,7 @@
 
 ### Fixed
 
+- Google AI Ultra sessions now keep up to 200 images per request and 120 MB of inline image data on the official `google-interactions` endpoint, at their measured 1,089-token per-image billing rate ([#22388](https://github.com/can1357/oh-my-pi/pull/22388) by [@will-bogusz](https://github.com/will-bogusz)).
 - Recognize Vertex `-maas` endpoints as their base model for catalog metadata and scoring without changing the requested model ID.
 - GPT-6.2+ Responses models preserve already-sent context required to replay reasoning; the rule does not apply to Bedrock Converse or Anthropic Messages.
 - Cancelled model refreshes cannot write cache snapshots. A newer write that aborts no longer discards an earlier valid write. Official Codex uses a new cache namespace so stale generic ChatGPT rows are not reused.

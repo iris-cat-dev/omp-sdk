@@ -19,6 +19,51 @@ export function authPolicyFor(provider: string): CompiledAuthProvider | undefine
 	return byId[provider];
 }
 
+/** Whether `provider`'s logins hinge on a key only this machine holds (`device-bound #true`), so no auth broker stores them. */
+export function providerDeviceBound(provider: string): boolean {
+	return byId[provider]?.deviceBound === true;
+}
+
+/** What surfaces call `provider` once an account is linked (`connected-name "<text>"`), if declared. */
+export function providerConnectedName(provider: string): string | undefined {
+	return byId[provider]?.connectedName;
+}
+
+/** The provider whose brand logo `provider` shows (`logo "<id>"`), if it borrows one. */
+export function providerLogo(provider: string): string | undefined {
+	return byId[provider]?.logo;
+}
+
+/** The transcript line shown when a session starts using a `provider` model (`active-notice "<text>"`), if declared. */
+export function providerActiveNotice(provider: string): string | undefined {
+	return byId[provider]?.activeNotice;
+}
+
+/** The notice shown once after a successful `provider` sign-in (`login-notice "<text>"`), if declared. */
+export function providerLoginNotice(provider: string): string | undefined {
+	return byId[provider]?.loginNotice;
+}
+
+/** Where the user turns `provider`'s access on or off at the host (`manage-url "<url>"`), if declared. */
+export function providerManageUrl(provider: string): string | undefined {
+	return byId[provider]?.manageUrl;
+}
+
+/** The OAuth scope `provider` logins must hold to serve requests (`required-scope "<scope>"`), if declared. */
+export function providerRequiredScope(provider: string): string | undefined {
+	return byId[provider]?.requiredScope;
+}
+
+/**
+ * Whether a `provider` login granted `scope` leaves the provider off: it
+ * declares a `required-scope` the grant lacks. An unknown grant (`scope`
+ * undefined) is not off.
+ */
+export function providerAccessOff(provider: string, scope: string | undefined): boolean {
+	const required = providerRequiredScope(provider);
+	return required !== undefined && scope !== undefined && !scope.split(" ").includes(required);
+}
+
 /** Every hook name referenced anywhere in the auth stratum, for registry completeness checks. */
 export function authHookNames(): Record<string, string[]> {
 	const names: Record<string, string[]> = {};
@@ -47,6 +92,7 @@ export function authHookNames(): Record<string, string[]> {
 			add("value", login.device.url.hook);
 			add("value", login.token.url.hook);
 		}
+		add("sign-out", p.signOut?.hook);
 		const refresh = p.refresh;
 		if (refresh?.kind === "hook") add("refresh", refresh.hook);
 		if (refresh?.kind === "request") {

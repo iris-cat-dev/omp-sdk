@@ -560,7 +560,12 @@ export type CompiledLogin =
 /** Refresh-token grant declared for a provider. */
 export type CompiledRefresh =
 	| { kind: "none" }
-	| { kind: "hook"; hook: string }
+	| {
+			kind: "hook";
+			hook: string;
+			/** Refresh once the access token is this close to expiry; the engine default otherwise. */
+			windowMs?: number;
+	  }
 	| {
 			kind: "request";
 			token: CompiledOAuthRequest;
@@ -590,11 +595,50 @@ export interface CompiledAuthProvider {
 	showInLoginList?: boolean;
 	/** Why the provider is turned off: no login, and no credential of any source reaches it. */
 	disabled?: string;
+	/**
+	 * The `/login` menu this provider shares with related sign-in methods
+	 * (`login-group` in `auth/_order.kdl`): `title` heads the menu, `label` is
+	 * its row in the roster, `order` (from 1) is this member's place in it.
+	 */
+	loginGroup?: { title: string; label: string; order: number };
+	/**
+	 * Provider id whose brand logo this provider shows, for a regional or
+	 * alternate deployment of another provider's product.
+	 */
+	logo?: string;
 	/** Account risk a user must accept (by typing "yes") before a new login starts. */
 	loginWarning?: string;
+	/**
+	 * What every surface calls the provider once an account is linked (such as
+	 * "Google AI Ultra plan"); `name` stays the pre-sign-in `/login` label.
+	 */
+	connectedName?: string;
+	/**
+	 * One transcript line shown when a session starts using one of the provider's
+	 * models (such as "Using your Google AI Ultra plan").
+	 */
+	activeNotice?: string;
+	/** Shown once after each successful sign-in (such as the terms requests follow). */
+	loginNotice?: string;
+	/** The host's page where the user turns this app's access on or off. */
+	manageUrl?: string;
+	/** Public label for the host's account management link. */
+	manageLabel?: string;
+	/**
+	 * OAuth scope a login must hold for the provider to serve requests. A login
+	 * whose granted scope lacks it stays signed in with the provider off.
+	 */
+	requiredScope?: string;
 	storeAs?: string;
 	callbackPort?: number;
 	pasteCode?: boolean;
+	/**
+	 * Logins are bound to a key only this machine holds (such as a proof-of-possession key),
+	 * so they stay in the local `agent.db`: the auth broker neither stores nor refreshes them.
+	 */
+	deviceBound?: boolean;
+	/** Revokes the grant at the provider. A `label` opts into separate local sign-out and disconnect actions. */
+	signOut?: { hook: string; label?: string };
 	apiKeyFormat: "bearer" | "structured";
 	expiry?: "jwt-or-never";
 	/** `api-key`: an OAuth login persists only `credentials.access` as a plain API key. */
@@ -688,6 +732,8 @@ export interface CompiledProvider {
 	skipCrossProviderReferenceFills?: boolean;
 	/** Runtime discovery keeps a bundled row's display name instead of the live one. */
 	keepBundledNames?: boolean;
+	/** Model pickers show each row's display `name` rather than its wire `id`. */
+	useModelNamesInPicker?: boolean;
 	/** Present only for providers enrolled in `generate-models.ts` discovery. */
 	discovery?: CompiledProviderDiscovery;
 	/** Non-chat model kinds mapped to their runtime transport APIs. */

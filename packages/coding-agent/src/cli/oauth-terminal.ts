@@ -205,3 +205,27 @@ export function formatLoginIdentity(identity: OAuthLoginIdentity | undefined): s
 	if (base) return org ? `${base} (${org})` : base;
 	return org;
 }
+
+/** Post-login follow-up lines (`accessOff` warning, `login-notice`, and `manage-url`). */
+export function loginFollowUps(
+	providerId: string,
+	identity: OAuthLoginIdentity,
+	loginCommand: string,
+	providerName: string,
+	opts: { loginNotice?: string; manageUrl?: string; appName: string },
+): Array<{ tone: "warning" | "dim"; text: string }> {
+	const lines: Array<{ tone: "warning" | "dim"; text: string }> = [];
+	if (identity.accessOff) {
+		lines.push({
+			tone: "warning",
+			text: `${providerName} is off: the sign-in did not grant it. Run ${loginCommand} to turn it on.`,
+		});
+	} else if (opts.loginNotice) {
+		// The terms a sign-in agrees to: shown once, so it must not read as boilerplate.
+		lines.push({ tone: "warning", text: opts.loginNotice });
+	}
+	if (opts.manageUrl) {
+		lines.push({ tone: "dim", text: `Manage ${opts.appName}'s access: ${opts.manageUrl}` });
+	}
+	return lines;
+}

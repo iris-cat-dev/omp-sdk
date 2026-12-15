@@ -390,7 +390,7 @@ auth "anthropic" {
         after-exchange hook="anthropic-identity"
         paste-key prefix="sk-or-" validate-url="https://…"   // manual input starting with prefix is an API key
     }
-    refresh {                                   // or `refresh "none"` / `refresh hook="name"`
+    refresh {                                   // or `refresh "none"` / `refresh hook="name"` (optionally `{ window-ms … }`)
         token url="…" body="json" { headers { anthropic-beta "oauth-2025-04-20" } }   // defaults to the login token request
         require "projectId"
         credential { … }                        // defaults to the login map
@@ -399,6 +399,8 @@ auth "anthropic" {
     store-as "openai-codex"                      // persist under another provider id
     callback-port 54545                          // defaults to the oauth-code callback port
     paste-code #true                             // defaults to #true for oauth-code logins
+    device-bound #true                           // logins need a key only this machine holds: kept out of the auth broker
+    sign-out hook="name" label="Disconnect Acme Account" // revokes the grant upstream; label adds a separate disconnect action
     api-key-format "structured"                  // bearer (default) | structured (JSON credential as API key)
     expiry "jwt-or-never"                        // session-JWT expiry policy
     result "api-key"                             // OAuth login persists only credentials.access as a plain API key
@@ -408,6 +410,12 @@ auth "anthropic" {
     native-auth-api "bedrock-converse-stream"     // provider transport resolves auth; scan plans pin this API without secrets
     available #false
     show-in-login-list #false
+    logo "acme"                                  // provider id whose brand logo this provider shares
+    connected-name "Acme Pro plan"               // what linked-account surfaces call the provider; `name` stays the `/login` label
+    active-notice "Using your Acme Pro plan"     // transcript line when a session starts using one of the provider's models
+    login-notice "Requests follow Acme's terms"  // shown once after each successful sign-in
+    manage-url "https://acme.example/apps" label="Acme Account Connections" // the host page for managing this app's access
+    required-scope "acme.inference"              // a login without this scope stays signed in with the provider off
 }
 ```
 

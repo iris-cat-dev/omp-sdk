@@ -8,13 +8,14 @@
  */
 import * as readline from "node:readline";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai";
+import { providerConnectedName, providerLoginNotice, providerManageUrl } from "@oh-my-pi/pi-catalog/compat/auth";
 import { APP_NAME, getAgentDbPath, getProjectDir } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
 import { resolveAuthBrokerConfig } from "../session/auth-broker-config";
-import { formatLoginIdentity, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
+import { formatLoginIdentity, loginFollowUps, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
 
 /**
  * Log in to `provider`, or to one picked interactively when omitted.
@@ -50,7 +51,15 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 		await modelRegistry.refreshProvider(info.storeCredentialsAs ?? info.id, "online");
 
 		const who = formatLoginIdentity(identity);
-		process.stdout.write(chalk.green(`\nLogged in to ${info.name}${who ? ` as ${who}` : ""}\n`));
+		const connectedName = providerConnectedName(info.id) ?? info.name;
+		process.stdout.write(chalk.green(`\nLogged in to ${connectedName}${who ? ` as ${who}` : ""}\n`));
+		for (const { tone, text } of loginFollowUps(info.id, identity, `\`${APP_NAME} login ${info.id}\``, connectedName, {
+			loginNotice: providerLoginNotice(info.id),
+			manageUrl: providerManageUrl(info.id),
+			appName: APP_NAME,
+		})) {
+			process.stdout.write(tone === "warning" ? `\n${chalk.yellow(text)}\n\n` : `${chalk.dim(text)}\n`);
+		}
 		const broker = await resolveAuthBrokerConfig();
 		process.stdout.write(
 			chalk.dim(

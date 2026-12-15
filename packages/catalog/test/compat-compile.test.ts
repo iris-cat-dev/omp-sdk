@@ -359,6 +359,55 @@ describe("auth grammar", () => {
 		expect(compiled.providers[0]?.nativeAuthApis).toEqual(["bedrock-converse-stream", "openai-responses"]);
 	});
 
+	test("connected-name, active-notice, logo, manage-url, required-scope, device-bound and sign-out compile into auth policy", () => {
+		const compiled = compileAuth([
+			{
+				file: "auth/x.kdl",
+				text: [
+					'auth "x" {',
+					'\tname "Sign in to X"',
+					'\tlogo "vendor"',
+					'\tconnected-name "X plan"',
+					'\tactive-notice "Using your X plan"',
+					'\tlogin-notice "Terms apply"',
+					'\tmanage-url "https://x.example/connections" label="X Account Connections"',
+					'\trequired-scope "https://x.example/scope"',
+					'\tdevice-bound #true',
+					'\tsign-out hook="x" label="Disconnect X Account"',
+					"}",
+				].join("\n"),
+			},
+			order(),
+		]);
+		expect(compiled.providers[0]).toMatchObject({
+			name: "Sign in to X",
+			logo: "vendor",
+			connectedName: "X plan",
+			activeNotice: "Using your X plan",
+			loginNotice: "Terms apply",
+			manageUrl: "https://x.example/connections",
+			manageLabel: "X Account Connections",
+			requiredScope: "https://x.example/scope",
+			deviceBound: true,
+			signOut: { hook: "x", label: "Disconnect X Account" },
+		});
+		expect(() =>
+			compileAuth([{ file: "auth/x.kdl", text: 'auth "x" {\n\tname "X"\n\tconnected-name " "\n}' }, order()]),
+		).toThrow(/auth\/x\.kdl:3/);
+		expect(() =>
+			compileAuth([{ file: "auth/x.kdl", text: 'auth "x" {\n\tname "X"\n\tactive-notice ""\n}' }, order()]),
+		).toThrow(/auth\/x\.kdl:3/);
+		expect(() =>
+			compileAuth([
+				{ file: "auth/x.kdl", text: 'auth "x" {\n\tname "X"\n\tmanage-url "https://x.example/c" label=" "\n}' },
+				order(),
+			]),
+		).toThrow(/auth\/x\.kdl:3/);
+		expect(() =>
+			compileAuth([{ file: "auth/x.kdl", text: 'auth "x" {\n\tname "X"\n\tsign-out hook="x" label=""\n}' }, order()]),
+		).toThrow(/auth\/x\.kdl:3/);
+	});
+
 	test("auth identity and OAuth env policy preserve explicit false and reject empty token lists", () => {
 		const compiled = compileAuth([
 			{

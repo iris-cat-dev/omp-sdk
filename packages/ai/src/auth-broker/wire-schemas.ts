@@ -70,6 +70,10 @@ export const oauthCredentialSchema: FluentType<OAuthCredential> = type({
 	"orgId?": "string",
 	"orgName?": "string",
 	"authorizedAt?": "number",
+	"refreshExpires?": "number",
+	"scope?": "string",
+	"dpopKey?": { kty: "'EC'", crv: "'P-256'", x: "string", y: "string", d: "string" },
+	"dpopNonce?": "string",
 });
 
 /** OAuth credential as it appears in broker snapshots — refresh replaced with sentinel. */
@@ -86,6 +90,11 @@ export const remoteOauthCredentialSchema: FluentType<RemoteOAuthCredential> = ty
 	"orgId?": "string",
 	"orgName?": "string",
 	"authorizedAt?": "number",
+	"refreshExpires?": "number",
+	"scope?": "string",
+	// Redacted by `redactCredentialForWire`: the DPoP key can mint refreshes.
+	"dpopKey?": "undefined",
+	"dpopNonce?": "string",
 });
 
 export const apiKeyCredentialSchema: FluentType<ApiKeyCredential> = type({

@@ -30,6 +30,17 @@ function fingerprintOAuthBearer(bearer: string): string {
 	return runtime.SHA256.hash(bearer, "base64url");
 }
 
+/**
+ * Strip broker-invisible secrets before a credential crosses the wire: the
+ * refresh token becomes the sentinel and the DPoP key is dropped. Every
+ * broker-bound path (snapshot, upsert, refresh reply) uses this.
+ */
+export function redactCredentialForWire(credential: AuthCredential): SnapshotCredential {
+	if (credential.type === "api_key") return credential;
+	const { dpopKey: _dpopKey, ...withoutSecrets } = credential;
+	return { ...withoutSecrets, refresh: REMOTE_REFRESH_SENTINEL };
+}
+
 /** One stored credential row as cached in memory. */
 export type StoredCredential = { id: number; credential: AuthCredential };
 
@@ -64,7 +75,9 @@ export function authCredentialEquals(left: AuthCredential, right: AuthCredential
 		left.accountId === right.accountId &&
 		left.email === right.email &&
 		left.projectId === right.projectId &&
-		left.enterpriseUrl === right.enterpriseUrl
+		left.enterpriseUrl === right.enterpriseUrl &&
+		left.scope === right.scope &&
+		left.dpopNonce === right.dpopNonce
 	);
 }
 
@@ -711,8 +724,7 @@ export class CredentialPool implements CredentialsApi {
 		for (const [provider, stored] of this.#data) {
 			for (const entry of stored) {
 				const credential = entry.credential;
-				const redacted: SnapshotCredential =
-					credential.type === "api_key" ? credential : { ...credential, refresh: REMOTE_REFRESH_SENTINEL };
+				const redacted = redactCredentialForWire(credential);
 				entries.push({
 					id: entry.id,
 					provider,
@@ -787,8 +799,7 @@ export class CredentialPool implements CredentialsApi {
 		this.reset(provider);
 		return stored.map(entry => {
 			const persisted = entry.credential;
-			const redacted: SnapshotCredential =
-				persisted.type === "api_key" ? persisted : { ...persisted, refresh: REMOTE_REFRESH_SENTINEL };
+			const redacted = redactCredentialForWire(persisted);
 			return {
 				id: entry.id,
 				provider: entry.provider,

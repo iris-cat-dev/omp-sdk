@@ -13,6 +13,7 @@
  */
 
 import type { Api, FetchImpl, Model, SimpleStreamOptions, StreamOptions } from "../types";
+import type { SignOutHook } from "./hooks/types";
 import type { OAuthController, OAuthCredentials } from "./oauth/types";
 
 /**
@@ -85,6 +86,8 @@ export interface ProviderDefinition {
 	/** Refresh a stored grant; the signal bounds provider network work to refresh ownership. */
 	readonly refreshToken?: (credentials: OAuthCredentials, signal?: AbortSignal) => Promise<OAuthCredentials>;
 	readonly getApiKey?: (credentials: OAuthCredentials) => string;
+	/** Forget a removed login's secrets kept outside `agent.db` and revoke it upstream (`sign-out hook=`). */
+	readonly signOut?: SignOutHook;
 	/** Store OAuth credentials under a different provider id (e.g. `openai-codex-device` ⇒ `openai-codex`). */
 	readonly storeCredentialsAs?: string;
 	// --- coding-agent login UX ---

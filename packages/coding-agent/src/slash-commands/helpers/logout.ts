@@ -130,17 +130,22 @@ export async function logoutCredential(
 	loginProvider: string,
 	credentialId: number,
 	sessionId: string,
-): Promise<{ removed: boolean; remainingSource?: string }> {
+): Promise<{ removed: boolean; remainingSource?: string; signOutError?: string }> {
 	const provider = getOAuthCredentialProvider(loginProvider);
 	const authStorage = modelRegistry.authStorage;
 	// Reload so an id stored by another process is found, not reported missing.
 	await authStorage.credentials.reload();
-	if (!(await authStorage.credentials.removeById(provider, credentialId))) return { removed: false };
+	const { removed, signOutError } = await authStorage.oauth.signOut(provider, credentialId);
+	if (!removed) return { removed: false };
 	// Provider-scoped online refresh so the removed credential's stale
 	// endpoint/deployment models are invalidated deterministically; the
 	// default all-provider `online-if-uncached` would reuse the fresh
 	// authoritative cache row and keep showing models the credential
 	// unlocked (#5780). Other providers are left untouched.
 	await modelRegistry.refreshProvider(provider, "online");
-	return { removed: true, remainingSource: authStorage.keys.describe(provider, sessionId) };
+	return {
+		removed: true,
+		remainingSource: authStorage.keys.describe(provider, sessionId),
+		...(signOutError === undefined ? {} : { signOutError }),
+	};
 }

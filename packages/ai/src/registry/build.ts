@@ -8,12 +8,13 @@ import { $pickenv } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
 import { installProxyFetch, proxyFetch, withProxyProvider, wrapFetchForProxy } from "../utils/proxy";
 import { createApiKeyLogin } from "./engine/api-key";
-import { loadLoginHook } from "./engine/common";
+import { loadLoginHook, loadSignOutHook } from "./engine/common";
 import { createDeviceCodeLogin } from "./engine/device-code";
 import { createOAuthCodeLogin } from "./engine/oauth-code";
 import { createRefresh } from "./engine/refresh";
 import { HOOKS } from "./hooks";
-import type { OAuthController } from "./oauth/types";
+import type { SignOutOptions } from "./hooks/types";
+import type { OAuthController, OAuthCredentials } from "./oauth/types";
 import type { KeyResolver, ProviderDefinition } from "./types";
 
 /** Request/model shaping a provider implements in TypeScript beside its KDL auth policy. */
@@ -57,6 +58,7 @@ export function buildProviderDefinition(
 	const envKeys = envResolver(policy.env);
 	const login = loginFor(policy);
 	const refreshToken = createRefresh(policy);
+	const signOutHook = policy.signOut?.hook;
 	return {
 		id: policy.id,
 		name: policy.name,
@@ -77,5 +79,15 @@ export function buildProviderDefinition(
 			installProxyFetch();
 			return withProxyProvider(policy.id, () => refreshToken(...args));
 		} } : {}),
+		...(signOutHook
+			? {
+					signOut: async (credentials: OAuthCredentials, options: SignOutOptions) => {
+						installProxyFetch();
+						return withProxyProvider(policy.id, async () =>
+							(await loadSignOutHook(signOutHook))(credentials, options),
+						);
+					},
+				}
+			: {}),
 	};
 }

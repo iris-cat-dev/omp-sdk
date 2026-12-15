@@ -4,6 +4,7 @@
 
 ### Added
 
+- `web_search` grounds with Google Search on a Google AI Ultra plan login (`google-ai-ultra`).
 - Added native Desktop Plan mode: review submitted session-local Markdown, refine it, or approve that exact revision after reopening the session.
 - Plan mode asks about unresolved decisions that materially affect scope or success. Desktop prevents a proposal from being submitted in the same tool batch as a clarification.
 - Added a trusted Desktop Team Worker role that uses the SDK's native `yolo` approval mode and preserves native prompts and denials. Workers keep their assigned model and toolset, and cannot bypass that role through raw RPC shell or extension commands.

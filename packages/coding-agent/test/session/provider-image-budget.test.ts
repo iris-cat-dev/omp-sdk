@@ -72,6 +72,11 @@ const DEEPSEEK_PROXY_MODEL = buildModel({
 	...toModelSpec(getBundledModel("deepseek", "deepseek-flash")),
 	baseUrl: "https://deepseek-proxy.example/v1",
 });
+const GOOGLE_AI_ULTRA_MODEL = getBundledModel("google-ai-ultra", "gemini-4-neon");
+const GOOGLE_AI_ULTRA_PROXY_MODEL = buildModel({
+	...toModelSpec(GOOGLE_AI_ULTRA_MODEL),
+	baseUrl: "https://ultra-proxy.example/v1beta",
+});
 
 function factoryDroidModel(baseUrl: string) {
 	return buildModel({
@@ -231,6 +236,9 @@ describe("provider context image budgets", () => {
 		["an Anthropic proxy", ANTHROPIC_PROXY_MODEL, 90],
 		["the official Codex backend", CODEX_MODEL, 2000],
 		["a Codex proxy", CODEX_PROXY_MODEL, 200],
+		["the official Google AI Ultra endpoint", GOOGLE_AI_ULTRA_MODEL, 200],
+		["a Google AI Ultra proxy", GOOGLE_AI_ULTRA_PROXY_MODEL, 5],
+		["Google AI Ultra on another wire", { ...GOOGLE_AI_ULTRA_MODEL, api: "google-generative-ai" }, 5],
 		["xAI", XAI_MODEL, 60],
 		["xAI OAuth", XAI_OAUTH_MODEL, 60],
 		["Claude on Cursor", CURSOR_CLAUDE_MODEL, 20],
@@ -268,6 +276,25 @@ describe("provider context image budgets", () => {
 		const clamped = clampProviderContextImageBytes(context, DEEPSEEK_MODEL);
 		expect(imageData(clamped)).toEqual([fourteenMegabytes, fourteenMegabytes]);
 		expect(textData(clamped)).toEqual(["image-0", "image-1", "image-2"]);
+	});
+
+	it("drops the oldest images over Google AI Ultra's 120 MB inline-image budget on its official endpoint only", () => {
+		const fiftyMegabytes = "A".repeat(50_000_000);
+		const context: Context = {
+			systemPrompt: [],
+			tools: [],
+			messages: Array.from({ length: 3 }, (_, index) => ({
+				role: "user",
+				content: [text(`image-${index}`), image(fiftyMegabytes)],
+				timestamp: index,
+			})),
+		};
+		const clamped = clampProviderContextImageBytes(context, GOOGLE_AI_ULTRA_MODEL);
+		expect(imageData(clamped)).toEqual([fiftyMegabytes, fiftyMegabytes]);
+		expect(textData(clamped)).toEqual(["image-0", "image-1", "image-2"]);
+		expect(clampProviderContextImageBytes(context, GOOGLE_AI_ULTRA_PROXY_MODEL)).toBe(context);
+		const otherWire = { ...GOOGLE_AI_ULTRA_MODEL, api: "google-generative-ai" } as const;
+		expect(clampProviderContextImageBytes(context, otherWire)).toBe(context);
 	});
 
 	it.each([

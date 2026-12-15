@@ -232,6 +232,17 @@ function createLazyProviderStream<TModule, TApi extends Api>(
 	};
 }
 
+/**
+ * Gemini Interactions turns may run up to Google's 3600 s deadline, and a
+ * signature-only thought step can be the only event for minutes (Google's SSE
+ * keep-alive comments are not events), so both watchdogs default to that
+ * deadline. Env and caller overrides still win.
+ */
+const GOOGLE_INTERACTIONS_STREAM_LIMITS: StreamLimits = {
+	defaultFirstEventTimeoutMs: 3_600_000,
+	defaultIdleTimeoutMs: 3_600_000,
+};
+
 /** Stream Anthropic responses with provider-owned timeout handling. */
 export const streamAnthropic = createLazyProviderStream(
 	() => import("./anthropic"),
@@ -250,6 +261,13 @@ export const streamAzureOpenAIResponses = createLazyProviderStream(
 export const streamGoogle = createLazyProviderStream(
 	() => import("./google"),
 	mod => mod.streamGoogle,
+);
+
+/** Stream Gemini Interactions (per-user quota) through the shared watchdog. */
+export const streamGoogleInteractions = createLazyProviderStream(
+	() => import("./google-interactions"),
+	mod => mod.streamGoogleInteractions,
+	GOOGLE_INTERACTIONS_STREAM_LIMITS,
 );
 
 /** Stream Cloud Code Assist while retaining its first-event watchdog. */

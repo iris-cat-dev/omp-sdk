@@ -1,5 +1,6 @@
 import type { FetchImpl } from "../../types";
 import type { OAuthProviderUnion } from "../registry";
+import type { DpopPrivateJwk } from "./dpop";
 
 export type OAuthCredentials = {
 	refresh: string;
@@ -37,6 +38,24 @@ export type OAuthCredentials = {
 	 * surface re-login deadlines before the grant dies.
 	 */
 	authorizedAt?: number;
+	/**
+	 * Epoch ms the server says the refresh token, and with it the login, ends.
+	 * Set at login from the token response; a refresh can only bring it forward
+	 * (see `mergeRefreshedCredential`).
+	 */
+	refreshExpires?: number;
+	/**
+	 * Space-separated scopes the token endpoint granted at login (`scope` in
+	 * the token response). Absent on rows minted before scopes were recorded.
+	 */
+	scope?: string;
+	/**
+	 * DPoP (RFC 9449) private key the refresh token is bound to, generated at
+	 * sign-in. Every refresh signs a proof with it.
+	 */
+	dpopKey?: DpopPrivateJwk;
+	/** Latest `DPoP-Nonce` the token endpoint issued, so the next refresh skips its challenge. */
+	dpopNonce?: string;
 };
 
 export type OAuthProvider = OAuthProviderUnion;
@@ -74,6 +93,7 @@ export interface OAuthProviderInfo {
 	id: OAuthProviderId;
 	name: string;
 	available: boolean;
+	loginGroup?: { title: string; label: string; order: number };
 	/**
 	 * Provider id the login stores credentials under, when it differs from `id`
 	 * (e.g. `openai-codex-device` ⇒ `openai-codex`). Lets callers map a login
