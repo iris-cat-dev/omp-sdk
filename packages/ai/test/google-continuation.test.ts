@@ -2,8 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { streamGoogle } from "@oh-my-pi/pi-ai/providers/google";
 import { streamGoogleVertex } from "@oh-my-pi/pi-ai/providers/google-vertex";
 import type { GenerateContentParameters, GenerateContentResponse } from "@oh-my-pi/pi-ai/providers/google-types";
+import { streamSimple } from "@oh-my-pi/pi-ai/stream";
 import type { Context, FetchImpl } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { withEnv } from "./helpers";
 
 const context: Context = {
@@ -95,6 +97,37 @@ const end: GenerateContentResponse = {
 const vertexModelPath = (id: string) => `publishers/google/models/${id}:streamGenerateContent?alt=sse`;
 
 describe("Gemini GenerateContent segmented responses", () => {
+	it("sends Neon xhigh and continues past the limit reported by model discovery", async () => {
+		const neon = buildModel({
+			...metadata,
+			id: "gemini-4-neon",
+			name: "Gemini 4 Neon",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: officialBase,
+			reasoning: false,
+			maxTokens: 65_536,
+		});
+		const { fetch, posts } = recordPosts((_post, index) => sse(index === 0 ? firstSegment : end));
+		const result = await streamSimple(neon, context, {
+			apiKey: "test-key",
+			reasoning: Effort.XHigh,
+			maxTokens: cap,
+			fetch,
+		}).result();
+
+		const body = {
+			contents: [{ role: "user", parts: [{ text: "Explain the result." }] }],
+			systemInstruction: { parts: [{ text: "Answer precisely." }] },
+			generationConfig: {
+				maxOutputTokens: cap,
+				thinkingConfig: { includeThoughts: true, thinkingLevel: "xhigh" },
+			},
+		};
+		expect(posts.map(post => post.body)).toEqual([body, { ...body, continuationToken: "t1" }]);
+		expect(result).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "First last" }] });
+	});
+
 	it("resends the formatted body with successive tokens and delivers one billed reply with the latest context size", async () => {
 		const { fetch, posts } = recordPosts((_post, index) => {
 			switch (index) {

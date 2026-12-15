@@ -109,8 +109,8 @@ export function requireSupportedEffort<TApi extends Api>(model: ApiModel<TApi>, 
  * When a collapsed family routes `minimal` onto the same wire id as `low`
  * (Antigravity Gemini 3.6/3.7 Flash), emit `LOW` — Cloud Code Assist rejects
  * `MINIMAL` on those `-low` SKUs. `xhigh` reaches here only for ladders that
- * expose it (Gemini 4 Hydrogen); the Gemini API documents it as lowercase
- * `xhigh`, which the SDK enum does not mirror yet.
+ * expose it (including Gemini 4 Hydrogen and Neon); the Gemini API documents
+ * it as lowercase `xhigh`, which the SDK enum does not mirror yet.
  * https://ai.google.dev/gemini-api/docs/generate-content/thinking#thinking-levels
  */
 export function mapEffortToGoogleThinkingLevel<TApi extends Api>(

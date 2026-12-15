@@ -9,6 +9,32 @@ provider "google" {
 	web-search "gemini"
 	image-count-budget 200
 
+	// Paid Gemini API roster, including offline startup before /models answers.
+	// https://aistudio.google.com/docs/models/gemini-4-neon
+	seed api="google-generative-ai" base-url="https://generativelanguage.googleapis.com/v1beta" bundle="always" {
+		model "gemini-4-neon" name="Gemini 4 Neon" {
+			reasoning #true
+			input "text" "image"
+			cost input=3 output=15 cache-read=0.15 cache-write=0
+			limits context=1048576 max-tokens=65536
+			supports-tools #true
+		}
+	}
+
+	on-api "google-generative-ai" {
+		// Discovery can omit reasoning support and report the single-hop 64K cap.
+		// https://aistudio.google.com/docs/long-decode?generate-content=true
+		models "gemini-4-neon" {
+			thinking-upgrade-neutral #true
+			thinking-efforts "low" "medium" "high" "xhigh"
+			thinking-default-level "high"
+			supports-google-continuation #true
+			limits-patch {
+				max-tokens 262144
+			}
+		}
+	}
+
 	class "unknown" {
 		thinking-efforts "minimal" "low" "medium" "high"
 		thinking-mode "budget"

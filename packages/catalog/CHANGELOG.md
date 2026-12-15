@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added Gemini 4 Neon for Google Gemini API keys, with `xhigh` thinking and Long Decode on the official streaming endpoint.
+
 - Added the public GPT-6.3 Astra API card and its long-context rates. Codex Astra 6.3 keeps the discovered default window, with 922K extended input and a 2× Fast multiplier on eligible subscriptions.
 - Added runtime Codex client version resolution (`getCodexClientVersion()`), refreshing from `@openai/codex` `latest` into the XDG cache directory (`codex-client-version.json`) with `CODEX_CLIENT_VERSION` as the floor.
 - Added the `uncached-instructions` Responses compat axis (`revision ">=6.2 <10"`) so GPT-6.2+ models send system prompts inline as `developer` items on all hosts, including third-party proxies.
