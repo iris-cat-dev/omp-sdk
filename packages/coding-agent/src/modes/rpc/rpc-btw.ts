@@ -7,6 +7,8 @@
  * turn is checkpointed into the session's BTW history sidecar, so the TUI and
  * RPC hosts read and continue the same topics.
  */
+import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import type { Model } from "@oh-my-pi/pi-ai";
 import { logger, toError } from "@oh-my-pi/pi-utils";
 import type { AgentSession } from "../../session/agent-session";
 import {
@@ -23,6 +25,11 @@ type RpcBtwOutputFrame =
 	| RpcBtwDeltaFrame
 	| RpcBtwRecordFrame
 	| { type: "notice"; level: "error"; message: string; source: "btw-history" };
+
+export interface RpcBtwAskOptions {
+	model?: Model;
+	thinkingLevel?: ThinkingLevel;
+}
 
 interface RunningBtw {
 	record: BtwHistoryRecord;
@@ -65,7 +72,7 @@ export class RpcBtwController {
 	 * Start a side question (or a follow-up in topic `recordId`); resolves once it is
 	 * checkpointed as running. The turn itself starts after the caller has answered.
 	 */
-	async ask(question: string, recordId?: string): Promise<RpcBtwHistoryRecord> {
+	async ask(question: string, recordId?: string, options?: RpcBtwAskOptions): Promise<RpcBtwHistoryRecord> {
 		const trimmed = typeof question === "string" ? question.trim() : "";
 		if (!trimmed) throw new Error("btw requires a non-empty question");
 		if (this.#startingTopic !== undefined || this.#running) {
@@ -79,7 +86,7 @@ export class RpcBtwController {
 			if (epoch !== this.#epoch) throw new Error(CANCELLED_WHILE_STARTING);
 			const previous = recordId === undefined ? undefined : store.getRecords().find(r => r.id === recordId);
 			if (recordId !== undefined && !previous) throw new Error(`Unknown /btw topic: ${recordId}`);
-			if (!this.#session.model) throw new Error("No active model available for /btw.");
+			if (!(options?.model ?? this.#session.model)) throw new Error("No active model available for /btw.");
 			const manager = this.#session.sessionManager;
 			await manager.ensureOnDisk();
 			if (epoch !== this.#epoch) throw new Error(CANCELLED_WHILE_STARTING);
@@ -98,7 +105,7 @@ export class RpcBtwController {
 				throw new Error(CANCELLED_WHILE_STARTING);
 			}
 			// A macrotask: the `btw` response is written first, so it never trails this turn's frames.
-			setTimeout(() => void this.#run(running, trimmed, history, conversationKey), 0);
+			setTimeout(() => void this.#run(running, trimmed, history, conversationKey, options), 0);
 			return toRpcRecord(record);
 		} finally {
 			this.#startingTopic = undefined;
@@ -212,11 +219,14 @@ export class RpcBtwController {
 		question: string,
 		history: readonly BtwHistoryTurn[] | undefined,
 		conversationKey: string,
+		options?: RpcBtwAskOptions,
 	): Promise<void> {
 		if (this.#running !== running) return;
 		try {
 			const { replyText } = await runBtwTurn(this.#session, {
 				question,
+				model: options?.model,
+				thinkingLevel: options?.thinkingLevel,
 				history,
 				conversationKey,
 				signal: running.abort.signal,

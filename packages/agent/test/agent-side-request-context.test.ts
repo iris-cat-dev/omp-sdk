@@ -182,4 +182,37 @@ describe("Agent — buildSideRequestContext", () => {
 		expect(transformSpy).toHaveBeenCalledTimes(1);
 		expect(context.systemPrompt).toEqual(["transformed-system"]);
 	});
+
+	it("uses modelOverride for provider transform and tool selection without mutating agent model", async () => {
+		await withNativeDialectEnv(async () => {
+			let transformedModel: unknown;
+			const mountedTool: AgentTool = {
+				...tool,
+				name: "mcp__fixture_override",
+				label: "Fixture Override",
+			};
+			const agent = new Agent({
+				initialState: {
+					model,
+					systemPrompt: ["system"],
+					tools: [tool],
+				},
+				getCursorTools: () => [tool, mountedTool],
+				transformProviderContext: (ctx, targetModel) => {
+					transformedModel = targetModel;
+					return ctx;
+				},
+			});
+
+			const context = await agent.buildSideRequestContext(
+				[{ role: "user", content: [{ type: "text", text: "Q?" }], timestamp: Date.now() }],
+				undefined,
+				cursorModel,
+			);
+
+			expect(transformedModel).toBe(cursorModel);
+			expect(context.tools?.map(t => t.name)).toContain("mcp__fixture_override");
+			expect(agent.state.model).toBe(model);
+		});
+	});
 });

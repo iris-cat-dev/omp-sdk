@@ -286,17 +286,20 @@ export class SessionProviderBoundary {
 		return preparedOptions;
 	}
 
-	/** Normalizes image payloads for the active model. */
-	normalizeImagesForModel(images: ImageContent[] | undefined): Promise<ImageContent[] | undefined> {
-		return normalizeModelContextImages(images, { model: this.#host.model() });
+	/** Normalizes image payloads for the active (or specified) model. */
+	normalizeImagesForModel(
+		images: ImageContent[] | undefined,
+		model: Model | undefined = this.#host.model(),
+	): Promise<ImageContent[] | undefined> {
+		return normalizeModelContextImages(images, { model });
 	}
 
 	/** Builds a hidden vision-model description for attachments sent to a text-only model. */
 	async buildImageDescriptionNotice(
 		normalizedImages: ImageContent[],
 		signal?: AbortSignal,
+		model: Model | undefined = this.#host.model(),
 	): Promise<CustomMessage | undefined> {
-		const model = this.#host.model();
 		if (!shouldDescribeImagesForTextModel(model, this.#host.settings)) return undefined;
 
 		let blocks: TextContent[];
@@ -333,22 +336,26 @@ export class SessionProviderBoundary {
 	}
 
 	/** Normalizes every image embedded in an agent message. */
-	async normalizeAgentMessageImages<T extends AgentMessage>(message: T): Promise<T> {
+	async normalizeAgentMessageImages<T extends AgentMessage>(
+		message: T,
+		model: Model | undefined = this.#host.model(),
+	): Promise<T> {
 		if (!("content" in message)) return message;
 		const content = message.content;
 		if (typeof content !== "string" && !Array.isArray(content)) return message;
-		const normalized = await this.#normalizeMessageContentImages(content);
+		const normalized = await this.#normalizeMessageContentImages(content, model);
 		if (normalized === content) return message;
 		return Object.assign({}, message, { content: normalized });
 	}
 
 	async #normalizeMessageContentImages(
 		content: string | NormalizableContentBlock[],
+		model: Model | undefined = this.#host.model(),
 	): Promise<string | NormalizableContentBlock[]> {
 		if (typeof content === "string") return content;
 		const images = content.filter((part): part is ImageContent => part.type === "image");
 		if (images.length === 0) return content;
-		const normalizedImages = await this.normalizeImagesForModel(images);
+		const normalizedImages = await this.normalizeImagesForModel(images, model);
 		if (!normalizedImages) return content;
 		let imageIndex = 0;
 		return content.map(part => (part.type === "image" ? normalizedImages[imageIndex++]! : part));

@@ -1213,8 +1213,19 @@ export class RpcClient {
 	 * Ask a side question (`/btw`), or a follow-up in topic `recordId`. Resolves with the
 	 * running record; the answer streams via {@link onBtwDelta} and {@link onBtwRecord}.
 	 */
-	async btw(question: string, recordId?: string): Promise<RpcBtwHistoryRecord> {
-		const response = await this.#send({ type: "btw", question, ...(recordId === undefined ? {} : { recordId }) });
+	async btw(
+		question: string,
+		recordId?: string,
+		options?: { provider?: string; modelId?: string; thinkingLevel?: ThinkingLevel },
+	): Promise<RpcBtwHistoryRecord> {
+		const response = await this.#send({
+			type: "btw",
+			question,
+			...(recordId === undefined ? {} : { recordId }),
+			...(options?.provider === undefined ? {} : { provider: options.provider }),
+			...(options?.modelId === undefined ? {} : { modelId: options.modelId }),
+			...(options?.thinkingLevel === undefined ? {} : { thinkingLevel: options.thinkingLevel }),
+		});
 		return this.#getData<{ record: RpcBtwHistoryRecord }>(response).record;
 	}
 

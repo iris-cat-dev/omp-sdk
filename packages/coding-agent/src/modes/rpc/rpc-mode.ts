@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { parseThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
@@ -3389,7 +3390,34 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "btw": {
-				const record = await btw.ask(command.question, command.recordId);
+				let model: Model | undefined;
+				if (command.provider !== undefined || command.modelId !== undefined) {
+					if (command.provider === undefined || command.modelId === undefined) {
+						return error(id, "btw", "provider and modelId must be given together");
+					}
+					if (
+						session.model &&
+						session.model.provider === command.provider &&
+						session.model.id === command.modelId
+					) {
+						model = session.model;
+					} else {
+						model = await resolveRequestedRpcModel(session, command);
+					}
+				}
+				let thinkingLevel: ThinkingLevel | undefined;
+				if (command.thinkingLevel !== undefined) {
+					const parsed = parseThinkingLevel(command.thinkingLevel);
+					if (!parsed) {
+						return error(id, "btw", `Invalid thinking level: ${command.thinkingLevel}`);
+					}
+					thinkingLevel = parsed;
+				}
+				const record = await btw.ask(
+					command.question,
+					command.recordId,
+					model !== undefined || thinkingLevel !== undefined ? { model, thinkingLevel } : undefined,
+				);
 				return success(id, "btw", { record });
 			}
 

@@ -244,7 +244,15 @@ export type RpcCommand =
 	  }
 
 	// Side questions (/btw); answers stream as `btw_delta` / `btw_record` frames
-	| { id?: string; type: "btw"; question: string; recordId?: string }
+	| {
+			id?: string;
+			type: "btw";
+			question: string;
+			recordId?: string;
+			provider?: string;
+			modelId?: string;
+			thinkingLevel?: ThinkingLevel;
+	  }
 	| { id?: string; type: "btw_cancel"; recordId?: string }
 	| { id?: string; type: "get_btw_history" };
 

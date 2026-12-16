@@ -4099,12 +4099,18 @@ class WireClient:
         params["accepted"] = accepted
         self._command("predict_word_feedback", params)
 
-    def btw(self, question: str, *, record_id: str | None = None) -> BtwHistoryRecord:
-        """Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running."""
+    def btw(self, question: str, *, record_id: str | None = None, provider: str | None = None, model_id: str | None = None, thinking_level: ThinkingLevel | None = None) -> BtwHistoryRecord:
+        """Ask a side question, or a follow-up in topic `recordId`, optionally overriding the model or thinking level for that turn; returns the record once it is running."""
         params: dict[str, object] = {}
         params["question"] = question
         if record_id is not None:
             params["recordId"] = record_id
+        if provider is not None:
+            params["provider"] = provider
+        if model_id is not None:
+            params["modelId"] = model_id
+        if thinking_level is not None:
+            params["thinkingLevel"] = thinking_level
         return required(expect_object(self._command("btw", params), "btw"), "record", parse_btw_history_record, "btw")
 
     def btw_cancel(self, record_id: str | None = None) -> bool:

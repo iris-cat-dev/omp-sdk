@@ -915,7 +915,7 @@
 			},
 			{
 				"name": "btw",
-				"doc": "Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running.",
+				"doc": "Ask a side question, or a follow-up in topic `recordId`, optionally overriding the model or thinking level for that turn; returns the record once it is running.",
 				"params": "BtwParams",
 				"result": "BtwResult",
 				"nullable": false,
@@ -7905,6 +7905,15 @@
 				},
 				"recordId": {
 					"type": "string"
+				},
+				"provider": {
+					"type": "string"
+				},
+				"modelId": {
+					"type": "string"
+				},
+				"thinkingLevel": {
+					"$ref": "#/$defs/ThinkingLevel"
 				}
 			},
 			"required": [

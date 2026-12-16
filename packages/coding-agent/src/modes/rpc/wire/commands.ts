@@ -480,8 +480,14 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{
 		name: "btw",
-		doc: "Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running.",
-		params: { question: "string", "recordId?": "string" },
+		doc: "Ask a side question, or a follow-up in topic `recordId`, optionally overriding the model or thinking level for that turn; returns the record once it is running.",
+		params: {
+			question: "string",
+			"recordId?": "string",
+			"provider?": "string",
+			"modelId?": "string",
+			"thinkingLevel?": "ThinkingLevel",
+		},
 		result: { record: "BtwHistoryRecord" },
 		unwrap: "record",
 	},

@@ -2,7 +2,8 @@
  * Headless `/btw` turn lifecycle shared by the TUI controller and RPC mode:
  * record bookkeeping for a new topic or follow-up, and the ephemeral model turn.
  */
-import type { AssistantMessage, ImageContent, Message } from "@oh-my-pi/pi-ai";
+import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import type { AssistantMessage, ImageContent, Message, Model } from "@oh-my-pi/pi-ai";
 import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import btwUserPrompt from "../prompts/system/btw-user.md" with { type: "text" };
 import type { AgentSession } from "./agent-session";
@@ -61,6 +62,10 @@ export function runBtwTurn(
 	session: Pick<AgentSession, "model" | "runEphemeralTurn">,
 	args: {
 		question: string;
+		/** Optional model override for this side turn; defaults to the session's active model. */
+		model?: Model;
+		/** Optional thinking-level override for this side turn; defaults to the session's active thinking level. */
+		thinkingLevel?: ThinkingLevel;
 		/** Images attached to this question; earlier turns replay their own. */
 		images?: ImageContent[];
 		history?: readonly BtwHistoryTurn[];
@@ -69,7 +74,7 @@ export function runBtwTurn(
 		signal: AbortSignal;
 	},
 ): Promise<{ replyText: string; assistantMessage: AssistantMessage }> {
-	const model = session.model;
+	const model = args.model ?? session.model;
 	if (!model) throw new Error("No active model available for /btw.");
 	const history: Message[] = [];
 	for (const turn of args.history ?? []) {
@@ -105,6 +110,8 @@ export function runBtwTurn(
 	}
 	return session.runEphemeralTurn({
 		promptText: prompt.render(btwUserPrompt, { question: args.question }),
+		model: args.model,
+		thinkingLevel: args.thinkingLevel,
 		promptImages: args.images,
 		history,
 		conversationKey: args.conversationKey,

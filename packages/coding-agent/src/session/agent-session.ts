@@ -260,6 +260,7 @@ import {
 	AUTO_THINKING,
 	type ConfiguredThinkingLevel,
 	parseConfiguredThinkingLevel,
+	resolveThinkingLevelForModel,
 	shouldDisableReasoning,
 	toReasoningEffort,
 } from "@oh-my-pi/pi-tui/thinking";
@@ -8312,8 +8313,11 @@ export class AgentSession implements SettingsScope {
 		});
 	}
 
-	#normalizeImagesForModel(images: ImageContent[] | undefined): Promise<ImageContent[] | undefined> {
-		return normalizeModelContextImages(images, { model: this.model });
+	#normalizeImagesForModel(
+		images: ImageContent[] | undefined,
+		model: Model | undefined = this.model,
+	): Promise<ImageContent[] | undefined> {
+		return normalizeModelContextImages(images, { model });
 	}
 
 	/**
@@ -8355,6 +8359,7 @@ export class AgentSession implements SettingsScope {
 	async #buildImageDescriptionNotice(
 		normalizedImages: ImageContent[],
 		signal?: AbortSignal,
+		model: Model | undefined = this.model,
 	): Promise<CustomMessage | undefined> {
 		const controller = new AbortController();
 		this.#imageDescriptionAbortControllers.add(controller);
@@ -8366,14 +8371,15 @@ export class AgentSession implements SettingsScope {
 					AbortSignal.timeout(IMAGE_DESCRIPTION_ADMISSION_TIMEOUT_MS),
 					...(signal ? [signal] : []),
 				]),
+				model,
 			);
 		} finally {
 			this.#imageDescriptionAbortControllers.delete(controller);
 		}
 	}
 
-	#normalizeAgentMessageImages<T extends AgentMessage>(message: T): Promise<T> {
-		return this.#providerBoundary.normalizeAgentMessageImages(message);
+	#normalizeAgentMessageImages<T extends AgentMessage>(message: T, model: Model | undefined = this.model): Promise<T> {
+		return this.#providerBoundary.normalizeAgentMessageImages(message, model);
 	}
 
 	#magicKeywordEnabled(keyword: MagicKeywordId): boolean {
@@ -13183,19 +13189,22 @@ export class AgentSession implements SettingsScope {
 	}
 
 	async #runEphemeralTurn(args: EphemeralTurnOptions): Promise<EphemeralTurnResult> {
-		const model = this.model;
+		const model = args.model ?? this.model;
 		if (!model) {
 			throw new Error("No active model on session");
 		}
+		const isSameModel = model === this.model;
 		const modelDescription = `${model.provider}/${model.id} (${model.api})`;
 		const sessionGeneration = this.#sessionGeneration;
 		const assertEphemeralTurnReady = () => {
 			args.signal?.throwIfAborted();
-			// The side request must use the exact model snapshot captured above.
-			// `modelsAreEqual` intentionally compares only provider/id, while a
-			// replacement with that same identity can still change routing and wire
-			// behavior (baseUrl, requestModelId, compatibility settings, etc.).
-			if (this.model !== model) throw new Error("Active model changed during ephemeral turn; retry.");
+			// When sharing the active model's prompt-cache lineage, the side request must
+			// keep the exact model snapshot captured above. `modelsAreEqual` compares only
+			// provider/id, while a replacement with that same identity can still change
+			// routing and wire behavior (baseUrl, requestModelId, compatibility settings, etc.).
+			if (isSameModel && this.model !== model) {
+				throw new Error("Active model changed during ephemeral turn; retry.");
+			}
 			if (this.#sessionGeneration !== sessionGeneration) {
 				throw new Error("Active session changed during ephemeral turn; retry.");
 			}
@@ -13221,12 +13230,12 @@ export class AgentSession implements SettingsScope {
 			);
 		}
 		// Images, those of earlier side turns too, get a prompt's handling: normalized
-		// for the model, and described by a vision model for a text-only one.
-		const promptImages = await this.#normalizeImagesForModel(args.promptImages);
+		// for the target model, and described by a vision model for a text-only one.
+		const promptImages = await this.#normalizeImagesForModel(args.promptImages, model);
 		const imageDescriptionNotice = promptImages?.length
-			? await this.#buildImageDescriptionNotice(promptImages, args.signal)
+			? await this.#buildImageDescriptionNotice(promptImages, args.signal, model)
 			: undefined;
-		const history = args.history && (await this.#prepareSideHistory(args.history, args.signal));
+		const history = args.history && (await this.#prepareSideHistory(args.history, args.signal, model));
 		assertEphemeralTurnReady();
 		const cacheSessionId = this.sessionId;
 		const snapshot = this.#buildEphemeralSnapshot(
@@ -13236,9 +13245,9 @@ export class AgentSession implements SettingsScope {
 			imageDescriptionNotice,
 			args.conversationKey,
 		);
-		const llmMessages = await this.convertMessagesToLlm(snapshot, args.signal);
+		const llmMessages = await this.convertMessagesToLlm(snapshot, args.signal, model);
 		assertEphemeralTurnReady();
-		const sideContext = await this.agent.buildSideRequestContext(llmMessages);
+		const sideContext = await this.agent.buildSideRequestContext(llmMessages, undefined, model);
 		const toolHistory = sideContext.messages.some(
 			message =>
 				message.role === "toolResult" ||
@@ -13269,8 +13278,14 @@ export class AgentSession implements SettingsScope {
 		// we stop consuming it, without touching the caller's signal.
 		const streamAbort = new AbortController();
 		const sideSessionId = args.conversationKey
-			? `${cacheSessionId}:side:conversation:${args.conversationKey}`
+			? isSameModel
+				? `${cacheSessionId}:side:conversation:${args.conversationKey}`
+				: `${cacheSessionId}:side:model:${model.provider}/${model.id}:conversation:${args.conversationKey}`
 			: `${cacheSessionId}:side:${Snowflake.next()}`;
+		const effectiveThinkingLevel =
+			isSameModel && args.thinkingLevel === undefined
+				? this.thinkingLevel
+				: resolveThinkingLevelForModel(model, args.thinkingLevel ?? this.thinkingLevel);
 		const options = this.prepareSimpleStreamOptions(
 			{
 				apiKey: this.#modelRegistry.resolver(model, cacheSessionId),
@@ -13281,17 +13296,20 @@ export class AgentSession implements SettingsScope {
 				// Serialized BTW follow-ups reuse a topic-specific lineage; standalone
 				// side requests retain their unique request lineage.
 				sessionId: sideSessionId,
-				// Request controls (OpenAI effort updates) still replay the main
-				// conversation's, so the side request keeps its cached prefix.
-				parentSessionId: cacheSessionId,
-				promptCacheKey: this.getPromptCacheKeyForModel(model) ?? this.agent.sessionId,
+				// When targeting the active model, replay the main conversation's
+				// request controls (OpenAI effort updates) so the side request keeps
+				// its cached prefix. Skip parent lineage when targeting a different model.
+				...(isSameModel ? { parentSessionId: cacheSessionId } : {}),
+				promptCacheKey:
+					this.getPromptCacheKeyForModel(model) ??
+					(isSameModel ? this.agent.sessionId : `${this.agent.sessionId}:side:${model.provider}/${model.id}`),
 				preferWebsockets: this.preferWebsockets,
 				providerSessionState: this.#providerSessionState,
-				reasoning: toReasoningEffort(this.thinkingLevel),
+				reasoning: toReasoningEffort(effectiveThinkingLevel),
 				minimizeEffort: args.minimizeEffort,
 				// Budget-thinking transports can raise explicit caps to make room for their
 				// default thinking budget. A side turn's cap is a hard resource boundary.
-				disableReasoning: shouldDisableReasoning(this.thinkingLevel) || cappedBudgetThinking,
+				disableReasoning: shouldDisableReasoning(effectiveThinkingLevel) || cappedBudgetThinking,
 				hideThinkingSummary: this.agent.hideThinkingSummary,
 				serviceTier: this.#models.effectiveServiceTier(model),
 				maxTokens: args.maxTokens,
@@ -13372,15 +13390,19 @@ export class AgentSession implements SettingsScope {
 		};
 	}
 
-	async #prepareSideHistory(history: readonly Message[], signal?: AbortSignal): Promise<AgentMessage[]> {
+	async #prepareSideHistory(
+		history: readonly Message[],
+		signal?: AbortSignal,
+		model: Model | undefined = this.model,
+	): Promise<AgentMessage[]> {
 		const prepared: AgentMessage[] = [];
 		for (const message of history) {
-			const normalized = await this.#normalizeAgentMessageImages(message);
+			const normalized = await this.#normalizeAgentMessageImages(message, model);
 			const images =
 				normalized.role === "user" && Array.isArray(normalized.content)
 					? normalized.content.filter((part): part is ImageContent => part.type === "image")
 					: [];
-			const notice = images.length > 0 ? await this.#buildImageDescriptionNotice(images, signal) : undefined;
+			const notice = images.length > 0 ? await this.#buildImageDescriptionNotice(images, signal, model) : undefined;
 			if (notice) prepared.push(notice);
 			prepared.push(normalized);
 		}

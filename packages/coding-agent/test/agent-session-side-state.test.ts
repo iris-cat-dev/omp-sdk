@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
 import { Agent, type StreamFn, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { Context, FetchImpl, Message, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -333,5 +334,94 @@ describe("one-shot side request state", () => {
 		});
 		await expect(session.runEphemeralTurn({ promptText: "Question" })).rejects.toThrow("Factory failed");
 		expect(retained.size).toBe(0);
+	});
+
+	it("supports per-turn model and thinkingLevel overrides without mutating session state", async () => {
+		const calls: Array<{
+			model: Model;
+			sessionId?: string;
+			parentSessionId?: string;
+			promptCacheKey?: string;
+			reasoning?: string;
+			disableReasoning?: boolean;
+		}> = [];
+		const makeOkStream = (targetModel: Model) => {
+			const stream = new AssistantMessageEventStream();
+			queueMicrotask(() => {
+				const message = {
+					role: "assistant" as const,
+					content: [{ type: "text" as const, text: "Side reply" }],
+					api: targetModel.api,
+					provider: targetModel.provider,
+					model: targetModel.id,
+					usage: {
+						input: 1,
+						output: 1,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 2,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "stop" as const,
+					timestamp: Date.now(),
+				};
+				stream.push({ type: "text_delta", contentIndex: 0, delta: "Side reply", partial: message });
+				stream.push({ type: "done", reason: "stop", message });
+			});
+			return stream;
+		};
+		const session = createSession((targetModel, _context, options) => {
+			calls.push({
+				model: targetModel,
+				sessionId: options?.sessionId,
+				parentSessionId: options?.parentSessionId,
+				promptCacheKey: options?.promptCacheKey,
+				reasoning: options?.reasoning,
+				disableReasoning: options?.disableReasoning,
+			});
+			return makeOkStream(targetModel);
+		});
+		session.setThinkingLevel(ThinkingLevel.High);
+
+		// 1. Default (no override) keeps parentSessionId and active model/thinking.
+		await session.runEphemeralTurn({ promptText: "Default side" });
+		// 2. Same model + lower thinking keeps parentSessionId (cache reuse) while changing effort.
+		await session.runEphemeralTurn({
+			promptText: "Same model low effort",
+			model,
+			thinkingLevel: ThinkingLevel.Low,
+		});
+		// 3. Alternate model + explicit off disables reasoning, omits parentSessionId, and isolates conversation lineage.
+		const altModel = getBundledModel("anthropic", "claude-sonnet-4-5");
+		await session.runEphemeralTurn({
+			promptText: "Alternate model side",
+			model: altModel,
+			thinkingLevel: ThinkingLevel.Off,
+			conversationKey: "btw:1:0",
+		});
+
+		expect(calls).toHaveLength(3);
+		expect(calls[0]).toMatchObject({
+			model,
+			parentSessionId: session.sessionId,
+			promptCacheKey: "main-cache",
+			reasoning: "high",
+			disableReasoning: false,
+		});
+		expect(calls[1]).toMatchObject({
+			model,
+			parentSessionId: session.sessionId,
+			promptCacheKey: "main-cache",
+			reasoning: "low",
+			disableReasoning: false,
+		});
+		expect(calls[2]?.model).toBe(altModel);
+		expect(calls[2]?.parentSessionId).toBeUndefined();
+		expect(calls[2]?.sessionId).toContain("side:model:anthropic/claude-sonnet-4-5:conversation:btw:1:0");
+		expect(calls[2]?.reasoning).toBeUndefined();
+		expect(calls[2]?.disableReasoning).toBe(true);
+		// Main session model and thinking level remain untouched.
+		expect(session.model).toBe(model);
+		expect(session.thinkingLevel).toBe(ThinkingLevel.High);
 	});
 });

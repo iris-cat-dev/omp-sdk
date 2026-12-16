@@ -80,7 +80,11 @@ session.runEphemeralTurn = async args => {
 		);
 		return promise;
 	}
-	const text = `Answer with ${args.history?.length ?? 0} context messages.`;
+	const overrideSuffix =
+		args.model || args.thinkingLevel
+			? ` [${args.model ? `${args.model.provider}/${args.model.id}` : "session"}:${args.thinkingLevel ?? "session"}]`
+			: "";
+	const text = `Answer with ${args.history?.length ?? 0} context messages.${overrideSuffix}`;
 	args.onTextDelta?.(text.slice(0, 7));
 	args.onTextDelta?.(text.slice(7));
 	return reply(text);

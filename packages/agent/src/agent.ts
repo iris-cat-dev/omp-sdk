@@ -957,13 +957,16 @@ export class Agent {
 	 * `systemPrompt` defaults to the live agent prompt so the side request hits the
 	 * same cached prefix as the main loop. Callers that must pin a different prompt
 	 * (e.g. handoff generation, which uses the base prompt rather than a per-turn
-	 * `before_agent_start` hook override) pass it explicitly.
+	 * `before_agent_start` hook override) pass it explicitly. Pass `modelOverride`
+	 * when the side request targets a different model than `this.#state.model` so
+	 * provider normalization, tool filtering, and context transforms run for that model.
 	 */
 	async buildSideRequestContext(
 		llmMessages: Message[],
 		systemPrompt: string[] = this.#state.systemPrompt,
+		modelOverride?: Model,
 	): Promise<Context> {
-		const model = this.#state.model;
+		const model = modelOverride ?? this.#state.model;
 		if (!model) throw new Error("No active model on agent");
 		const ownedDialect = this.#ownedDialect(model);
 		const messages = normalizeMessagesForProvider(llmMessages, model);

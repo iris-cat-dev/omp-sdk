@@ -649,6 +649,10 @@ export type RestoredQueuedMessage = { text: string; images?: ImageContent[]; cli
 /** Options for the same ephemeral side turn used by /btw. */
 export interface EphemeralTurnOptions {
 	promptText: string;
+	/** Optional target model for this side turn; defaults to the session's active model. Omitting it (or passing the active model) preserves the session's prompt-cache lineage. */
+	model?: Model;
+	/** Optional thinking-level override for this side turn; defaults to the session's active thinking level, clamped for the target model. */
+	thinkingLevel?: ThinkingLevel;
 	/** Images sent with `promptText`, normalized for the model like a prompt's attachments. */
 	promptImages?: ImageContent[];
 	/** Detached prior side-turn messages to prepend to this request. They are copied and never appended to the session history. */

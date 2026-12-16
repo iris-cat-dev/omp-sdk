@@ -9307,11 +9307,14 @@ func (c Commands) PredictWordFeedback(ctx context.Context, p PredictWordFeedback
 
 // BtwCommand holds the parameters of "btw".
 type BtwCommand struct {
-	Question string  `json:"question"`
-	RecordID *string `json:"recordId,omitempty"`
+	Question      string         `json:"question"`
+	RecordID      *string        `json:"recordId,omitempty"`
+	Provider      *string        `json:"provider,omitempty"`
+	ModelID       *string        `json:"modelId,omitempty"`
+	ThinkingLevel *ThinkingLevel `json:"thinkingLevel,omitempty"`
 }
 
-// Btw sends "btw": Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running.
+// Btw sends "btw": Ask a side question, or a follow-up in topic `recordId`, optionally overriding the model or thinking level for that turn; returns the record once it is running.
 func (c Commands) Btw(ctx context.Context, p BtwCommand) (BtwHistoryRecord, error) {
 	var out BtwResult
 	err := c.call(ctx, "btw", p, 0, &out)

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { RpcClient, RpcCommandError } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-client";
 import type { BtwHistoryRecord } from "@oh-my-pi/pi-coding-agent/session/btw-history";
 import { isRecord, readJsonl, removeWithRetries } from "@oh-my-pi/pi-utils";
@@ -149,6 +150,36 @@ describe("RPC /btw", () => {
 		const { rpc } = await start();
 		expect((await rejectionOf(rpc.btw("   "))).message).toContain("question");
 		expect((await rejectionOf(rpc.btw("hi", "missing"))).message).toContain("missing");
+	}, 30_000);
+
+	test("forwards optional model and thinkingLevel overrides without changing session state", async () => {
+		const { rpc, settled } = await start();
+		const before = await rpc.getState();
+		const started = await rpc.btw("override test", undefined, {
+			provider: "anthropic",
+			modelId: "claude-haiku-4-5",
+			thinkingLevel: ThinkingLevel.Low,
+		});
+		const done = await settled(started.id);
+		expect(done).toMatchObject({
+			status: "complete",
+			answer: "Answer with 0 context messages. [anthropic/claude-haiku-4-5:low]",
+		});
+		const after = await rpc.getState();
+		expect(after.model).toEqual(before.model);
+		expect(after.thinkingLevel).toBe(before.thinkingLevel);
+
+		// Rejects invalid overrides before starting a turn.
+		expect((await rejectionOf(rpc.btw("bad pair", undefined, { provider: "anthropic" }))).message).toContain(
+			"provider and modelId",
+		);
+		expect(
+			(await rejectionOf(rpc.btw("missing model", undefined, { provider: "anthropic", modelId: "does-not-exist" })))
+				.message,
+		).toContain("Model not found");
+		expect(
+			(await rejectionOf(rpc.btw("bad thinking", undefined, { thinkingLevel: "galaxy" as ThinkingLevel }))).message,
+		).toContain("Invalid thinking level");
 	}, 30_000);
 
 	test("a session change cancels the running question; history stays with its session", async () => {

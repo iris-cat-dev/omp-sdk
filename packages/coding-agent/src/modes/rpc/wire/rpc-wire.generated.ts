@@ -2072,6 +2072,9 @@ export interface PredictWordFeedbackParams {
 export interface BtwParams {
 	question: string;
 	recordId?: string;
+	provider?: string;
+	modelId?: string;
+	thinkingLevel?: ThinkingLevel;
 }
 
 export interface BtwResult {
