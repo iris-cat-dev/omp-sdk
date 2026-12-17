@@ -24,7 +24,7 @@ import { DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS, MAX_WEB_SEARCH_TIMEOUT_SECONDS } fr
 import { DEFAULT_USAGE_RESERVE_PCT } from "@oh-my-pi/pi-ai/auth-storage";
 import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
 import { configureProviderMaxInFlightRequests } from "@oh-my-pi/pi-ai/stream";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { formatKeyHint } from "@oh-my-pi/pi-tui/app-keybindings";
 import { AUTO_THINKING, getConfiguredThinkingLevelMetadata, getThinkingLevelMetadata } from "@oh-my-pi/pi-tui/thinking";
 
@@ -241,14 +241,14 @@ export const cfgImagesDescribeForTextModels = register({
 export const cfgDefaultThinkingLevel = register({
 	id: "defaultThinkingLevel",
 	type: "enum",
-	values: [...THINKING_EFFORTS, AUTO_THINKING],
+	values: [...STANDARD_EFFORTS, AUTO_THINKING],
 	default: "high",
 	ui: {
 		tab: "model",
 		group: "Thinking",
 		label: "Thinking Level",
 		description: "Reasoning depth for thinking-capable models",
-		options: [getConfiguredThinkingLevelMetadata(AUTO_THINKING), ...THINKING_EFFORTS.map(getThinkingLevelMetadata)],
+		options: [getConfiguredThinkingLevelMetadata(AUTO_THINKING), ...STANDARD_EFFORTS.map(getThinkingLevelMetadata)],
 	},
 });
 

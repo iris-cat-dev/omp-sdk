@@ -1,4 +1,4 @@
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { Effort, STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { AUTO_THINKING, type ConfiguredThinkingLevel, getConfiguredThinkingLevelMetadata } from "../thinking";
 import { type SelectItem, SelectList, type SgrMouseEvent } from "../index";
 import { getSelectListTheme } from "../theme/theme";
@@ -47,12 +47,14 @@ export class ThinkingSelectorComponent extends OverlayPanel {
 			icon: "brain",
 			noun: "levels",
 			current: currentLevel ? [currentLevel] : [],
-			// How hard each level thinks, as a meter from off (empty) to the deepest effort (full); auto has none.
+			// Ordinary depths fill the meter up to Max; non-depth modes have none.
 			columns: [{ id: "depth", format: "bar" }],
 			decorate: item => {
-				if (item.value === AUTO_THINKING) return undefined;
-				const effort = THINKING_EFFORTS.indexOf(item.value as (typeof THINKING_EFFORTS)[number]);
-				return { facts: { depth: (effort + 1) / THINKING_EFFORTS.length } };
+				const level = item.value as ConfiguredThinkingLevel;
+				if (level === AUTO_THINKING || level === Effort.Persistent) return undefined;
+				const depth =
+					level === "off" || level === "inherit" ? 0 : (STANDARD_EFFORTS.indexOf(level) + 1) / STANDARD_EFFORTS.length;
+				return { facts: { depth } };
 			},
 		});
 	}

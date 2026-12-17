@@ -3213,6 +3213,7 @@ describe("ModelRegistry runtime discovery", () => {
 										{ effort: "xhigh" },
 										{ effort: "max" },
 										{ effort: "ultra" },
+										{ effort: "persistent" },
 									],
 									default_reasoning_level: "medium",
 								},

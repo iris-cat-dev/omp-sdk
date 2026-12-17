@@ -8,7 +8,7 @@ import {
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
 import type { RequestPolicy } from "@oh-my-pi/pi-catalog/compat/types";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
+import type { Effort, StandardEffort } from "@oh-my-pi/pi-catalog/effort";
 import {
 	FACTORY_DROID_CLIENT_VERSION,
 	type FactoryDroidWire,
@@ -19,7 +19,7 @@ import {
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import type { OAuthRequestIdentity } from "../auth/types";
 import * as AIError from "../error";
-import { mapAnthropicToolChoice } from "../stream";
+import { mapAnthropicToolChoice, standardEffort } from "../stream";
 import type {
 	Api,
 	AssistantMessage,
@@ -244,7 +244,7 @@ function selectEffort(
 	model: Model<"factory-droid-agent">,
 	registry: FactoryDroidModelPolicy | undefined,
 	options: FactoryDroidOptions | undefined,
-): { effort: Effort | undefined; disabled: boolean } {
+): { effort: StandardEffort | undefined; disabled: boolean } {
 	if (options?.disableReasoning || options?.forceReasoningOff) return { effort: undefined, disabled: true };
 	// Without a caller effort the native default applies, which can be thinking off.
 	// Untyped callers may still pass the native `off`/`none` rungs.
@@ -252,7 +252,7 @@ function selectEffort(
 		options?.reasoning ?? (registry?.defaultReasoningOff ? "off" : model.thinking?.defaultLevel);
 	return selected === "none" || selected === "off"
 		? { effort: undefined, disabled: true }
-		: { effort: selected as Effort | undefined, disabled: false };
+		: { effort: standardEffort(selected as Effort | undefined), disabled: false };
 }
 
 /**
@@ -388,7 +388,7 @@ interface Attempt {
 	model: Model<"factory-droid-agent">;
 	route: ResolvedRoute;
 	baseUrl: string;
-	effort: Effort | undefined;
+	effort: StandardEffort | undefined;
 	disabled: boolean;
 	sessionUuid: string;
 	context: Context;

@@ -282,6 +282,16 @@ describe("auth-gateway openai-chat: parseRequest", () => {
 		expect(parsed.options.forceReasoningOff).toBe(true);
 	});
 
+	it("preserves persistent as an explicit effort rather than reasoning off", () => {
+		const parsed = parseRequest({
+			model: "openai-codex/gpt-6.3-astra",
+			messages: [{ role: "user", content: "hello" }],
+			reasoning_effort: "persistent",
+		});
+		expect(parsed.options.reasoning).toBe("persistent");
+		expect(parsed.options.forceReasoningOff).toBeUndefined();
+	});
+
 	it("leaves toolName empty when no matching tool_call_id and no wire name", () => {
 		const parsed = parseRequest({
 			model: "m",

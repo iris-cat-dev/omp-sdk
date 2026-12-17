@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import type { Model } from "@oh-my-pi/pi-ai";
+import type { Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { buildTransformedCodexRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
@@ -135,3 +136,68 @@ it.each([
 		}
 	},
 );
+
+it("retires Persistent only on the side request while keeping the sent main prefix", async () => {
+	using dir = TempDir.createSync("@omp-task-persistent-side-");
+	const auth = await AuthStorage.create(dir.join("auth.db"));
+	auth.keys.setRuntime("openai-codex", "test-key");
+	const mock = createMockModel({ handler: { content: [{ type: "text", text: "Done." }] } });
+	const requests: Array<{ context: Context; options?: SimpleStreamOptions }> = [];
+	const realFactory = settingsStream.createSettingsAwareStreamFn;
+	vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network is disabled in this test"));
+	vi.spyOn(settingsStream, "createSettingsAwareStreamFn").mockImplementation((settings, _base, slow) =>
+		realFactory(
+			settings,
+			(model, context, options) => {
+				requests.push({ context, options });
+				return mock.stream(model, context, options);
+			},
+			slow,
+		),
+	);
+	const { session } = await createAgentSession({
+		cwd: dir.path(),
+		agentDir: dir.path(),
+		authStorage: auth,
+		model: getBundledModel("openai-codex", "gpt-6.3-astra"),
+		thinkingLevel: Effort.Persistent,
+		cacheWarming: false,
+		sessionManager: SessionManager.inMemory(dir.path()),
+		settings: Settings.isolated({
+			"async.enabled": false,
+			"marketplace.autoUpdate": "off",
+			"compaction.enabled": false,
+		}),
+		systemPrompt: ["Review the supplied code."],
+		toolNames: [],
+		disableExtensionDiscovery: true,
+		skills: [],
+		contextFiles: [],
+		promptTemplates: [],
+		rules: [],
+		enableMCP: false,
+		enableLsp: false,
+	});
+	try {
+		await session.prompt("Review the parser.");
+		await session.runEphemeralTurn({ promptText: "What have you checked?" });
+		const [main, side] = requests;
+		expect(main?.options?.reasoning).toBe(Effort.Persistent);
+		const control = main?.context.messages.find(
+			message => message.role === "developer" && String(message.content).includes("Task deadline:"),
+		);
+		if (!control) throw new Error("The main request did not receive a Persistent deadline");
+		expect(side?.context.messages).toContain(control);
+		expect(side?.context.messages.at(-1)?.role).toBe("user");
+		expect(side?.context.messages.some(
+			message => message.role === "developer" && String(message.content).includes("task deadline no longer apply"),
+		)).toBe(true);
+		expect(side?.options?.parentSessionId).toBe(main?.options?.sessionId);
+		expect(side?.options?.sessionId).not.toBe(main?.options?.sessionId);
+		expect(session.agent.state.messages).not.toContain(control);
+		expect(session.configuredThinkingLevel()).toBe(Effort.Persistent);
+	} finally {
+		await session.dispose();
+		auth.close();
+	}
+});

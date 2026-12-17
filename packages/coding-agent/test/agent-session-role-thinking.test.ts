@@ -632,6 +632,41 @@ describe("AgentSession role model thinking behavior", () => {
 		expect(session.configuredThinkingLevel()).toBe(Effort.Medium);
 	});
 
+	it("resumes the explicit Persistent selector only in its original transcript", async () => {
+		const model = getBundledModel("openai-codex", "gpt-6.3-astra");
+		authStorage.keys.setRuntime("openai-codex", "test-key");
+		const sessionManager = SessionManager.create(tempDir.path(), tempDir.path());
+		sessionSettings = Settings.isolated();
+		session = new AgentSession({
+			agent: new Agent({ initialState: { model, tools: [], systemPrompt: ["Test"], messages: [] } }),
+			sessionManager,
+			settings: sessionSettings,
+			modelRegistry,
+			thinkingLevel: Effort.High,
+		});
+		expect(session.getAvailableThinkingLevels()).toContain(Effort.Persistent);
+		expect(session.configuredThinkingLevel()).toBe(Effort.High);
+
+		session.setThinkingLevel(Effort.Persistent, true);
+		expect(session.agent.state.thinkingLevel).toBe(Effort.Persistent);
+		expect(cfgDefaultThinkingLevel.get(sessionSettings)).toBe(Effort.High);
+		expect(sessionManager.buildSessionContext().persistentThinkingModel).toBe("openai-codex/gpt-6.3-astra");
+		sessionManager.appendMessage(createAssistantMessage("done"));
+		await sessionManager.flush();
+		const persistentFile = session.sessionFile!;
+
+		expect(await session.newSession()).toBe(true);
+		expect(session.configuredThinkingLevel()).toBe(Effort.High);
+		expect(await session.switchSession(persistentFile)).toBe(true);
+		expect(session.configuredThinkingLevel()).toBe(Effort.Persistent);
+
+		session.setThinkingLevel("off");
+		await sessionManager.flush();
+		expect(await session.switchSession(persistentFile)).toBe(true);
+		expect(session.configuredThinkingLevel()).toBe("off");
+		expect(session.agent.state.disableReasoning).toBe(true);
+	});
+
 	it("falls back to a concrete auto level when classification fails", async () => {
 		const model = getAnthropicModelOrThrow("claude-sonnet-4-5");
 		await createSession({

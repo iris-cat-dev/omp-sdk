@@ -191,6 +191,30 @@ export function isPerCallContextMessage(message: PerCallContextMessageCarrier | 
 }
 
 /**
+ * The first message a side request adds after the conversation history it
+ * replays. Symbol-keyed so the boundary never persists or reaches the wire.
+ */
+export const kSideRequestStart = Symbol("agent.message.sideRequestStart");
+
+/** Carries the side-request boundary without exposing a string-keyed property. */
+export type SideRequestStartCarrier = object & { [kSideRequestStart]?: true };
+
+/** Marks the first message appended by a side request. */
+export function markSideRequestStart(message: SideRequestStartCarrier): void {
+	message[kSideRequestStart] = true;
+}
+
+/** Copies the boundary to a converted or projected message. */
+export function copySideRequestStart(target: SideRequestStartCarrier, source: SideRequestStartCarrier): void {
+	if (source[kSideRequestStart] === true) markSideRequestStart(target);
+}
+
+/** True for the first message appended by a side request. */
+export function isSideRequestStart(message: SideRequestStartCarrier | null | undefined): boolean {
+	return message?.[kSideRequestStart] === true;
+}
+
+/**
  * Original history position carried by a context message clone.
  *
  * Object-spread transforms retain this symbol, allowing the extension runner

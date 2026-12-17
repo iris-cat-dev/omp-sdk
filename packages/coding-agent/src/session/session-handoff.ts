@@ -10,7 +10,8 @@ import {
 	type ThinkingLevel,
 } from "@oh-my-pi/pi-agent-core";
 import { generateHandoffFromContext, renderHandoffPrompt } from "@oh-my-pi/pi-agent-core/compaction";
-import type { Message, Model, ServiceTier, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+import type { Context, Message, Model, ProviderSessionState, ServiceTier, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+import { markSideRequestStart } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { logger, Snowflake } from "@oh-my-pi/pi-utils";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
@@ -44,6 +45,7 @@ export interface SessionHandoffHost {
 	settings: Settings;
 	modelRegistry: ModelRegistry;
 	sideStreamFn: StreamFn;
+	providerSessionState: Map<string, ProviderSessionState>;
 	obfuscator(): SecretObfuscator | undefined;
 	model(): Model | undefined;
 	thinkingLevel(): ThinkingLevel | undefined;
@@ -55,6 +57,12 @@ export interface SessionHandoffHost {
 	deobfuscateFromProvider(text: string): string;
 	convertMessagesToLlm(messages: AgentMessage[], signal: AbortSignal | undefined, model: Model): Promise<Message[]>;
 	prepareSimpleStreamOptions(options: SimpleStreamOptions, provider?: string): SimpleStreamOptions;
+	prepareConversationRequest(
+		model: Model,
+		context: Context,
+		options: SimpleStreamOptions,
+	): { context: Context; options: SimpleStreamOptions };
+	releaseSideSession(sessionId: string): void;
 	effectiveServiceTier(model: Model | undefined): ServiceTier | undefined;
 }
 
@@ -142,15 +150,14 @@ export class SessionHandoff {
 			// mirror exactly what the live turn populated the cache under.
 			const handoffPromptCacheKey = this.#host.getPromptCacheKeyForModel(model) ?? this.#host.agent.sessionId;
 			const handoffPromptText = renderHandoffPrompt(this.#host.obfuscateTextForProvider(customInstructions));
-			const handoffSnapshot: AgentMessage[] = [
-				...this.#host.agent.state.messages,
-				{
-					role: "user",
-					content: [{ type: "text", text: handoffPromptText }],
-					attribution: "agent",
-					timestamp: Date.now(),
-				},
-			];
+			const handoffPrompt: AgentMessage = {
+				role: "user",
+				content: [{ type: "text", text: handoffPromptText }],
+				attribution: "agent",
+				timestamp: Date.now(),
+			};
+			markSideRequestStart(handoffPrompt);
+			const handoffSnapshot = [...this.#host.agent.state.messages, handoffPrompt];
 			const handoffLlmMessages = await this.#host.convertMessagesToLlm(handoffSnapshot, handoffSignal, model);
 			// Base system prompt, not a per-turn `before_agent_start` hook override —
 			// the document seeds the post-compaction context and must not carry
@@ -159,10 +166,13 @@ export class SessionHandoff {
 				handoffLlmMessages,
 				this.#host.baseSystemPrompt(),
 			);
+			const sideSessionId = `${cacheSessionId}:side:${Snowflake.next()}`;
 			const handoffStreamOptions = this.#host.prepareSimpleStreamOptions(
 				{
 					apiKey: this.#host.modelRegistry.resolver(model, cacheSessionId),
-					sessionId: `${cacheSessionId}:side:${Snowflake.next()}`,
+					sessionId: sideSessionId,
+					parentSessionId: cacheSessionId,
+					providerSessionState: this.#host.providerSessionState,
 					promptCacheKey: handoffPromptCacheKey,
 					preferWebsockets: false,
 					serviceTier: this.#host.effectiveServiceTier(model),
@@ -172,23 +182,25 @@ export class SessionHandoff {
 				},
 				model.provider,
 			);
-			const rawHandoffText = await generateHandoffFromContext(
-				obfuscateProviderContext(this.#host.obfuscator(), handoffContext),
-				model,
-				{
-					streamOptions: handoffStreamOptions,
-					completeImpl: async (requestModel, requestContext, requestOptions) => {
-						const stream = await this.#host.sideStreamFn(requestModel, requestContext, requestOptions);
-						return stream.result();
+			const request = this.#host.prepareConversationRequest(model, handoffContext, handoffStreamOptions);
+			let rawHandoffText: string;
+			try {
+				rawHandoffText = await generateHandoffFromContext(
+					obfuscateProviderContext(this.#host.obfuscator(), request.context),
+					model,
+					{
+						streamOptions: request.options,
+						completeImpl: async (requestModel, requestContext, requestOptions) => {
+							const stream = await this.#host.sideStreamFn(requestModel, requestContext, requestOptions);
+							return stream.result();
+						},
+						telemetry: resolveTelemetry(this.#host.agent.telemetry, cacheSessionId),
+						thinkingLevel: this.#host.thinkingLevel(),
 					},
-					telemetry: resolveTelemetry(this.#host.agent.telemetry, this.#host.sessionId()),
-					// Honor the user's /model thinking selection on the handoff path.
-					// Clamped per-model inside generateHandoffFromContext via
-					// resolveCompactionEffort so unsupported-effort models don't trip
-					// requireSupportedEffort.
-					thinkingLevel: this.#host.thinkingLevel(),
-				},
-			);
+				);
+			} finally {
+				this.#host.releaseSideSession(sideSessionId);
+			}
 			const handoffText = this.#host.deobfuscateFromProvider(rawHandoffText);
 
 			throwIfHandoffAborted(handoffSignal);

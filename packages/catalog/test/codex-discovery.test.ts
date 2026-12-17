@@ -35,6 +35,92 @@ describe("Codex model discovery", () => {
 		expect(result?.models.find(model => model.id === "invalid-maximum")).not.toHaveProperty("maxContextWindow");
 	});
 
+	it("applies persistent capability and numeric timing to Astra worker and plain routes", async () => {
+		const result = await fetchCodexModels({
+			accessToken: "test-token",
+			fetchFn: async () =>
+				Response.json({
+					models: [
+						{
+							slug: "gpt-6.3-astra-wm",
+							supported_reasoning_levels: [{ effort: "low" }, "persistent"],
+							model_messages: {
+								base_instructions: "Do not carry this string into the catalog",
+								persistent_turn_budget: { budget_seconds: 120, refresh_interval_seconds: 10 },
+							},
+						},
+					],
+				}),
+		});
+		expect(result?.models.map(model => model.id)).toEqual(["gpt-6.3-astra", "gpt-6.3-astra-wm"]);
+		for (const row of result!.models) {
+			expect(row.supportsPersistentThinking).toBe(true);
+			expect(row.persistentTurnBudget).toEqual({ budgetSeconds: 120, refreshIntervalSeconds: 10 });
+			expect(row).not.toHaveProperty("model_messages");
+			const model = buildModel(row);
+			expect(getSupportedEfforts(model)).toEqual([
+				Effort.Low,
+				Effort.Medium,
+				Effort.High,
+				Effort.XHigh,
+				Effort.Max,
+				Effort.Persistent,
+			]);
+			expect(model.thinking?.effortMap?.persistent).toBe("disabled");
+		}
+	});
+
+	it("treats an explicit roster omission as withdrawal, but uses the reviewed ladder if the roster is absent", async () => {
+		const result = await fetchCodexModels({
+			accessToken: "test-token",
+			fetchFn: async () =>
+				Response.json({
+					models: [
+						{
+							slug: "gpt-6.3-astra",
+							supported_reasoning_levels: ["low", { effort: "max" }],
+							model_messages: { persistent_turn_budget: { budget_seconds: "120" } },
+						},
+						{ slug: "gpt-6.3-astra-wm" },
+					],
+				}),
+		});
+		const [plain, worker] = result!.models;
+		expect(plain?.supportsPersistentThinking).toBe(false);
+		expect(plain?.persistentTurnBudget).toBeUndefined();
+		expect(getSupportedEfforts(buildModel(plain!))).not.toContain(Effort.Persistent);
+		expect(getSupportedEfforts(buildModel(plain!))).toContain(Effort.Max);
+		expect(worker?.supportsPersistentThinking).toBeUndefined();
+		expect(getSupportedEfforts(buildModel(worker!))).toContain(Effort.Persistent);
+	});
+
+	it("adds persistent to another Codex model only when its list advertises it", async () => {
+		const result = await fetchCodexModels({
+			accessToken: "test-token",
+			fetchFn: async () =>
+				Response.json({
+					models: [
+						{
+							slug: "gpt-6.2-sol",
+							supported_reasoning_levels: [{ effort: "persistent" }],
+							model_messages: { persistent_turn_budget: { budget_seconds: 3600, refresh_interval_seconds: 0 } },
+						},
+						{
+							slug: "gpt-6.2-astra",
+							default_reasoning_level: "persistent",
+							model_messages: { persistent_turn_budget: { budget_seconds: 0x1_0000_0000 } },
+						},
+					],
+				}),
+		});
+		const sol = result!.models.find(model => model.id === "gpt-6.2-sol")!;
+		const astra = result!.models.find(model => model.id === "gpt-6.2-astra")!;
+		expect(getSupportedEfforts(buildModel(sol))).toContain(Effort.Persistent);
+		expect(sol.persistentTurnBudget).toEqual({ budgetSeconds: 3600 });
+		expect(getSupportedEfforts(buildModel(astra))).not.toContain(Effort.Persistent);
+		expect(astra.persistentTurnBudget).toBeUndefined();
+	});
+
 	it("marks discovered models for provider-native V2 compaction", async () => {
 		let capturedHeaders: Headers | undefined;
 		const fetchFn: typeof fetch = Object.assign(

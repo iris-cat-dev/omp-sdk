@@ -12,8 +12,12 @@
  */
 import type { Model } from "@oh-my-pi/pi-ai";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { AUTO_THINKING, type ConfiguredThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
+import { STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import {
+	AUTO_THINKING,
+	type ConfiguredThinkingLevel,
+	parseConfiguredThinkingLevel,
+} from "@oh-my-pi/pi-tui/thinking";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { AgentSession } from "../session/agent-session";
 import { cfgDefaultThinkingLevel } from "../session/settings";
@@ -53,7 +57,7 @@ function parseModelPreset(raw: unknown): ModelPreset | string {
 function isDefaultThinkingLevel(
 	level: ConfiguredThinkingLevel,
 ): level is NonNullable<ModelPreset["defaultThinkingLevel"]> {
-	return level === AUTO_THINKING || THINKING_EFFORTS.some(effort => effort === level);
+	return level === AUTO_THINKING || STANDARD_EFFORTS.some(effort => effort === level);
 }
 
 /** Look a preset up whole from the highest layer owning its name — same-name entries never merge. */
@@ -240,8 +244,7 @@ function resolveLiveDefault(
 	preset: ModelPreset,
 ): { model: Model; thinkingLevel: ConfiguredThinkingLevel | undefined } | string {
 	const roleValue = settings.getModelRole("default");
-	const fallbackLevel =
-		preset.defaultThinkingLevel ?? parseConfiguredThinkingLevel(cfgDefaultThinkingLevel.get(settings));
+	const fallbackLevel = preset.defaultThinkingLevel ?? cfgDefaultThinkingLevel.get(settings);
 	if (!roleValue) {
 		const model = pickAutomaticDefault(session, candidates);
 		return model ? { model, thinkingLevel: fallbackLevel } : "no model with configured credentials is available";

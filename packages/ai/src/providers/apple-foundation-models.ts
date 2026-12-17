@@ -9,7 +9,7 @@
  * Tool calls are returned, not executed, so the agent loop runs them and
  * resumes by sending their outputs in the next request.
  */
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
+import type { StandardEffort } from "@oh-my-pi/pi-catalog/effort";
 import { appleFmAvailability, appleFmCancel, appleFmGenerate, nativeCapabilities } from "@oh-my-pi/pi-natives";
 import { parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
 import * as AIError from "../error";
@@ -36,7 +36,7 @@ import { joinTextWithImagePlaceholder, partitionVisionContent } from "./vision-g
 export interface AppleFoundationModelsOptions extends StreamOptions {
 	toolChoice?: ToolChoice;
 	/** Reasoning effort; only forwarded to models whose capabilities include reasoning. */
-	reasoning?: Effort;
+	reasoning?: StandardEffort;
 }
 
 /** Usability of the on-device model, as reported by the bridge. */
@@ -76,7 +76,7 @@ interface GenerateRequest {
 }
 
 /** Effort → `ContextOptions.ReasoningLevel`. */
-const REASONING_LEVELS: Record<Effort, GenerateRequest["reasoningLevel"]> = {
+const REASONING_LEVELS: Record<StandardEffort, GenerateRequest["reasoningLevel"]> = {
 	minimal: "light",
 	low: "light",
 	medium: "moderate",

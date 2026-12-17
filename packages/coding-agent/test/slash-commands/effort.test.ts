@@ -109,6 +109,20 @@ describe("/effort slash command", () => {
 		expect(effort?.getInlineHint?.("low")).toBeNull();
 	});
 
+	it("offers and applies Persistent only on an advertising model", async () => {
+		const unsupported = harness();
+		await run(unsupported, "persistent");
+		expect(unsupported.level()).toBeUndefined();
+		expect(unsupported.outputs[0]).toContain("Unknown thinking level: persistent");
+
+		const capable = harness({ efforts: [Effort.High, Effort.Max, Effort.Persistent] });
+		const effort = buildTuiBuiltinSlashCommands(capable.tuiRuntime).find(item => item.name === "effort");
+		expect(effort?.getInlineHint?.("pers")).toBe("istent");
+		await run(capable, "persistent");
+		expect(capable.level()).toBe(ThinkingLevel.Persistent);
+		expect(capable.outputs[0]).toContain("set to persistent");
+	});
+
 	it("rejects levels above the session ceiling and keeps cycling within it", async () => {
 		const h = harness({ ceiling: Effort.Low });
 		const thinking = buildTuiBuiltinSlashCommands(h.tuiRuntime).find(item => item.name === "effort");

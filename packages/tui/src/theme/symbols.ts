@@ -191,6 +191,7 @@ export type SymbolKey =
 	| "thinking.high"
 	| "thinking.xhigh"
 	| "thinking.max"
+	| "thinking.persistent"
 	| "thinking.autoPending"
 	// Checkboxes
 	| "checkbox.checked"
@@ -578,6 +579,7 @@ const UNICODE_SYMBOLS: SymbolMap = {
 	"thinking.high": "◒ high",
 	"thinking.xhigh": "◕ xhigh",
 	"thinking.max": "◉ max",
+	"thinking.persistent": "∞ persistent",
 	"thinking.autoPending": "⟳",
 	// Checkboxes
 	"checkbox.checked": "☑",
@@ -1040,6 +1042,7 @@ const NERD_SYMBOLS: SymbolMap = {
 	"thinking.high": "\u{F0AA3} high",
 	"thinking.xhigh": "\u{F0AA5} xhi",
 	"thinking.max": "\u{F06D} max",
+	"thinking.persistent": "∞ persistent",
 	// Auto mode uses shuffle until the model resolves its thinking level.
 	"thinking.autoPending": "\u{F074}",
 	// Checkboxes
@@ -1369,6 +1372,7 @@ const ASCII_SYMBOLS: SymbolMap = {
 	"thinking.high": "[high]",
 	"thinking.xhigh": "[xhi]",
 	"thinking.max": "[max]",
+	"thinking.persistent": "[persistent]",
 	"thinking.autoPending": "[~]",
 	// Checkboxes
 	"checkbox.checked": "[x]",

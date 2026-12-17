@@ -322,7 +322,11 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		result: { models: "ModelInfo[]" },
 		unwrap: "models",
 	},
-	{ name: "set_thinking_level", doc: "Set the thinking level.", params: { level: "ThinkingLevel" } },
+	{
+		name: "set_thinking_level",
+		doc: 'Set the thinking level. `"persistent"` is selectable only when the live model advertises it.',
+		params: { level: "ThinkingLevel" },
+	},
 	{
 		name: "cycle_thinking_level",
 		doc: "Cycle to the next thinking level.",
@@ -331,7 +335,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{
 		name: "get_available_thinking_levels",
-		doc: 'Selectable thinking levels for the live model, `"off"` first.',
+		doc: 'Selectable thinking levels for the live model, `"off"` first; `"persistent"` is capability-gated.',
 		result: { levels: "ThinkingLevel[]" },
 		unwrap: "levels",
 	},

@@ -928,8 +928,8 @@ function extractOpenAIModelsListOutputTask(item: {
  * Reasoning tiers omp can send as `reasoning_effort` on OpenAI-compatible
  * chat routes. `none` is the wire off-switch rather than an effort tier,
  * `minimal` is rejected upstream by the GPT-6 generation, and `ultra` has no
- * omp effort equivalent (it fans out to subagents), so all three are dropped
- * from server-advertised ladders.
+ * omp effort equivalent (it fans out to subagents). Persistent is a Codex
+ * mode, not an OpenAI-compatible chat effort.
  */
 const ADVERTISED_REASONING_EFFORTS: readonly Effort[] = [
 	Effort.Low,

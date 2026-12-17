@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added opt-in Persistent thinking for supported Codex models, including GPT‑6.3 Astra. CLI and Node RPC expose it as `persistent`; root turns receive a renewable task deadline and side requests do not inherit it.
 - `web_search` grounds with Google Search on a Google AI Ultra plan login (`google-ai-ultra`).
 - Added native Desktop Plan mode: review submitted session-local Markdown, refine it, or approve that exact revision after reopening the session.
 - Plan mode asks about unresolved decisions that materially affect scope or success. Desktop prevents a proposal from being submitted in the same tool batch as a clarification.

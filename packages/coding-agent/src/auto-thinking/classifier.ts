@@ -16,7 +16,8 @@
  */
 import type { AgentTelemetryConfig } from "@oh-my-pi/pi-agent-core";
 import { type ChoiceQuestion, Effort, judgeQuestions, type Model, renderQuestion } from "@oh-my-pi/pi-ai";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import type { StandardEffort } from "@oh-my-pi/pi-catalog/effort";
+import { getSupportedStandardEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import { type JudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
@@ -29,7 +30,7 @@ import { cfgProvidersAutoThinkingMaxEffort } from "../session/settings";
 type Level = "low" | "medium" | "high" | "xhigh" | "max";
 type Bucket = "trivial" | "moderate" | "hard";
 
-const LEVEL_EFFORT: Record<Level, Effort> = {
+const LEVEL_EFFORT: Record<Level, StandardEffort> = {
 	low: Effort.Low,
 	medium: Effort.Medium,
 	high: Effort.High,
@@ -37,7 +38,7 @@ const LEVEL_EFFORT: Record<Level, Effort> = {
 	max: Effort.Max,
 };
 
-const BUCKET_EFFORT: Record<Bucket, Effort> = {
+const BUCKET_EFFORT: Record<Bucket, StandardEffort> = {
 	trivial: Effort.Low,
 	moderate: Effort.High,
 	hard: Effort.XHigh,
@@ -87,7 +88,7 @@ function filterSupportedLevels(
 	question: ChoiceQuestion<Level> | ChoiceQuestion<Exclude<Level, "max">>,
 	model: Model,
 ): SupportedLevelQuestion {
-	const supported = getSupportedEfforts(model);
+	const supported = getSupportedStandardEfforts(model);
 	const criteria: Record<string, string | null> = {};
 	const levels: Level[] = [];
 	for (const [label, rubric] of Object.entries(question.criteria)) {
@@ -134,7 +135,7 @@ export interface ClassifyDifficultyDeps {
  */
 function autoEffortCeiling(deps: ClassifyDifficultyDeps): Effort {
 	if (cfgProvidersAutoThinkingMaxEffort.get(deps.settings) !== Effort.Max) return Effort.XHigh;
-	return getSupportedEfforts(deps.model).includes(Effort.Max) ? Effort.Max : Effort.XHigh;
+	return getSupportedStandardEfforts(deps.model).includes(Effort.Max) ? Effort.Max : Effort.XHigh;
 }
 
 /**

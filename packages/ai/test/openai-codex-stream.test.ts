@@ -36,7 +36,7 @@ import { validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import * as piUtils from "@oh-my-pi/pi-utils";
-import { withEnv } from "./helpers";
+import { createCodexModel, withEnv } from "./helpers";
 
 const { getAgentDir, setAgentDir, TempDir } = piUtils;
 
@@ -872,6 +872,44 @@ describe("openai-codex streaming", () => {
 
 		expect(result.stopReason).toBe("stop");
 		expect(capturedBody?.reasoning).toEqual(expected);
+	});
+
+	it.each([
+		[Effort.Persistent, "lowest-effort", false, "disabled"],
+		[Effort.Persistent, "lowest-effort", true, "low"],
+		[Effort.Persistent, "none-effort", true, "none"],
+		[Effort.Max, "lowest-effort", false, "max"],
+	] as const)("sends %s on a %s model with disableReasoning=%s as %s", async (reasoning, mode, disabled, expected) => {
+		const model = createCodexModel("gpt-6.3-astra", {
+			baseUrl: "https://chatgpt.com/backend-api",
+			preferWebsockets: false,
+			compat: { reasoningDisableMode: mode },
+		});
+		let wireEffort: string | undefined;
+		const result = await streamSimple(model, createCodexTestContext(), {
+			apiKey: createCodexTestToken(),
+			reasoning,
+			disableReasoning: disabled,
+			fetch: async (_input, init) => {
+				const body = JSON.parse(decodeCodexRequestBody(init?.body)) as { reasoning?: { effort: string } };
+				wireEffort = body.reasoning?.effort;
+				return new Response(createCompletedCodexSse("Hello"), { headers: { "content-type": "text/event-stream" } });
+			},
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(wireEffort).toBe(expected);
+	});
+
+	it("rejects persistent before contacting a Codex model that does not offer it", () => {
+		const fetchMock = vi.fn(async () => new Response());
+		expect(() =>
+			streamSimple(createCodexTestModel(), createCodexTestContext(), {
+				apiKey: createCodexTestToken(),
+				reasoning: Effort.Persistent,
+				fetch: fetchMock,
+			}),
+		).toThrow(/persistent is not supported/);
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	async function runCodexSseEvents(events: unknown[]) {

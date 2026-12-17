@@ -3097,6 +3097,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "set_thinking_level": {
+				if (
+					command.level === ThinkingLevel.Persistent &&
+					!session.getAvailableThinkingLevels().includes(ThinkingLevel.Persistent)
+				) {
+					return error(id, "set_thinking_level", "Persistent thinking is not supported by the current model");
+				}
 				session.setThinkingLevel(command.level);
 				return success(id, "set_thinking_level");
 			}

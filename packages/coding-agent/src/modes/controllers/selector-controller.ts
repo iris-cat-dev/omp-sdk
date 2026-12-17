@@ -710,7 +710,13 @@ export class SelectorController {
 		}
 		if (id !== cfgDefaultThinkingLevel.id || typeof value !== "string") return;
 		const level = parseConfiguredThinkingLevel(value);
-		if (level === undefined || level === this.ctx.session.configuredThinkingLevel()) return;
+		if (
+			level === undefined ||
+			level === ThinkingLevel.Persistent ||
+			level === this.ctx.session.configuredThinkingLevel()
+		) {
+			return;
+		}
 		this.ctx.session.setThinkingLevel(level);
 	}
 
@@ -1082,7 +1088,7 @@ export class SelectorController {
 										);
 										if (defaultLevel === AUTO_THINKING) {
 											isAutoFromDefault = true;
-										} else if (defaultLevel) {
+										} else if (defaultLevel && defaultLevel !== ThinkingLevel.Persistent) {
 											concreteThinking = defaultLevel;
 										}
 									}

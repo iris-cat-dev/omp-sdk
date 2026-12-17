@@ -3,7 +3,7 @@ import type { ModelWebSocket } from "../utils/model-websocket";
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { scheduler } from "node:timers/promises";
 import { type } from "@oh-my-pi/omptype";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { minimumSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import {
 	applyCodexResidencyHeader,
@@ -116,6 +116,7 @@ import { getOpenAICodexWebSocketEnvValue } from "./openai-codex-transport";
 import {
 	createCodexProviderSessionState,
 	getCodexProviderSessionState,
+	peekCodexProviderSessionState,
 	resetCodexWebSocketAppendState,
 } from "./openai-codex-state";
 export { setCodexAttestationProvider } from "./openai-codex-attestation";
@@ -174,7 +175,7 @@ import {
 import { normalizeToolCallId, redactSensitiveInObject, transformMessages } from "./transform-messages";
 
 export interface OpenAICodexResponsesOptions extends StreamOptions {
-	reasoning?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoning?: CodexRequestOptions["reasoningEffort"];
 	/**
 	 * Run with the least reasoning the model allows; takes precedence over
 	 * `reasoning`. Sends the `none` tier where the catalog's disable mode is
@@ -194,8 +195,6 @@ export interface OpenAICodexResponsesOptions extends StreamOptions {
 	 * default to full Responses unless `PI_CODEX_RESPONSES_LITE` opts in.
 	 */
 	responsesLite?: boolean;
-	/** Reissue a turn with its effort history without modifying the live timeline. */
-	forkEffortControls?: boolean;
 	/**
 	 * Additional fields embedded in the canonical
 	 * `client_metadata["x-codex-turn-metadata"]` JSON blob. Reserved identity
@@ -1540,7 +1539,7 @@ function codexReasoningControls(
 	if (options?.forceReasoningOff) return { reasoningOff: true };
 	if (!options?.disableReasoning) return { reasoningEffort: options?.reasoning };
 	if (model.reasoning && model.compat.reasoningDisableMode === "none-effort") return { reasoningOff: true };
-	return { reasoningEffort: getSupportedEfforts(model)[0] };
+	return { reasoningEffort: minimumSupportedEffort(model) };
 }
 
 /** Serialize normal Codex turns and V2 compaction with the same cacheable prefix. */
@@ -1624,6 +1623,9 @@ function applyCodexStableEffort(
 		sessionId,
 		normalizeOpenAIPromptCacheKey(options?.parentSessionId),
 		options?.forkEffortControls,
+		options?.parentProviderSessionState
+			? peekCodexProviderSessionState(options.parentProviderSessionState)?.effortControls
+			: providerState.effortControls,
 	);
 	const lowest = options?.minimizeEffort ? lowestCodexWireEffort(model) : undefined;
 	body.reasoning = {

@@ -20,6 +20,7 @@ import {
 	type OneshotRetryOptions,
 	type ProviderSessionState,
 	type SimpleStreamOptions,
+	standardEffort,
 	type Tool,
 	type Usage,
 	withAuth,
@@ -628,33 +629,6 @@ function formatAdditionalContext(context: string[] | undefined): string {
 }
 
 /**
- * Maps the non-special `ThinkingLevel` values to their `Effort` counterparts.
- * Exhaustive over the union; throws for `Off`/`Inherit` to surface logic
- * errors in callers that forgot to filter those out. Never use a TS cast for
- * this — `ThinkingLevel` is a string-union over distinct concepts (Off /
- * Inherit are not Efforts), and a cast hides the contract.
- */
-function effortFromThinkingLevel(level: ThinkingLevel): Effort {
-	switch (level) {
-		case ThinkingLevel.Minimal:
-			return Effort.Minimal;
-		case ThinkingLevel.Low:
-			return Effort.Low;
-		case ThinkingLevel.Medium:
-			return Effort.Medium;
-		case ThinkingLevel.High:
-			return Effort.High;
-		case ThinkingLevel.XHigh:
-			return Effort.XHigh;
-		case ThinkingLevel.Max:
-			return Effort.Max;
-		case ThinkingLevel.Off:
-		case ThinkingLevel.Inherit:
-			throw new Error(`effortFromThinkingLevel: ${level} must be handled by caller`);
-	}
-}
-
-/**
  * Resolves the reasoning effort to send on a compaction LLM call.
  *
  * - Explicit `Off` → `undefined` (omit reasoning entirely; the user said no thinking).
@@ -671,8 +645,7 @@ function effortFromThinkingLevel(level: ThinkingLevel): Effort {
  */
 function resolveCompactionEffort(model: Model, level: ThinkingLevel | undefined): Effort | undefined {
 	if (level === ThinkingLevel.Off) return undefined;
-	const requested: Effort =
-		level === undefined || level === ThinkingLevel.Inherit ? Effort.High : effortFromThinkingLevel(level);
+	const requested = level === undefined || level === ThinkingLevel.Inherit ? Effort.High : level;
 	return clampThinkingLevelForModel(model, requested);
 }
 
@@ -748,6 +721,8 @@ export interface SummaryOptions {
 	 * `resolveCompactionEffort` for the conversion contract.
 	 */
 	thinkingLevel?: ThinkingLevel;
+	/** Native compaction reissues the live turn with its actual effort when the route matches. */
+	liveEffort?: { effort: Effort | undefined; forceReasoningOff: boolean };
 	/** Session routing key for remote compaction transports with sticky provider sessions. */
 	sessionId?: string;
 	/** Prompt-cache key for conventional summary requests, gated against the summarizing model. */
@@ -1628,7 +1603,7 @@ function openAiCompatSupportsImageDetailOriginal(model: Model): boolean {
 function buildResponsesCompactionTurnBody(
 	model: Model<"openai-responses" | "azure-openai-responses" | "openai-codex-responses">,
 	context: Context,
-	options?: OpenAIResponsesOptions,
+	options?: OpenAIResponsesOptions & { reasoning?: Exclude<OpenAIResponsesOptions["reasoning"], "persistent"> },
 	providerSessionState?: Map<string, ProviderSessionState>,
 ): OpenAICodexCompactionBody {
 	const api = compactionV2Api(model);
@@ -1739,6 +1714,7 @@ export async function compact(
 		// silently falls back to Effort.High — the same defect e07b47ee4 fixed
 		// at the call sites, leaked back in here. See resolveCompactionEffort.
 		thinkingLevel: options?.thinkingLevel,
+		liveEffort: options?.liveEffort,
 		sessionId: options?.sessionId,
 		promptCacheKey: options?.promptCacheKey,
 		remotePromptCacheKey:
@@ -1906,8 +1882,10 @@ export async function compact(
 				),
 			);
 			const retainedUserItems: unknown[] = [...(previousReplacementHistory ?? [])];
-			const turnOptions: OpenAIResponsesOptions = {
-				reasoning: resolveCompactionEffort(model, summaryOptions.thinkingLevel),
+			const effort = summaryOptions.liveEffort
+				? summaryOptions.liveEffort.effort
+				: resolveCompactionEffort(model, summaryOptions.thinkingLevel);
+			const turnOptions = {
 				sessionId: summaryOptions.sessionId,
 				promptCacheKey: summaryOptions.remotePromptCacheKey,
 				textVerbosity: summaryOptions.textVerbosity,
@@ -1930,7 +1908,9 @@ export async function compact(
 					context,
 					{
 						...turnOptions,
-						forceReasoningOff: summaryOptions.thinkingLevel === ThinkingLevel.Off,
+						reasoning: effort,
+						forceReasoningOff:
+							summaryOptions.thinkingLevel === ThinkingLevel.Off || summaryOptions.liveEffort?.forceReasoningOff,
 						responsesLite,
 						providerSessionState: summaryOptions.providerSessionState,
 						codexCompaction: createOpenAICodexCompactionRequestContext({
@@ -1954,10 +1934,10 @@ export async function compact(
 			const turnBody = buildResponsesCompactionTurnBody(
 				model,
 				context,
-				turnOptions,
+				{ ...turnOptions, reasoning: standardEffort(effort) },
 				summaryOptions.providerSessionState,
 			);
-			if (summaryOptions.thinkingLevel === ThinkingLevel.Off) {
+			if (summaryOptions.thinkingLevel === ThinkingLevel.Off || summaryOptions.liveEffort?.forceReasoningOff) {
 				// V2 does not retry a lower supported effort when "none" is rejected.
 				delete turnBody.reasoning;
 				delete turnBody.include;

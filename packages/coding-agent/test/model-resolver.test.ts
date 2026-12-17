@@ -1034,6 +1034,29 @@ describe("role priorities and chains", () => {
 });
 
 describe("resolveModelRoleValue", () => {
+	test("only resolves an explicit :persistent suffix for a model that offers it", async () => {
+		const astra = getBundledModel("openai-codex", "gpt-6.3-astra");
+		const sonnet = getBundledModel("anthropic", "claude-sonnet-4-5");
+		if (!astra || !sonnet) throw new Error("Expected bundled Astra and Sonnet models");
+		const available = [astra, sonnet];
+		const capable = `${astra.provider}/${astra.id}:persistent`;
+		const unsupported = `${sonnet.provider}/${sonnet.id}:persistent`;
+		expect(resolveModelRoleValue(capable, available)).toMatchObject({
+			thinkingLevel: Effort.Persistent,
+			explicitThinkingLevel: true,
+		});
+		expect(resolveModelRoleValue(unsupported, available)).toMatchObject({
+			model: sonnet,
+			thinkingLevel: undefined,
+			explicitThinkingLevel: true,
+		});
+		const registry = { getAll: () => available, getAvailable: () => available };
+		expect(resolveCliModel({ cliModel: capable, modelRegistry: registry }).thinkingLevel).toBe(Effort.Persistent);
+		expect(resolveCliModel({ cliModel: unsupported, modelRegistry: registry }).thinkingLevel).toBeUndefined();
+		const scope = await resolveModelScope([capable, unsupported], registry);
+		expect(scope.map(entry => entry.thinkingLevel)).toEqual([Effort.Persistent, undefined]);
+	});
+
 	test("resolves @role:<thinking> by expanding role alias before parsing thinking", () => {
 		const settings = Settings.isolated({ modelRoles: { smol: "openrouter/qwen/qwen3-coder:exacto" } });
 
@@ -2272,6 +2295,18 @@ describe("parseModelString", () => {
 				isLiteralModelId: (provider, id) => provider === "nanogpt" && id === "coding-router:max",
 			});
 			expect(result).toEqual({ provider: "nanogpt", id: "coding-router:max" });
+		});
+
+		test("keeps a literal :persistent id ahead of the opt-in suffix", () => {
+			const selector = "openai-codex/gpt-6.3-astra:persistent";
+			expect(parseModelString(selector, { allowPersistentSuffix: true })).toEqual({
+				provider: "openai-codex",
+				id: "gpt-6.3-astra",
+				thinkingLevel: Effort.Persistent,
+			});
+			expect(
+				parseModelString(selector, { allowPersistentSuffix: true, isLiteralModelId: () => true }),
+			).toEqual({ provider: "openai-codex", id: "gpt-6.3-astra:persistent" });
 		});
 
 		test("leaves :max attached to the model id unless the caller opts in via allowMaxSuffix", () => {

@@ -767,9 +767,15 @@ function mergeDynamicModel<TApi extends Api>(
 	return buildModel({
 		...existingModel,
 		...dynamicModel,
-		// Codex's account roster owns service tiers. JSON drops an omitted list,
-		// so explicitly replace any bundled list during both live and cache merges.
-		...(dynamicModel.api === "openai-codex-responses" ? { serviceTiers: dynamicModel.serviceTiers } : {}),
+		// The current Codex roster owns opt-in capability, timing, and service tiers.
+		// Omission defers to policy rather than inheriting a previous roster's evidence.
+		...(dynamicModel.api === "openai-codex-responses"
+			? {
+					serviceTiers: dynamicModel.serviceTiers,
+					supportsPersistentThinking: dynamicModel.supportsPersistentThinking,
+					persistentTurnBudget: dynamicModel.persistentTurnBudget,
+				}
+			: {}),
 		name:
 			authority.staticNames?.get(dynamicModel.id) ??
 			preferDiscoveryName(dynamicModel.name, existingModel.name, dynamicModel.id),

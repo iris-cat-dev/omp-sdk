@@ -2025,7 +2025,8 @@ export class SessionAdvisors {
 	 * advisor always matches what a fresh build would give it.
 	 */
 	#autoAdvisorThinkingLevel(): ThinkingLevel {
-		return this.#host.agent.state.thinkingLevel ?? ThinkingLevel.Medium;
+		const primary = this.#host.agent.state.thinkingLevel;
+		return primary !== undefined && primary !== ThinkingLevel.Persistent ? primary : ThinkingLevel.Medium;
 	}
 
 	/**
@@ -2264,7 +2265,8 @@ export class SessionAdvisors {
 				const requestedThinkingLevel =
 					selector.thinkingLevel === AUTO_THINKING
 						? automaticThinkingLevel(candidate, this.#autoAdvisorThinkingLevel())
-						: (selector.thinkingLevel ?? originalThinkingLevel);
+						: (selector.thinkingLevel ??
+							(originalThinkingLevel === ThinkingLevel.Persistent ? undefined : originalThinkingLevel));
 				const nextThinkingLevel = this.#setAdvisorModel(advisor, candidate, requestedThinkingLevel);
 				if (advisor.retryFallback) {
 					advisor.retryFallback.lastAppliedThinkingLevel = nextThinkingLevel;

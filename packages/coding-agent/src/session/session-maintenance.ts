@@ -8,7 +8,7 @@ import {
 	type MessageCountOptions,
 	resolveTelemetry,
 	type StreamFn,
-	type ThinkingLevel,
+	ThinkingLevel,
 	Tokenizer,
 } from "@oh-my-pi/pi-agent-core";
 import {
@@ -444,6 +444,7 @@ export interface SessionMaintenanceHost {
 	obfuscatePreparationForProvider(preparation: CompactionPreparation): CompactionPreparation;
 	/** Gated cache identity: the agent's explicit key, else the Task family key when `model` opts in. */
 	getPromptCacheKeyForModel(model: CatalogPolicyInputs | undefined): string | undefined;
+	liveCompactionEffort(model: Model): SummaryOptions["liveEffort"];
 	closeCodexProviderSessionsForHistoryRewrite(): void;
 	resetCodexProviderAfterCompaction(compaction: CodexCompactionContext): void;
 	resetPlanReference(): void;
@@ -558,6 +559,11 @@ export class SessionMaintenance {
 
 	get #model(): Model | undefined {
 		return this.#host.model();
+	}
+
+	#summaryThinkingLevel(model: Model): ThinkingLevel | undefined {
+		const level = this.#host.thinkingLevel();
+		return level === ThinkingLevel.Persistent && !modelsAreEqual(this.#model, model) ? undefined : level;
 	}
 
 	/** Compaction policy in force for the active model (its `compaction.modelThresholds` entry applied). */
@@ -3800,7 +3806,8 @@ export class SessionMaintenance {
 						// the manual `/compact` path. Clamped per-model inside compact()
 						// via resolveCompactionEffort so unsupported-effort models
 						// (xai-oauth/grok-build) don't trip requireSupportedEffort.
-						thinkingLevel: this.#host.thinkingLevel(),
+						thinkingLevel: this.#summaryThinkingLevel(candidate),
+						liveEffort: this.#host.liveCompactionEffort(candidate),
 						tools: this.#host.agent.state.tools,
 						sessionId: this.#host.sessionId(),
 						// Explicit cache keys only (never a sessionId fallback): V2
@@ -5726,7 +5733,8 @@ export class SessionMaintenance {
 									// auto-compaction path — the most-fired compaction
 									// site. Clamped per-model inside compact() via
 									// resolveCompactionEffort.
-									thinkingLevel: this.#host.thinkingLevel(),
+									thinkingLevel: this.#summaryThinkingLevel(candidate),
+									liveEffort: this.#host.liveCompactionEffort(candidate),
 									tools: this.#host.agent.state.tools,
 									sessionId: this.#host.sessionId(),
 									// Same key split as the manual callsite in

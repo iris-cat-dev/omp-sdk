@@ -5,19 +5,21 @@ import { AUTO_THINKING, type ConfiguredThinkingLevel, parseThinkingLevel } from 
 export interface ThinkingSuffixOptions {
 	allowMaxSuffix?: boolean;
 	allowAutoAlias?: boolean;
+	allowPersistentSuffix?: boolean;
 }
 
 /** Selector parsing options with authoritative literal-model lookup. */
 export interface ModelStringParseOptions extends ThinkingSuffixOptions {
 	isLiteralModelId?: (provider: string, id: string) => boolean;
 }
-// Suffix recognition for the model-pattern parser: `:max` is a real thinking
-// level and `:auto` maps to the auto sentinel. Both are gated behind flags
-// (and the literal-id / exact-match guards on the callers) because real model
-// ids end in `:max` (e.g. `glm-4.7:max`) — an ungated split would silently
-// reinterpret them as a thinking suffix.
+// Guard ambiguous selectors so a real model id such as `glm-4.7:max` wins
+// over a trailing thinking suffix when the caller can look it up.
 /** Recognize all configured effort selectors after literal-id matching. */
-export const MAX_THINKING_SUFFIX_OPTIONS: ThinkingSuffixOptions = { allowMaxSuffix: true, allowAutoAlias: true };
+export const MAX_THINKING_SUFFIX_OPTIONS: ThinkingSuffixOptions = {
+	allowMaxSuffix: true,
+	allowAutoAlias: true,
+	allowPersistentSuffix: true,
+};
 
 /** Parse a suffix while preserving selectors not explicitly enabled. */
 export function parseThinkingSuffix(
@@ -26,6 +28,7 @@ export function parseThinkingSuffix(
 ): ConfiguredThinkingLevel | undefined {
 	const level = parseThinkingLevel(value);
 	if (level === ThinkingLevel.Max) return options?.allowMaxSuffix === true ? level : undefined;
+	if (level === ThinkingLevel.Persistent) return options?.allowPersistentSuffix === true ? level : undefined;
 	if (level !== undefined) return level;
 	if (options?.allowAutoAlias === true && value === AUTO_THINKING) return AUTO_THINKING;
 	return undefined;
@@ -34,10 +37,9 @@ export function parseThinkingSuffix(
 /**
  * Split a trailing `:<level>` thinking selector off a model pattern.
  *
- * `level` is set when the suffix parses as a concrete thinking level (or, when
- * the caller opts in via `allowMaxSuffix`/`allowAutoAlias`, the guarded `:max`
- * level / `:auto` sentinel); `base` then has the suffix stripped. Otherwise
- * `base` is the input.
+ * `level` is set when the suffix parses as a concrete thinking level or as
+ * one of the selectors explicitly enabled by `options`. Otherwise `base`
+ * is the input.
  * `minColonIndex` requires the colon to appear strictly after that index —
  * role-alias callers pass the matched alias prefix length.
  */
@@ -67,13 +69,12 @@ export function parseModelString(
 	// Strip strict thinking level suffixes first (e.g. "claude-sonnet-4-6:high" -> id "claude-sonnet-4-6", thinkingLevel "high").
 	const strict = splitThinkingSuffix(id);
 	if (strict.level) return { provider, id: strict.base, thinkingLevel: strict.level };
-	// `max` is a real thinking level, but real model IDs can also end in
-	// `:max`. Context-aware callers pass a literal lookup so those models win.
-	const maxAlias = splitThinkingSuffix(id, -1, options);
-	if (maxAlias.level) {
+	// Guard ambiguous opt-in suffixes with the caller's literal-model lookup.
+	const guarded = splitThinkingSuffix(id, -1, options);
+	if (guarded.level) {
 		return options?.isLiteralModelId?.(provider, id) === true
 			? { provider, id }
-			: { provider, id: maxAlias.base, thinkingLevel: maxAlias.level };
+			: { provider, id: guarded.base, thinkingLevel: guarded.level };
 	}
 	return { provider, id };
 }

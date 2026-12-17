@@ -61,6 +61,7 @@ import {
 	selectListPicker,
 } from "../native/picker";
 import { getThinkingLevelMetadata, parseThinkingLevel } from "../thinking";
+import { thinkingLevelToken } from "../theme/theme-class";
 
 export const ADVISOR_REVIEW_MODES = ["turn", "agent-end"] as const;
 export const ADVISOR_SYNC_BACKLOG_MODES = ["off", "1", "3", "5", "strict"] as const;
@@ -1489,7 +1490,7 @@ export class AdvisorConfigOverlayComponent implements Component {
 				decorate: item => {
 					if (!item.value) return { label: "Model default", detail: "No level; the provider decides." };
 					const level = parseThinkingLevel(item.value);
-					const dot = `thinking${item.value.charAt(0).toUpperCase()}${item.value.slice(1)}`;
+					const dot = thinkingLevelToken(level ?? "");
 					return {
 						detail: level ? getThinkingLevelMetadata(level).description : undefined,
 						chips: [{ text: "", dot }],

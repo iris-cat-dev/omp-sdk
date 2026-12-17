@@ -15,7 +15,7 @@
  * cascade thinking axes drive the ladder/mode/wire facts, and identity-generic
  * fallbacks cover unmatched targets.
  */
-import { Effort, THINKING_EFFORTS } from "../effort";
+import { Effort, STANDARD_EFFORTS, THINKING_EFFORTS } from "../effort";
 import { hostMatchesUrl, modelMatchesHost } from "../hosts";
 import { withoutUnverifiedThinking } from "../model-thinking";
 import type {
@@ -236,7 +236,7 @@ function effortNumberRecord(value: unknown): Partial<Record<Effort, number>> | u
 	for (const key in value) {
 		const effort = effortValue(key);
 		const mapped: unknown = Reflect.get(value, key);
-		if (effort === undefined || typeof mapped !== "number") continue;
+		if (effort === undefined || effort === Effort.Persistent || typeof mapped !== "number") continue;
 		out[effort] = mapped;
 		any = true;
 	}
@@ -1148,7 +1148,7 @@ function readRuleThinking(axes: ResolvedAxes): RuleThinking {
 	const efforts = effortList(raw.efforts);
 	if (efforts !== undefined) out.efforts = efforts;
 	const defaultLevel = effortValue(raw.defaultLevel);
-	if (defaultLevel !== undefined) out.defaultLevel = defaultLevel;
+	if (defaultLevel !== undefined && defaultLevel !== Effort.Persistent) out.defaultLevel = defaultLevel;
 	const effortMap = effortRecord(raw.effortMap);
 	if (effortMap !== undefined) out.effortMap = effortMap;
 	const effortBudgets = effortNumberRecord(raw.effortBudgets);
@@ -1218,7 +1218,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 	}
 	if (omitsWireReasoningEffort(spec.api, compat)) return undefined;
 	if (explicitThinking !== undefined) {
-		return fillExplicitThinking(spec, facts, compat, explicitThinking, rule);
+		return resolvePersistentThinking(spec, rule, fillExplicitThinking(spec, facts, compat, explicitThinking, rule));
 	}
 	if (compat !== undefined && "trustExplicitThinkingOnly" in compat && compat.trustExplicitThinkingOnly === true) {
 		return undefined;
@@ -1236,7 +1236,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 	if (unverified) {
 		// Off-by-default opt-in: no default level, mandatory effort, or wire off-switch.
 		config.unverified = true;
-		return config;
+		return resolvePersistentThinking(spec, rule, config);
 	}
 	if (rule.defaultLevel !== undefined) config.defaultLevel = rule.defaultLevel;
 	if (rule.effortBudgets !== undefined) config.effortBudgets = rule.effortBudgets;
@@ -1247,8 +1247,44 @@ function resolveThinkingPolicy<TApi extends Api>(
 		rule.requiresEffort ?? (impliesMandatoryReasoning(facts, spec.id) || isQwenTemplateReasoningEffortCompat(compat));
 	if (requiresEffort) config.requiresEffort = true;
 	if (rule.suppressWhenOff) config.suppressWhenOff = true;
-	return config;
+	return resolvePersistentThinking(spec, rule, config);
 }
+
+/** Apply explicit Codex list evidence without changing the ordinary ladder. */
+function resolvePersistentThinking(
+	spec: ModelSpec<Api>,
+	rule: RuleThinking,
+	thinking: ThinkingConfig,
+): ThinkingConfig | undefined {
+	const offered = thinking.efforts.includes(Effort.Persistent);
+	const mapped = thinking.effortMap?.[Effort.Persistent];
+	const canOffer =
+		!thinking.unverified &&
+		spec.api === "openai-codex-responses" &&
+		rule.effortMap?.[Effort.Persistent] === "disabled" &&
+		spec.supportsPersistentThinking !== false &&
+		(offered || spec.supportsPersistentThinking === true || rule.efforts?.includes(Effort.Persistent) === true);
+	const validDefault = thinking.defaultLevel !== Effort.Persistent;
+	if (!offered && mapped === undefined && validDefault && !canOffer) return thinking;
+	const ordered = thinking.efforts.at(-1) === Effort.Persistent;
+	if (canOffer && ordered && mapped === "disabled" && validDefault) return thinking;
+	const { defaultLevel, effortMap, ...rest } = thinking;
+	const defaults = validDefault && defaultLevel !== undefined ? { defaultLevel } : undefined;
+	const efforts = offered && (!canOffer || !ordered)
+		? thinking.efforts.filter(effort => effort !== Effort.Persistent)
+		: thinking.efforts;
+	if (canOffer) {
+		return {
+			...rest,
+			...defaults,
+			efforts: ordered ? efforts : [...efforts, Effort.Persistent],
+			effortMap: { ...effortMap, persistent: "disabled" },
+		};
+	}
+	const filtered = effortMap && filterEffortMap(effortMap, STANDARD_EFFORTS);
+	return efforts.length === 0 ? undefined : { ...rest, ...defaults, efforts, ...(filtered && { effortMap: filtered }) };
+}
+
 /**
  * Displayable-thinking default: an api-conditioned lineage fact (Anthropic
  * wire dialects streaming adaptive Claude 4.7+ thinking) that KDL cannot

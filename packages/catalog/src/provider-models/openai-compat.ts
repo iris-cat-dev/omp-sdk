@@ -25,7 +25,7 @@ import {
 	type OpenAICompatibleModelRecord,
 	withOpenAICompatibleDiscoveryTimeout,
 } from "../discovery/openai-compatible";
-import { Effort, THINKING_EFFORTS } from "../effort";
+import { Effort, STANDARD_EFFORTS, type StandardEffort } from "../effort";
 import { FIREWORKS_FAST_SUFFIX, toFireworksPublicModelId } from "../fireworks-model-id";
 import { getBundledModelReferenceIndex } from "../identity/bundled";
 import { bareModelId } from "../identity/id";
@@ -263,7 +263,7 @@ async function fetchCatalogPayload(
 function publishedEffortLadder(model: ModelsDevModel): Effort[] | undefined {
 	const values = model.reasoning_options?.find(option => option?.type === "effort")?.values;
 	if (!Array.isArray(values)) return undefined;
-	const ladder = THINKING_EFFORTS.filter(effort => values.includes(effort));
+	const ladder = STANDARD_EFFORTS.filter(effort => values.includes(effort));
 	return ladder.length > 0 ? ladder : undefined;
 }
 
@@ -1854,7 +1854,7 @@ function mapCoralbricksModel(
 	let thinking = reasoning ? reference?.thinking : undefined;
 	let compat = reference?.compat;
 	if (reasoning && Array.isArray(wireEfforts)) {
-		const efforts = THINKING_EFFORTS.filter(effort => wireEfforts.includes(effort));
+		const efforts = STANDARD_EFFORTS.filter(effort => wireEfforts.includes(effort));
 		// `none` is the server's off default, not an Effort (nor `minimal`).
 		const defaultLevel = efforts.find(effort => effort === controls?.default_effort);
 		thinking =
@@ -3637,11 +3637,11 @@ function mapOpenRouterThinking(entry: OpenAICompatibleModelRecord): ThinkingConf
 	if (!isRecord(reasoning)) return undefined;
 	const supportedEfforts = reasoning.supported_efforts;
 	if (!Array.isArray(supportedEfforts)) return undefined;
-	const efforts = THINKING_EFFORTS.filter(effort => supportedEfforts.includes(effort));
+	const efforts = STANDARD_EFFORTS.filter(effort => supportedEfforts.includes(effort));
 	if (efforts.length === 0) return undefined;
 	const defaultLevel =
 		typeof reasoning.default_effort === "string"
-			? THINKING_EFFORTS.find(effort => effort === reasoning.default_effort)
+			? STANDARD_EFFORTS.find(effort => effort === reasoning.default_effort)
 			: undefined;
 	return {
 		mode: "effort",
@@ -4129,7 +4129,7 @@ function mapKimiThinking(entry: OpenAICompatibleModelRecord): ThinkingConfig | u
 	if (!isRecord(raw) || raw.support !== true) return undefined;
 	const validEfforts = raw.valid_efforts;
 	if (!Array.isArray(validEfforts)) return undefined;
-	const efforts = THINKING_EFFORTS.filter(effort => validEfforts.includes(effort));
+	const efforts = STANDARD_EFFORTS.filter(effort => validEfforts.includes(effort));
 	if (efforts.length === 0) return undefined;
 
 	const thinking: ThinkingConfig = { mode: "effort", efforts };
@@ -4137,7 +4137,7 @@ function mapKimiThinking(entry: OpenAICompatibleModelRecord): ThinkingConfig | u
 		thinking.requiresEffort = true;
 	}
 	if (typeof raw.default_effort === "string") {
-		const defaultLevel = THINKING_EFFORTS.find(effort => effort === raw.default_effort);
+		const defaultLevel = STANDARD_EFFORTS.find(effort => effort === raw.default_effort);
 		if (defaultLevel !== undefined && efforts.includes(defaultLevel)) {
 			thinking.defaultLevel = defaultLevel;
 		}
@@ -4499,7 +4499,7 @@ function toSyntheticStringList(value: unknown): readonly string[] {
  * leak any stale reference ladder past the wire vocabulary.
  */
 function resolveSyntheticThinking(wireEfforts: readonly string[]): ThinkingConfig | undefined {
-	const efforts = THINKING_EFFORTS.filter(effort => wireEfforts.includes(effort));
+	const efforts = STANDARD_EFFORTS.filter(effort => wireEfforts.includes(effort));
 	const wireHasNone = wireEfforts.includes(SYNTHETIC_WIRE_EFFORT_NONE);
 	if (efforts.length === 0) {
 		return wireHasNone
@@ -5476,7 +5476,7 @@ function mapStepfunThinking(entry: StepfunModelRecord): ThinkingConfig | undefin
 	const advertised = Array.isArray(entry.reasoning_effort_support_list)
 		? entry.reasoning_effort_support_list.filter((value): value is string => typeof value === "string")
 		: [];
-	const efforts = THINKING_EFFORTS.filter(effort => advertised.includes(effort));
+	const efforts = STANDARD_EFFORTS.filter(effort => advertised.includes(effort));
 	return efforts.length === 0 ? undefined : { mode: "effort", efforts };
 }
 
@@ -7489,7 +7489,7 @@ const MODELS_DEV_PROVIDER_DESCRIPTORS_BEDROCK: readonly ModelsDevProviderDescrip
 	},
 ];
 
-const CLINEPASS_REASONING_BUDGET_RATIOS: Readonly<Record<Effort, number>> = {
+const CLINEPASS_REASONING_BUDGET_RATIOS: Readonly<Record<StandardEffort, number>> = {
 	[Effort.Minimal]: 0.1,
 	[Effort.Low]: 0.2,
 	[Effort.Medium]: 0.5,
@@ -7501,7 +7501,7 @@ const CLINEPASS_REASONING_BUDGET_RATIOS: Readonly<Record<Effort, number>> = {
 function buildClinePassThinking(raw: ModelsDevModel, model: ModelSpec<Api>): ThinkingConfig | undefined {
 	const effortValues = raw.reasoning_options?.find(option => option.type === "effort")?.values;
 	if (effortValues) {
-		const efforts = THINKING_EFFORTS.filter(effort => effortValues.includes(effort));
+		const efforts = STANDARD_EFFORTS.filter(effort => effortValues.includes(effort));
 		return efforts.length > 0 ? { mode: "effort", efforts } : undefined;
 	}
 
@@ -7513,9 +7513,9 @@ function buildClinePassThinking(raw: ModelsDevModel, model: ModelSpec<Api>): Thi
 	const scale = Math.min(modelMaxTokens, maximum);
 	return {
 		mode: "budget",
-		efforts: THINKING_EFFORTS,
+		efforts: STANDARD_EFFORTS,
 		effortBudgets: Object.fromEntries(
-			THINKING_EFFORTS.map(effort => [
+			STANDARD_EFFORTS.map(effort => [
 				effort,
 				Math.min(Math.max(Math.floor(scale * CLINEPASS_REASONING_BUDGET_RATIOS[effort]), minimum), maximum),
 			]),
@@ -8037,7 +8037,7 @@ function charmHyperWireEfforts(reasoning: unknown): readonly string[] {
  * on the models that advertise both.
  */
 function resolveCharmHyperThinking(reasoning: unknown, wireEfforts: readonly string[]): ThinkingConfig | undefined {
-	const efforts = THINKING_EFFORTS.filter(effort => wireEfforts.includes(effort));
+	const efforts = STANDARD_EFFORTS.filter(effort => wireEfforts.includes(effort));
 	if (efforts.length === 0) return undefined;
 	const advertisedDefault = isRecord(reasoning) ? reasoning.default_effort_level : undefined;
 	const defaultLevel = efforts.find(effort => effort === advertisedDefault);

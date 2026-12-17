@@ -89,16 +89,18 @@ export function resolveOpenAIEffortControlState<TEffort extends string>(
 	keyOf: (sessionId: string) => string,
 	sessionId: string,
 	parentSessionId: string | undefined,
-	fork = false,
+	fork: boolean | undefined,
+	parentStates: Map<string, OpenAIEffortControlState<TEffort>> | undefined,
 ): OpenAIEffortControlState<TEffort> {
 	const sourceId = parentSessionId ?? sessionId;
-	if (sourceId === sessionId && !fork) return getOpenAIEffortControlState(states, keyOf(sessionId), sessionId);
-	const source = states.get(keyOf(sourceId));
+	const ownSession = parentSessionId === undefined || (sourceId === sessionId && parentStates === states);
+	if (ownSession && !fork) return getOpenAIEffortControlState(states, keyOf(sessionId), sessionId);
+	const source = (ownSession ? states : parentStates)?.get(keyOf(sourceId));
 	if (!source) return createOpenAIEffortControlState(sessionId);
 	return {
 		...source,
 		sessionId,
-		forked: fork,
+		forked: true,
 		transitions: source.transitions.map(transition => ({ ...transition })),
 	};
 }

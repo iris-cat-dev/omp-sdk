@@ -6,11 +6,11 @@
  * generator for bundled entries. Everything here reads baked fields only: no
  * id parsing, no host matching, no compat detection per request.
  */
-import { Effort, THINKING_EFFORTS } from "./effort";
+import { Effort, STANDARD_EFFORTS, type StandardEffort } from "./effort";
 import type { Api, Model, ModelSpec, ThinkingConfig } from "./types";
 
 /** Default positive Google thinking budgets, shared by request sizing and unknown-model probes. */
-export const GOOGLE_THINKING_BUDGETS: Readonly<Record<Effort, number>> = {
+export const GOOGLE_THINKING_BUDGETS: Readonly<Record<StandardEffort, number>> = {
 	minimal: 1024,
 	low: 4096,
 	medium: 8192,
@@ -37,6 +37,16 @@ export function getSupportedEfforts<TApi extends Api>(model: ApiModel<TApi>): re
 	return model.thinking?.efforts ?? [];
 }
 
+function isStandardEffort(effort: Effort): effort is StandardEffort {
+	return effort !== Effort.Persistent;
+}
+
+/** Ordered reasoning depths for automatic selection, excluding persistent. */
+export function getSupportedStandardEfforts<TApi extends Api>(model: ApiModel<TApi>): readonly StandardEffort[] {
+	const efforts = getSupportedEfforts(model);
+	return efforts.every(isStandardEffort) ? efforts : efforts.filter(isStandardEffort);
+}
+
 /**
  * Neutral view of a model whose thinking ladder is unverified: `reasoning: false`
  * and no ladder. Re-entering policy resolution starts from it (the ladder is
@@ -52,14 +62,14 @@ export function withoutUnverifiedThinking<T extends { reasoning: boolean; thinki
 /**
  * Clamps a requested thinking level against explicit model metadata.
  *
- * Non-reasoning models always resolve to `undefined`.
+ * Persistent is never inferred, aliased from a depth, or clamped to a depth.
  */
 export function clampThinkingLevelForModel<TApi extends Api>(
 	model: ApiModel<TApi> | undefined,
 	requested: Effort | undefined,
 ): Effort | undefined {
 	if (!model) {
-		return requested;
+		return requested === Effort.Persistent ? undefined : requested;
 	}
 	if (!model.reasoning || requested === undefined) {
 		return undefined;
@@ -69,27 +79,34 @@ export function clampThinkingLevelForModel<TApi extends Api>(
 	if (levels.includes(requested)) {
 		return requested;
 	}
+	if (requested === Effort.Persistent) return undefined;
 
 	const effortMap = model.thinking?.effortMap;
 	const aliased = effortMap?.[requested] as Effort | undefined;
-	if (aliased !== undefined && levels.includes(aliased) && (effortMap![aliased] ?? aliased) === aliased) {
+	if (
+		aliased !== undefined &&
+		aliased !== Effort.Persistent &&
+		levels.includes(aliased) &&
+		(effortMap![aliased] ?? aliased) === aliased
+	) {
 		return aliased;
 	}
 
-	const requestedIndex = THINKING_EFFORTS.indexOf(requested);
+	const requestedIndex = STANDARD_EFFORTS.indexOf(requested);
 	if (requestedIndex === -1) {
 		return undefined;
 	}
 
 	let clamped: Effort | undefined;
 	for (const effort of levels) {
-		if (THINKING_EFFORTS.indexOf(effort) > requestedIndex) {
+		if (effort === Effort.Persistent) continue;
+		if (STANDARD_EFFORTS.indexOf(effort) > requestedIndex) {
 			break;
 		}
 		clamped = effort;
 	}
 
-	return clamped ?? levels[0];
+	return clamped ?? minimumSupportedEffort(model);
 }
 
 export function requireSupportedEffort<TApi extends Api>(model: ApiModel<TApi>, effort: Effort): Effort {
@@ -134,6 +151,8 @@ export function mapEffortToGoogleThinkingLevel<TApi extends Api>(
 			return "HIGH";
 		case Effort.XHigh:
 			return "xhigh";
+		case Effort.Persistent:
+			throw new Error("Google thinking levels do not support persistent mode");
 	}
 }
 
@@ -152,6 +171,7 @@ export function mapEffortToAnthropicAdaptiveEffort<TApi extends Api>(
 	model: ApiModel<TApi>,
 	effort: Effort,
 ): "low" | "medium" | "high" | "xhigh" | "max" | "adaptive" {
+	if (effort === Effort.Persistent) throw new Error("Anthropic thinking does not support persistent mode");
 	const supported = requireSupportedEffort(model, effort);
 	const mapped = model.thinking?.effortMap?.[supported] ?? supported;
 	if (mapped === Effort.Minimal) return "low";
@@ -165,20 +185,24 @@ export function mapEffortToAnthropicAdaptiveEffort<TApi extends Api>(
  * `requestModelId ?? id`.
  */
 export function resolveWireModelId<TApi extends Api>(model: ApiModel<TApi>, effort: Effort | undefined): string {
-	return model.thinking?.effortRouting?.[effort ?? "off"] ?? model.requestModelId ?? model.id;
+	return (
+		(effort === Effort.Persistent ? undefined : model.thinking?.effortRouting?.[effort ?? "off"]) ??
+		model.requestModelId ??
+		model.id
+	);
 }
 
 /**
  * Lowest supported effort in canonical order — the clamp target for
  * thinking-off requests on `thinking.requiresEffort` models.
  */
-export function minimumSupportedEffort<TApi extends Api>(model: ApiModel<TApi>): Effort | undefined {
+export function minimumSupportedEffort<TApi extends Api>(model: ApiModel<TApi>): StandardEffort | undefined {
 	const efforts = model.thinking?.efforts;
 	if (!efforts || efforts.length === 0) return undefined;
-	for (const effort of THINKING_EFFORTS) {
+	for (const effort of STANDARD_EFFORTS) {
 		if (efforts.includes(effort)) return effort;
 	}
-	return efforts[0];
+	return undefined;
 }
 
 /**
@@ -191,12 +215,12 @@ export function minimumSupportedEffort<TApi extends Api>(model: ApiModel<TApi>):
  * the default id — families whose default already is the minimum, or that
  * expose no routing, are unaffected.
  */
-export function defaultSupportedEffort<TApi extends Api>(model: ApiModel<TApi>): Effort | undefined {
+export function defaultSupportedEffort<TApi extends Api>(model: ApiModel<TApi>): StandardEffort | undefined {
 	const routing = model.thinking?.effortRouting;
 	const defaultWireId = model.requestModelId;
 	if (routing !== undefined && defaultWireId !== undefined) {
 		const efforts = model.thinking?.efforts;
-		for (const effort of THINKING_EFFORTS) {
+		for (const effort of STANDARD_EFFORTS) {
 			if (efforts?.includes(effort) && routing[effort] === defaultWireId) return effort;
 		}
 	}

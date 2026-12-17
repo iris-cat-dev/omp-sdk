@@ -172,7 +172,7 @@ import {
 	toBinary,
 	toJson,
 } from "@oh-my-pi/pi-catalog/discovery/protobuf";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import {
 	$env,
@@ -7294,7 +7294,7 @@ function resolveCursorMaxMode(model: Model<"cursor-agent">, wireModelId: string)
 	}
 	let routesOwnId = routing.off === model.id;
 	let hasInferredMaxRoute = typeof routing.off === "string" && isCursorMaxModeWireId(routing.off);
-	for (const effort of THINKING_EFFORTS) {
+	for (const effort of STANDARD_EFFORTS) {
 		const target = routing[effort];
 		if (target === model.id) routesOwnId = true;
 		if (typeof target === "string" && isCursorMaxModeWireId(target)) hasInferredMaxRoute = true;
@@ -7367,7 +7367,7 @@ function resolveCursorWireModel(
 		if (effort === "off") {
 			return { modelId: base, modelDetailsId: wireModelId, parameters: [], maxMode, discoveredRoute: false };
 		}
-		if ((THINKING_EFFORTS as readonly string[]).includes(effort)) {
+		if ((STANDARD_EFFORTS as readonly string[]).includes(effort)) {
 			return {
 				modelId: base,
 				modelDetailsId: wireModelId,

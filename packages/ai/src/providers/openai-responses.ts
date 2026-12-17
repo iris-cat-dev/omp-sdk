@@ -1,5 +1,6 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
+import { minimumSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import {
 	$flag,
 	cloneJsonTree,
@@ -129,10 +130,8 @@ import {
 
 // OpenAI Responses-specific options
 export interface OpenAIResponsesOptions extends StreamOptions {
-	reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoning?: `${Effort}`;
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
-	/** Reissue a turn with its effort history without modifying the live timeline. */
-	forkEffortControls?: boolean;
 	serviceTier?: ServiceTier;
 	textVerbosity?: "low" | "medium" | "high";
 	toolChoice?: ToolChoice;
@@ -510,11 +509,20 @@ export function getOpenAIResponsesProviderSessionState(
 ): OpenAIResponsesProviderSessionState | undefined {
 	if (!providerSessionState) return undefined;
 	const key = `${OPENAI_RESPONSES_PROVIDER_SESSION_STATE_PREFIX}${model.provider}`;
-	const existing = providerSessionState.get(key) as OpenAIResponsesProviderSessionState | undefined;
+	const existing = peekOpenAIResponsesProviderSessionState(model, providerSessionState);
 	if (existing) return existing;
 	const created = createOpenAIResponsesProviderSessionState(model);
 	providerSessionState.set(key, created);
 	return created;
+}
+
+function peekOpenAIResponsesProviderSessionState(
+	model: Model<"openai-responses">,
+	states: Map<string, ProviderSessionState>,
+): OpenAIResponsesProviderSessionState | undefined {
+	return states.get(`${OPENAI_RESPONSES_PROVIDER_SESSION_STATE_PREFIX}${model.provider}`) as
+		| OpenAIResponsesProviderSessionState
+		| undefined;
 }
 
 function isOpenAIResponsesStatefulEnabled(
@@ -1659,6 +1667,9 @@ function applyResponsesStableEffort(
 		sessionId,
 		normalizeOpenAIPromptCacheKey(options?.parentSessionId),
 		options?.forkEffortControls,
+		options?.parentProviderSessionState
+			? peekOpenAIResponsesProviderSessionState(model, options.parentProviderSessionState)?.effortControls
+			: providerSessionState.effortControls,
 	);
 	params.reasoning = {
 		...reasoning,
@@ -1671,7 +1682,7 @@ function minimizedResponsesEffort(
 	model: Model<"openai-responses">,
 	options: OpenAIResponsesOptions | undefined,
 ): ResponsesStableEffort | undefined {
-	const lowest = options?.minimizeEffort ? model.thinking?.efforts[0] : undefined;
+	const lowest = options?.minimizeEffort ? minimumSupportedEffort(model) : undefined;
 	if (lowest === undefined) return undefined;
 	const wire = mapResponsesEffort(model, lowest);
 	return isResponsesStableEffort(wire) ? wire : undefined;

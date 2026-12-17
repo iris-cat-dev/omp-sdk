@@ -1,4 +1,4 @@
-/** User-facing thinking levels, ordered least to most intensive. */
+/** User-facing reasoning depths and the explicit opt-in persistent mode. */
 export const enum Effort {
 	Minimal = "minimal",
 	Low = "low",
@@ -6,9 +6,13 @@ export const enum Effort {
 	High = "high",
 	XHigh = "xhigh",
 	Max = "max",
+	Persistent = "persistent",
 }
 
-export const THINKING_EFFORTS: readonly Effort[] = [
+/** Reasoning depths usable in budgets, routing, and automatic selection. */
+export type StandardEffort = Exclude<Effort, Effort.Persistent>;
+
+export const STANDARD_EFFORTS: readonly StandardEffort[] = [
 	Effort.Minimal,
 	Effort.Low,
 	Effort.Medium,
@@ -16,3 +20,6 @@ export const THINKING_EFFORTS: readonly Effort[] = [
 	Effort.XHigh,
 	Effort.Max,
 ];
+
+/** All explicit selectors in display order; persistent is not a reasoning depth. */
+export const THINKING_EFFORTS: readonly Effort[] = [...STANDARD_EFFORTS, Effort.Persistent];

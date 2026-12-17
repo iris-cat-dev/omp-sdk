@@ -45,7 +45,7 @@ import {
 	resolveTelemetry,
 	type StreamFn,
 	TERMINAL_TOOL_RESULT_ABORT_REASON,
-	type ThinkingLevel,
+	ThinkingLevel,
 	type ToolChoiceDirective,
 } from "@oh-my-pi/pi-agent-core";
 import {
@@ -88,7 +88,7 @@ import * as AIError from "@oh-my-pi/pi-ai/error";
 import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-prewarm";
 import { resetOpenAICodexHistoryAfterCompaction } from "@oh-my-pi/pi-ai/providers/openai-codex-state";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
+import { isSideRequestStart, markPerCallContextMessage, markSideRequestStart } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import {
 	getScopedProxyPolicyController,
@@ -100,6 +100,7 @@ import {
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-limits";
 import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { type EditStore, type PowerAssertion, type PowerAssertionOptions } from "@oh-my-pi/pi-natives";
@@ -398,6 +399,7 @@ import {
 import { COST_GATE_NOTICE_SOURCE, type CostCapRefusal, CostGate } from "./cost-gate";
 import { recordCredentialPin, seedCredentialPins } from "./credential-pin";
 import { isDateCwdReminderControl } from "./date-cwd-reminder";
+import type { PersistentThinking } from "./persistent-thinking";
 import { EvalRunner, type EvalRunnerHost } from "./eval-runner";
 import {
 	collectPendingToolCalls,
@@ -1214,6 +1216,7 @@ export class AgentSession implements SettingsScope {
 	 */
 	#lazyContextRefreshed = new Set<string>();
 	#onSseEvent: SimpleStreamOptions["onSseEvent"] | undefined;
+	readonly #persistentThinking?: PersistentThinking;
 	#sideStreamFn: StreamFn;
 	#convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	#disconnectOwnedMcpManager: (() => Promise<void>) | undefined;
@@ -2333,6 +2336,7 @@ export class AgentSession implements SettingsScope {
 		this.#inheritedSubagentTitleLocale = config.inheritedSubagentTitleLocale;
 		this.#autoTitle = config.autoTitle === true;
 		this.#transformContext = config.transformContext ?? (messages => messages);
+		this.#persistentThinking = config.persistentThinking;
 		this.#sideStreamFn = config.sideStreamFn ?? streamSimple;
 		this.#onPayload = config.onPayload;
 		this.rawSseDebugBuffer = config.rawSseDebugBuffer ?? new RawSseDebugBuffer();
@@ -2852,6 +2856,8 @@ export class AgentSession implements SettingsScope {
 				const prefixLength = (await this.convertMessagesToLlm(history, signal, model)).length;
 				const live = await this.agent.buildSideRequestContext(
 					await this.convertMessagesToLlm([...history, ...retained], signal, model),
+					undefined,
+					model,
 				);
 				// Date/cwd reminder controls are the only messages the transforms
 				// insert: count past them, and leave out any at the cut, so the kept
@@ -2860,11 +2866,17 @@ export class AgentSession implements SettingsScope {
 				for (let counted = 0; cut < live.messages.length && counted < prefixLength; cut++) {
 					if (!isDateCwdReminderControl(live.messages[cut]!)) counted++;
 				}
-				return { ...live, messages: live.messages.slice(0, cut) };
+				const messages =
+					this.#persistentThinking?.replayPrefix(live.messages, cut, model) ?? live.messages.slice(0, cut);
+				return { ...live, messages };
 			},
 			obfuscateTextForProvider: text => this.#obfuscateTextForProvider(text),
 			obfuscatePreparationForProvider: preparation => this.#obfuscatePreparationForProvider(preparation),
 			getPromptCacheKeyForModel: model => this.getPromptCacheKeyForModel(model),
+			liveCompactionEffort: model =>
+				model.api === "openai-codex-responses" && modelsAreEqual(this.model, model)
+					? { effort: this.agent.state.thinkingLevel, forceReasoningOff: this.#forcesReasoningOff(model) }
+					: undefined,
 			closeCodexProviderSessionsForHistoryRewrite: () => this.#closeCodexProviderSessionsForHistoryRewrite(),
 			resetCodexProviderAfterCompaction: compaction => this.#resetCodexProviderAfterCompaction(compaction),
 			resetPlanReference: () => {
@@ -2941,6 +2953,9 @@ export class AgentSession implements SettingsScope {
 			deobfuscateFromProvider: text => this.#deobfuscateFromProvider(text),
 			convertMessagesToLlm: (messages, signal, model) => this.convertMessagesToLlm(messages, signal, model),
 			prepareSimpleStreamOptions: (options, provider) => this.prepareSimpleStreamOptions(options, provider),
+			prepareConversationRequest: (model, context, options) => this.prepareConversationRequest(model, context, options),
+			releaseSideSession: sessionId => this.#releaseSideSession(sessionId),
+			providerSessionState: this.#providerSessionState,
 			effectiveServiceTier: model => this.#models.effectiveServiceTier(model),
 		};
 		this.#handoff = new SessionHandoff(handoffHost);
@@ -6303,6 +6318,7 @@ export class AgentSession implements SettingsScope {
 			if (notifyChange) this.#notifySessionChangeCallbacks();
 		}
 		const sid = this.#activeProviderSessionId(sessionId);
+		this.#persistentThinking?.rekey(this.agent.sessionId, sid);
 		this.agent.sessionId = sid;
 		this.agent.setMetadataResolver((provider: string) =>
 			buildSessionMetadata(sid, provider, this.#modelRegistry.authStorage),
@@ -11849,10 +11865,12 @@ export class AgentSession implements SettingsScope {
 			this.#clearInheritedProviderPromptCacheKey();
 			this.#syncAgentSessionId();
 			await this.#prewalk.resetForNewSession(this.#agentKind === "main" && cfgPrewalkEnabled.get(this.settings));
-			// Re-apply the configured selector so the new session does not inherit
-			// the previous session's auto-classified effort: auto stays auto but
-			// restarts at the provisional level; a pinned level re-resolves to itself.
-			this.#models.restoreThinkingLevel(this.configuredThinkingLevel());
+			// Auto restarts at its provisional level; ordinary pinned effort stays pinned.
+			// A new transcript does not inherit the previous transcript's Persistent opt-in.
+			const selector = this.configuredThinkingLevel();
+			this.#models.restoreThinkingLevel(
+				selector === ThinkingLevel.Persistent ? cfgDefaultThinkingLevel.get(this.settings) : selector,
+			);
 			// Drop the frozen system-prompt/tool snapshot and synced message bytes
 			// (mirrors freshSession()/resetSessionContext()): without this the first
 			// post-/new turns keep sending the previous session's StablePrefix, and
@@ -13154,6 +13172,57 @@ export class AgentSession implements SettingsScope {
 		this.#irc.emitRelayObservation(record);
 	}
 
+	/** Controls to inherit when cloning this conversation in process. */
+	get persistentThinking(): PersistentThinking | undefined {
+		return this.#persistentThinking;
+	}
+
+	/** Keep conversation-prefix controls stable while isolating a side request's clock and provider state. */
+	prepareConversationRequest(
+		model: Model,
+		context: Context,
+		options: SimpleStreamOptions,
+	): { context: Context; options: SimpleStreamOptions } {
+		const prepared: SimpleStreamOptions = {
+			...options,
+			promptCacheKey: options.promptCacheKey ?? this.getPromptCacheKeyForModel(model),
+			forceReasoningOff: this.#forcesReasoningOff(model) || options.forceReasoningOff,
+		};
+		const persistent = this.#persistentThinking;
+		if (!persistent) return { context, options: prepared };
+		const parent = prepared.parentSessionId;
+		const requestContext =
+			parent === undefined || parent === prepared.sessionId
+				? persistent.transform(context, model, prepared, this.#runStartedAt)
+				: this.#replaySideConversation(context, model, parent);
+		return { context: requestContext, options: prepared };
+	}
+
+	#replaySideConversation(context: Context, model: Model, parent: string): Context {
+		return (
+			this.#persistentThinking?.replaySideTurn(context, context.messages.findIndex(isSideRequestStart), model, parent) ??
+			context
+		);
+	}
+
+	#forcesReasoningOff(model: Model): boolean {
+		return (
+			cfgExternalThinking.get(this.settings) &&
+			this.agent.state.tools.some(tool => tool.name === "think") &&
+			supportsExternalThinking(model)
+		);
+	}
+
+	#releaseSideSession(sessionId: string): void {
+		for (const [providerKey, state] of this.#providerSessionState) {
+			try {
+				state.releaseSession?.(sessionId);
+			} catch (error) {
+				logger.warn("Failed to release side request provider state", { providerKey, error: String(error) });
+			}
+		}
+	}
+
 	/**
 	 * Whether {@link runEphemeralTurn} would honor a `maxTokens` cap on the current model without
 	 * otherwise changing the request. On budget-thinking models a cap forces thinking off; when the
@@ -13261,9 +13330,12 @@ export class AgentSession implements SettingsScope {
 			);
 		}
 		// Apply after context transforms, without mutating a potentially shared context.
+		const contextWithControls = isSameModel
+			? this.#replaySideConversation(sideContext, model, cacheSessionId)
+			: sideContext;
 		const context = obfuscateProviderContext(
 			this.#obfuscator,
-			args.tools === false ? { ...sideContext, tools: [] } : sideContext,
+			args.tools === false ? { ...contextWithControls, tools: [] } : contextWithControls,
 		);
 		if (
 			args.maxContextBytes !== undefined &&
@@ -13285,7 +13357,11 @@ export class AgentSession implements SettingsScope {
 		const effectiveThinkingLevel =
 			isSameModel && args.thinkingLevel === undefined
 				? this.thinkingLevel
-				: resolveThinkingLevelForModel(model, args.thinkingLevel ?? this.thinkingLevel);
+				: resolveThinkingLevelForModel(
+						model,
+						args.thinkingLevel ??
+							(this.thinkingLevel === ThinkingLevel.Persistent ? undefined : this.thinkingLevel),
+					);
 		const options = this.prepareSimpleStreamOptions(
 			{
 				apiKey: this.#modelRegistry.resolver(model, cacheSessionId),
@@ -13299,7 +13375,7 @@ export class AgentSession implements SettingsScope {
 				// When targeting the active model, replay the main conversation's
 				// request controls (OpenAI effort updates) so the side request keeps
 				// its cached prefix. Skip parent lineage when targeting a different model.
-				...(isSameModel ? { parentSessionId: cacheSessionId } : {}),
+				...(isSameModel ? { parentSessionId: this.agent.sessionId } : {}),
 				promptCacheKey:
 					this.getPromptCacheKeyForModel(model) ??
 					(isSameModel ? this.agent.sessionId : `${this.agent.sessionId}:side:${model.provider}/${model.id}`),
@@ -13310,6 +13386,7 @@ export class AgentSession implements SettingsScope {
 				// Budget-thinking transports can raise explicit caps to make room for their
 				// default thinking budget. A side turn's cap is a hard resource boundary.
 				disableReasoning: shouldDisableReasoning(effectiveThinkingLevel) || cappedBudgetThinking,
+				forceReasoningOff: isSameModel && this.#forcesReasoningOff(model) ? true : undefined,
 				hideThinkingSummary: this.agent.hideThinkingSummary,
 				serviceTier: this.#models.effectiveServiceTier(model),
 				maxTokens: args.maxTokens,
@@ -13361,15 +13438,7 @@ export class AgentSession implements SettingsScope {
 			streamAbort.abort();
 			throw error;
 		} finally {
-			if (!args.conversationKey) {
-				for (const [providerKey, state] of this.#providerSessionState) {
-					try {
-						state.releaseSession?.(sideSessionId);
-					} catch (error) {
-						logger.warn("Failed to release side request provider state", { providerKey, error: String(error) });
-					}
-				}
-			}
+			if (!args.conversationKey) this.#releaseSideSession(sideSessionId);
 		}
 
 		if (!assistantMessage) {
@@ -13460,6 +13529,7 @@ export class AgentSession implements SettingsScope {
 			timestamp: Date.now(),
 		};
 		markPerCallContextMessage(reminder);
+		markSideRequestStart(reminder);
 		messages.push(reminder);
 		// A regenerated vision description can change between keyed follow-ups.
 		// No breakpoint after it can be read by the next request.
@@ -13736,6 +13806,9 @@ export class AgentSession implements SettingsScope {
 				this.#closeAllProviderSessions("session reload");
 			}
 
+			const savedModel = targetModelStrings[0]
+				? resolveSessionModelSelector(this.#modelRegistry, targetModelStrings[0])?.model
+				: undefined;
 			if (targetModel) {
 				const currentModel = this.model;
 				const shouldResetProviderState =
@@ -13749,12 +13822,7 @@ export class AgentSession implements SettingsScope {
 				} else {
 					this.agent.setModel(targetModel);
 				}
-				// Saved selectors may carry a thinking suffix; compare resolved models.
-				const savedModel =
-					targetModelStrings.length > 0
-						? resolveSessionModelSelector(this.#modelRegistry, targetModelStrings[0])?.model
-						: undefined;
-				if (explicitModel && !(savedModel && modelsAreEqual(savedModel, targetModel))) {
+				if (explicitModel && !modelsAreEqual(savedModel, targetModel)) {
 					this.sessionManager.appendModelChange(`${targetModel.provider}/${targetModel.id}`);
 				}
 			}
@@ -13797,7 +13865,16 @@ export class AgentSession implements SettingsScope {
 						? AUTO_THINKING
 						: (sessionContext.thinkingLevel as ThinkingLevel | undefined)
 					: defaultThinkingLevel;
-			this.#models.restoreThinkingLevel(restoredThinkingLevel);
+			const persistentModelSelector = sessionContext.persistentThinkingModel;
+			const persistentModel = persistentModelSelector
+				? resolveSessionModelSelector(this.#modelRegistry, persistentModelSelector)?.model
+				: savedModel;
+			const replacedPersistentModel =
+				restoredThinkingLevel === ThinkingLevel.Persistent && !modelsAreEqual(persistentModel, model);
+			this.#models.restoreThinkingLevel(replacedPersistentModel ? defaultThinkingLevel : restoredThinkingLevel);
+			if (replacedPersistentModel && explicitModel) {
+				this.sessionManager.appendThinkingLevelChange(this.thinkingLevel, this.configuredThinkingLevel());
+			}
 			this.#models.restoreServiceTiers(
 				hasServiceTierEntry ? (sessionContext.serviceTier ?? {}) : configuredServiceTierByFamily,
 			);
@@ -15702,10 +15779,9 @@ export class AgentSession implements SettingsScope {
 	 * discovery; the bundled base entry still carries the full long-context
 	 * window, so a fresh session runs with the 1.05M window that contradicts the
 	 * 400K catalog value until the user re-selects the same model. Re-look-up the
-	 * active selector post-discovery and, when its context window or advertised
-	 * service tiers changed, fold the refreshed spec into the live model. Same
-	 * selector, so this is a metadata refresh with no provider-session reset;
-	 * reconcile model-dependent tools and append-only state before `model_changed`
+	 * active selector post-discovery and fold refreshed context, service-tier or
+	 * Persistent metadata into the live model. Same selector, so this is a
+	 * metadata refresh with no provider-session reset; reconcile dependent state before `model_changed`
 	 * notifies the status line and RPC subscribers. Issue #10488.
 	 */
 	async #rebindActiveModelAfterModelDiscovery(): Promise<void> {
@@ -15731,8 +15807,21 @@ export class AgentSession implements SettingsScope {
 				refreshedTiers !== undefined &&
 				currentTiers.length === refreshedTiers.length &&
 				currentTiers.every((tier, index) => tier === refreshedTiers[index]));
-		if (refreshed.contextWindow === current.contextWindow && tiersUnchanged) return;
+		const hadPersistent = getSupportedEfforts(current).includes(ThinkingLevel.Persistent);
+		const hasPersistent = getSupportedEfforts(refreshed).includes(ThinkingLevel.Persistent);
+		if (
+			refreshed.contextWindow === current.contextWindow &&
+			tiersUnchanged &&
+			hadPersistent === hasPersistent &&
+			refreshed.persistentTurnBudget?.budgetSeconds === current.persistentTurnBudget?.budgetSeconds &&
+			refreshed.persistentTurnBudget?.refreshIntervalSeconds === current.persistentTurnBudget?.refreshIntervalSeconds
+		) {
+			return;
+		}
 		this.agent.setModel(refreshed);
+		if (!hasPersistent && this.configuredThinkingLevel() === ThinkingLevel.Persistent) {
+			this.#models.restoreThinkingLevel(cfgDefaultThinkingLevel.get(this.settings));
+		}
 		await this.#reconcileModelDependentState(refreshed);
 		if (this.#isDisposed || this.#modelBindingRevision !== bindingRevision) return;
 		this.#emit({ type: "model_changed" });

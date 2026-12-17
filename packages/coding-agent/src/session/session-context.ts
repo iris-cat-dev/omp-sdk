@@ -6,6 +6,7 @@ import {
 	type OpenAIResponsesHistoryPayload,
 	type ServiceTierByFamily,
 } from "@oh-my-pi/pi-ai";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import {
@@ -112,6 +113,8 @@ export interface SessionContext {
 	thinkingLevel?: string;
 	/** Configured thinking selector (`"auto"` or a concrete level) from the latest change. */
 	configuredThinkingLevel?: string;
+	/** Model selected when the latest Persistent opt-in was recorded. */
+	persistentThinkingModel?: string;
 	serviceTier?: ServiceTierByFamily;
 	/** Model roles: { default: "provider/modelId", small: "provider/modelId", ... } */
 	models: Record<string, string>;
@@ -295,6 +298,8 @@ export function buildSessionContext(
 	// Extract settings and find compaction
 	let thinkingLevel: string | undefined = "off";
 	let configuredThinkingLevel: string | undefined;
+	let persistentThinkingModel: string | undefined;
+	let lastSelectedModel: string | undefined;
 	let serviceTier: ServiceTierByFamily | undefined;
 	const models: Record<string, string> = {};
 	let compaction: CompactionEntry | null = null;
@@ -314,9 +319,11 @@ export function buildSessionContext(
 		if (entry.type === "thinking_level_change") {
 			thinkingLevel = entry.thinkingLevel ?? "off";
 			configuredThinkingLevel = entry.configured ?? entry.thinkingLevel ?? undefined;
+			persistentThinkingModel = configuredThinkingLevel === Effort.Persistent ? lastSelectedModel : undefined;
 		} else if (entry.type === "model_change") {
 			// New format: { model: "provider/id", role?: string }
 			if (entry.model) {
+				lastSelectedModel = entry.model;
 				const role = entry.role ?? "default";
 				models[role] = entry.model;
 				if (role === "default") {
@@ -802,6 +809,7 @@ export function buildSessionContext(
 		cacheMissExplainedAt: options?.transcript ? cacheMissExplainedAt : undefined,
 		thinkingLevel,
 		configuredThinkingLevel,
+		...(persistentThinkingModel !== undefined ? { persistentThinkingModel } : {}),
 		serviceTier,
 		models,
 		injectedTtsrRules,

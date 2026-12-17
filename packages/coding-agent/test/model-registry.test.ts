@@ -1865,6 +1865,21 @@ describe("ModelRegistry", () => {
 			});
 		});
 
+		test("thinking overrides keep Persistent's Codex mapping but cannot add it to another transport", () => {
+			const thinking = { mode: "effort", efforts: [Effort.Low, Effort.Persistent] };
+			const registry = readonlyRegistry({
+				providers: {
+					"openai-codex": { modelOverrides: { "gpt-6.3-astra": { thinking } } },
+					anthropic: { modelOverrides: { "claude-opus-5-5": { thinking } } },
+				},
+			});
+			expect(registry.find("openai-codex", "gpt-6.3-astra")?.thinking).toMatchObject({
+				efforts: [Effort.Low, Effort.Persistent],
+				effortMap: { persistent: "disabled" },
+			});
+			expect(registry.find("anthropic", "claude-opus-5-5")?.thinking?.efforts).toEqual([Effort.Low]);
+		});
+
 		test("model overrides preserve explicit OpenRouter DeepSeek thinking metadata", () => {
 			const model = getModelsForProvider(deepseekOverride, "openrouter").find(
 				m => m.id === "deepseek/deepseek-v4-flash-0731",

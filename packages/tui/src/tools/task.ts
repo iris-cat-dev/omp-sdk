@@ -1795,6 +1795,8 @@ function thinkingToken(level: ConfiguredThinkingLevel | undefined): string | und
 		case "xhigh":
 		case "max":
 			return "thinkingXhigh";
+		case "persistent":
+			return "accent";
 		default:
 			return undefined;
 	}

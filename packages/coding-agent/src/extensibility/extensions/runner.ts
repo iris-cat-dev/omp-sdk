@@ -22,6 +22,8 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import {
 	clearContextHistoryIndex,
+	copyPerCallContextMessage,
+	copySideRequestStart,
 	getContextHistoryIndex,
 	markPerCallContextMessage,
 	setContextHistoryIndex,
@@ -2284,7 +2286,13 @@ export class ExtensionRunner {
 		}
 		for (let index = 0; index < currentMessages.length; index++) {
 			const message = currentMessages[index];
-			if (message) setContextHistoryIndex(message, index);
+			if (!message) continue;
+			const source = messages[index];
+			if (source) {
+				copyPerCallContextMessage(message, source);
+				copySideRequestStart(message, source);
+			}
+			setContextHistoryIndex(message, index);
 		}
 
 		for (const ext of this.extensions) {
@@ -2314,6 +2322,7 @@ export class ExtensionRunner {
 						if (historyIndex === undefined) continue;
 						setContextHistoryIndex(message, historyIndex);
 						if (!runtime.deepEquals(message, previousMessage)) clearContextHistoryIndex(message);
+						copySideRequestStart(message, previousMessage);
 					}
 					currentMessages = nextMessages;
 				}
@@ -2326,7 +2335,10 @@ export class ExtensionRunner {
 			if (historyMessage && historyIndex !== undefined) setContextHistoryIndex(historyMessage, historyIndex);
 			const unchanged = historyMessage !== undefined && runtime.deepEquals(message, historyMessage);
 			clearContextHistoryIndex(message);
-			if (historyMessage) clearContextHistoryIndex(historyMessage);
+			if (historyMessage) {
+				copySideRequestStart(message, historyMessage);
+				clearContextHistoryIndex(historyMessage);
+			}
 			if (!unchanged) markPerCallContextMessage(message);
 		}
 		for (const message of messages) clearContextHistoryIndex(message);

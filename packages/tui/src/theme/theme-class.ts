@@ -146,7 +146,7 @@ const underlineStyler = chalk.underline;
 const strikethroughStyler = chalk.strikethrough;
 const inverseStyler = chalk.inverse;
 
-/** Theme token of a thinking/effort level name (`off`…`max`); unknown levels (`auto`) map to `thinkingOff`. */
+/** Theme token of a thinking level or mode; unknown levels (`auto`) map to `thinkingOff`. */
 export function thinkingLevelToken(level: string): ThemeColor {
 	switch (level) {
 		case "minimal":
@@ -161,6 +161,8 @@ export function thinkingLevelToken(level: string): ThemeColor {
 			return "thinkingXhigh";
 		case "max":
 			return "thinkingMax";
+		case "persistent":
+			return "accent";
 		default:
 			return "thinkingOff";
 	}
@@ -756,6 +758,7 @@ export class Theme {
 			high: this.#symbols["thinking.high"],
 			xhigh: this.#symbols["thinking.xhigh"],
 			max: this.#symbols["thinking.max"],
+			persistent: this.#symbols["thinking.persistent"],
 			autoPending: this.#symbols["thinking.autoPending"],
 		};
 	}

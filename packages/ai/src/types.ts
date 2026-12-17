@@ -639,6 +639,10 @@ export interface StreamOptions {
 	 * backend also routes it with the parent's cache affinity (session headers).
 	 */
 	parentSessionId?: string;
+	/** State of the parent conversation when a side request owns a separate provider state map. Read only. */
+	parentProviderSessionState?: Map<string, ProviderSessionState>;
+	/** Replay the recorded OpenAI effort controls without modifying the live conversation. */
+	forkEffortControls?: boolean;
 	/**
 	 * Run at the model's lowest effort where the transport carries the change as
 	 * a per-message control that keeps the cached prefix (Anthropic per-message

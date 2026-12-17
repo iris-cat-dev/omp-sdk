@@ -88,13 +88,21 @@ function isCodexProviderSessionState(state: ProviderSessionState | undefined): s
 	);
 }
 
+/** Read a parent session's established Codex state without initializing it. */
+export function peekCodexProviderSessionState(
+	providerSessionState: Map<string, ProviderSessionState>,
+): CodexProviderSessionState | undefined {
+	const existing = providerSessionState.get(CODEX_PROVIDER_SESSION_STATE_KEY);
+	return isCodexProviderSessionState(existing) ? existing : undefined;
+}
+
 /** Return or initialize the Codex state shared by a session's streaming requests. */
 export function getCodexProviderSessionState(
 	providerSessionState: Map<string, ProviderSessionState> | undefined,
 ): CodexProviderSessionState | undefined {
 	if (!providerSessionState) return undefined;
-	const existing = providerSessionState.get(CODEX_PROVIDER_SESSION_STATE_KEY);
-	if (isCodexProviderSessionState(existing)) return existing;
+	const existing = peekCodexProviderSessionState(providerSessionState);
+	if (existing) return existing;
 	const created = createCodexProviderSessionState();
 	providerSessionState.set(CODEX_PROVIDER_SESSION_STATE_KEY, created);
 	return created;

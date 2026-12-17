@@ -552,7 +552,7 @@
 			},
 			{
 				"name": "set_thinking_level",
-				"doc": "Set the thinking level.",
+				"doc": "Set the thinking level. `\"persistent\"` is selectable only when the live model advertises it.",
 				"params": "SetThinkingLevelParams",
 				"result": null,
 				"nullable": false,
@@ -574,7 +574,7 @@
 			},
 			{
 				"name": "get_available_thinking_levels",
-				"doc": "Selectable thinking levels for the live model, `\"off\"` first.",
+				"doc": "Selectable thinking levels for the live model, `\"off\"` first; `\"persistent\"` is capability-gated.",
 				"params": null,
 				"result": "GetAvailableThinkingLevelsResult",
 				"nullable": false,
@@ -2143,7 +2143,8 @@
 				"medium",
 				"high",
 				"xhigh",
-				"max"
+				"max",
+				"persistent"
 			],
 			"type": "string"
 		},
@@ -2156,7 +2157,8 @@
 				"medium",
 				"high",
 				"xhigh",
-				"max"
+				"max",
+				"persistent"
 			],
 			"type": "string",
 			"description": "Thinking selector; `inherit` defers to a higher-level selector."
@@ -2171,7 +2173,8 @@
 				"medium",
 				"high",
 				"xhigh",
-				"max"
+				"max",
+				"persistent"
 			],
 			"type": "string",
 			"description": "User-configured thinking selector, including automatic selection."

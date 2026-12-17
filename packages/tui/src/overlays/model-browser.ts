@@ -218,7 +218,8 @@ export function resolveRoleAssignments(
 			return resolved.thinkingLevel;
 		}
 		if (role === "default") {
-			return parseConfiguredThinkingLevel(settings.defaultThinkingLevel) ?? ThinkingLevel.Inherit;
+			const level = parseConfiguredThinkingLevel(settings.defaultThinkingLevel);
+			if (level !== undefined && level !== ThinkingLevel.Persistent) return level;
 		}
 		return ThinkingLevel.Inherit;
 	};

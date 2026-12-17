@@ -20,6 +20,27 @@ export type GoalTokenUsage = Pick<UsageStatistics, "input" | "output" | "cacheRe
 export type GoalBudgetSteering = "allowed" | "suppressed";
 export type GoalTerminalMetricEmission = "emit" | "suppress";
 
+function isHiddenGoalInstruction(message: AgentMessage): boolean {
+	return (
+		message.role === "custom" &&
+		message.display === false &&
+		(message.customType === "goal-mode-context" ||
+			message.customType === "goal-continuation" ||
+			message.customType === "goal-budget-limit")
+	);
+}
+
+/** When Goals are disabled, do not feed historical Goal instructions back to the model. */
+export function withoutHiddenGoalInstructions(messages: AgentMessage[]): AgentMessage[] {
+	const first = messages.findIndex(isHiddenGoalInstruction);
+	if (first < 0) return messages;
+	const kept = messages.slice(0, first);
+	for (let index = first + 1; index < messages.length; index++) {
+		if (!isHiddenGoalInstruction(messages[index])) kept.push(messages[index]);
+	}
+	return kept;
+}
+
 /** Rebuild a persisted goal from `mode_change` data; undefined when the record is malformed. */
 export function goalFromModeData(modeData: Record<string, unknown> | undefined): Goal | undefined {
 	const goal = modeData?.goal;

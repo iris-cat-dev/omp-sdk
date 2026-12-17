@@ -5,6 +5,7 @@ import {
 	clampThinkingLevelForModel,
 	defaultSupportedEffort,
 	getSupportedEfforts,
+	getSupportedStandardEfforts,
 	mapEffortToAnthropicAdaptiveEffort,
 	mapEffortToGoogleThinkingLevel,
 	minimumSupportedEffort,
@@ -53,6 +54,26 @@ describe("model thinking derivation", () => {
 		});
 		expect(() => requireSupportedEffort(model, Effort.Low)).toThrow(/Supported efforts: medium, high/);
 		expect(() => requireSupportedEffort(model, Effort.XHigh)).toThrow(/Supported efforts: medium, high/);
+	});
+
+	it("only clamps to persistent on an explicit request for a capable Codex model", () => {
+		const codex = createModel({ id: "gpt-6.3-astra", api: "openai-codex-responses", provider: "openai-codex" });
+		const translated = createModel({
+			id: codex.id,
+			api: "openai-responses",
+			provider: codex.provider,
+			thinking: { ...codex.thinking!, defaultLevel: Effort.Persistent },
+		});
+		expect(getBundledModel("openai-codex", codex.id)?.thinking?.efforts).toContain(Effort.Persistent);
+		expect(clampThinkingLevelForModel(codex, Effort.Persistent)).toBe(Effort.Persistent);
+		expect(clampThinkingLevelForModel(codex, Effort.Max)).toBe(Effort.Max);
+		expect(clampThinkingLevelForModel(codex, Effort.Minimal)).toBe(Effort.Low);
+		expect(minimumSupportedEffort(codex)).toBe(Effort.Low);
+		expect(defaultSupportedEffort(codex)).toBe(Effort.Low);
+		expect(getSupportedStandardEfforts(codex)).not.toContain(Effort.Persistent);
+		expect(clampThinkingLevelForModel(translated, Effort.Persistent)).toBeUndefined();
+		expect(translated.thinking?.effortMap?.persistent).toBeUndefined();
+		expect(translated.thinking?.defaultLevel).not.toBe(Effort.Persistent);
 	});
 
 	it("stores MiniMax M2 and GPT-OSS OpenAI-compatible effort limits in model metadata", () => {

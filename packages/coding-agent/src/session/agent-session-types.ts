@@ -49,6 +49,7 @@ import type { JobWidgetView } from "@oh-my-pi/pi-tui/tools/job-widget";
 import type { ToolSession } from "../tools";
 import type { XdevState } from "../tools/xdev";
 import type { CodexAutoRedeemCoordinator } from "./codex-auto-reset";
+import type { PersistentThinking } from "./persistent-thinking";
 import type { SettingsGatedToolDelta, SystemPromptRebuildOptions, SystemPromptRebuildResult } from "./session-tools";
 import type { CostGate } from "./cost-gate";
 import type { SessionManager } from "./session-manager";
@@ -336,6 +337,8 @@ export interface AgentSessionConfig {
 	rawSseDebugBuffer?: RawSseDebugBuffer;
 	/** Current session message-to-LLM conversion pipeline. */
 	convertToLlm?: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
+	/** Main-loop controls, replayed by conversation-prefix side requests and native compaction. */
+	persistentThinking?: PersistentThinking;
 	/** System prompt builder that can consider tool availability. */
 	rebuildSystemPrompt?: (
 		toolNames: string[],

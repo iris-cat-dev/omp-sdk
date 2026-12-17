@@ -10,6 +10,8 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
 	AUTO_THINKING,
 	clampAutoThinkingEffort,
+	clampThinkingLevelToCeiling,
+	newSessionThinkingLevel,
 	parseConfiguredThinkingLevel,
 	parseEffort,
 	parseThinkingLevel,
@@ -418,6 +420,22 @@ describe("auto thinking classifier helpers", () => {
 		});
 
 		expect(clampAutoThinkingEffort(xhighCeilingModel, Effort.Max)).toBe(Effort.XHigh);
+	});
+
+	it("keeps Persistent out of automatic depths, task tiers, and inherited defaults", () => {
+		const bundled = getBundledModel("openai-codex", "gpt-6.3-astra");
+		if (!bundled?.thinking) throw new Error("Expected bundled Astra thinking metadata");
+		expect(bundled.thinking.efforts).toContain(Effort.Persistent);
+		const model: Model = {
+			...bundled,
+			thinking: { ...bundled.thinking, efforts: [Effort.High, Effort.Max, Effort.Persistent], defaultLevel: Effort.High },
+		};
+		expect(clampAutoThinkingEffort(model, Effort.Persistent)).toBe(Effort.Max);
+		expect(resolveTaskEffortLevel(model, "hi")).toBe(Effort.Max);
+		expect(clampThinkingLevelToCeiling(model, Effort.Persistent, Effort.Max)).toBe(Effort.Max);
+		expect(newSessionThinkingLevel(model, undefined, Effort.Persistent)).toBe(Effort.High);
+		expect(newSessionThinkingLevel(model, Effort.Persistent, Effort.Low)).toBe(Effort.Persistent);
+		expect(parseThinkingLevel("persistent")).toBe(Effort.Persistent);
 	});
 
 	it("returns undefined for reasoning models without controllable efforts (devin-agent shape)", () => {

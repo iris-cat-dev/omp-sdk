@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { AgentBusyError, type AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { getBlobsDir, isEnoent, logger, type postmortem, VERSION } from "@oh-my-pi/pi-utils";
 import {
 	type Agent,
@@ -2216,6 +2217,9 @@ export class AcpAgent implements Agent {
 		const thinkingLevel = parseConfiguredThinkingLevel(value);
 		if (!thinkingLevel) {
 			throw new Error(`Unknown ACP thinking level: ${value}`);
+		}
+		if (thinkingLevel === Effort.Persistent && !session.getAvailableThinkingLevels().includes(Effort.Persistent)) {
+			throw new Error("Persistent thinking is not supported by the current model");
 		}
 		session.setThinkingLevel(thinkingLevel);
 	}

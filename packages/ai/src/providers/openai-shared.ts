@@ -2,7 +2,7 @@ import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import { toClinePassWireModelId } from "@oh-my-pi/pi-catalog/cline-pass-model-id";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { toFirepassWireModelId, toFireworksWireModelId } from "@oh-my-pi/pi-catalog/fireworks-model-id";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { minimumSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import type {
 	CatalogPolicyInputs,
@@ -940,7 +940,7 @@ export type OpenAICompletionsParams = Omit<ChatCompletionCreateParamsStreaming, 
 
 /** Reasoning-relevant slice of caller options the Chat Completions dialect dispatch reads. */
 export interface ChatCompletionsReasoningOptions {
-	reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoning?: `${Effort}`;
 	disableReasoning?: boolean;
 	thinkingBudgets?: Partial<Record<Effort, number>>;
 }
@@ -1058,6 +1058,9 @@ export function resolveOpenAICompatPolicy<TApi extends Api>(
 ): OpenAICompatPolicy {
 	const baseCompat = (options.compat ?? model.compat) as OpenAICompatPolicyCompat;
 	const requestedEffort = options.reasoning;
+	if (requestedEffort === "persistent") {
+		throw new AIError.ConfigurationError(`Thinking effort persistent is not supported by ${model.provider}/${model.id}`);
+	}
 	const modelSupported = Boolean(model.reasoning);
 	const forcedToolChoiceSuppressesReasoning =
 		baseCompat.disableReasoningOnForcedToolChoice &&
@@ -1119,7 +1122,7 @@ export function resolveOpenAICompatPolicy<TApi extends Api>(
 			requestedEffort === undefined &&
 			disableMode === "lowest-effort"
 		) {
-			const minEffort = getSupportedEfforts(model)[0];
+			const minEffort = minimumSupportedEffort(model);
 			if (minEffort === undefined) {
 				throw new AIError.ConfigurationError(
 					`Model ${model.provider}/${model.id} has no supported reasoning efforts`,

@@ -12,7 +12,7 @@ import {
 	filterProviderReplayMessages,
 	resolveTelemetry,
 	type StreamFn,
-	type ThinkingLevel,
+	ThinkingLevel,
 } from "@oh-my-pi/pi-agent-core";
 import type {
 	Context,
@@ -34,6 +34,7 @@ import { prewarmModelConnection } from "@oh-my-pi/pi-ai/providers/connection-pre
 import { isOpenAICodexWebSocketPreferred } from "@oh-my-pi/pi-ai/providers/openai-codex-transport";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
+import { markPerCallContextMessage, markSideRequestStart } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import {
 	getProxyPolicyController,
 	getScopedProxyPolicyController,
@@ -44,6 +45,7 @@ import {
 } from "@oh-my-pi/pi-ai/utils/proxy";
 export type { ProxyPolicy, ProxyRoute } from "@oh-my-pi/pi-ai/utils/proxy";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
+import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { Component } from "@oh-my-pi/pi-tui";
 import { untilAborted } from "@oh-my-pi/pi-utils";
 import { $env } from "@oh-my-pi/pi-utils/env";
@@ -215,6 +217,7 @@ import {
 import { DateCwdReminderInjector } from "./session/date-cwd-reminder";
 import { createInterruptedToolResults, createInterruptedTurnAbortMessage } from "./session/exit-diagnostics";
 import { recoverInlineSloppyEdit } from "./session/inline-edit-recovery";
+import { PersistentThinking } from "./session/persistent-thinking";
 import {
 	type CustomMessage,
 	convertToLlm,
@@ -275,13 +278,13 @@ import {
 	AUTO_THINKING,
 	type ConfiguredThinkingLevel,
 	concreteThinkingLevel,
+	newSessionThinkingLevel,
 	parseConfiguredThinkingLevel,
 	parseThinkingLevel,
 	resolveProvisionalAutoLevel,
 	resolveThinkingLevelForModel,
 	shouldDisableReasoning,
 	toReasoningEffort,
-	automaticThinkingLevel,
 } from "@oh-my-pi/pi-tui/thinking";
 import {
 	BashTool,
@@ -307,7 +310,6 @@ import {
 	resolveBuiltinToolPlan,
 	resolveMountedXdevExecutable,
 	SETTINGS_GATED_BUILTIN_TOOL_NAMES,
-	supportsExternalThinking,
 	type Tool,
 	type ToolSession,
 	WebSearchTool,
@@ -367,7 +369,6 @@ import { cfgMemoryBackend } from "./memory-backend/settings";
 import { cfgBrowserEnabled } from "./tools/browser/settings";
 import {
 	cfgDefaultThinkingLevel,
-	cfgExternalThinking,
 	cfgIncludeModelInPrompt,
 	cfgIncludeWorkspaceTree,
 	cfgInlineToolDescriptors,
@@ -404,6 +405,7 @@ import { cfgTtsr } from "./export/ttsr-settings";
 import { cfgDisabledProviders, cfgEnabledModels, cfgEnabledProviders, cfgModelRoles } from "./config/model-settings";
 import { cfgEditRecoverInlineEdits } from "./edit/settings";
 import { cfgGoalEnabled } from "./goals/settings";
+import { withoutHiddenGoalInstructions } from "./goals/state";
 import {
 	cfgImagesBlockImages,
 	cfgStartupQuiet,
@@ -699,6 +701,8 @@ export interface CreateAgentSessionOptions {
 	serviceOwnerId?: string;
 	/** Optional provider-facing prompt cache key, distinct from request lineage. */
 	providerPromptCacheKey?: string;
+	/** Replay the source's controls when cloning a conversation in process. */
+	persistentThinkingSource?: PersistentThinking;
 	/** Task-derived cache candidate; applied only when the actual request model opts in. */
 	taskPromptCacheKey?: string;
 	/** Whether `providerPromptCacheKey` is caller-pinned or inherited from a full fork. */
@@ -1812,6 +1816,8 @@ export function createAutoLearnCaptureRunner(
 			attribution: "agent",
 			timestamp: Date.now(),
 		};
+		markPerCallContextMessage(captureMessage);
+		markSideRequestStart(captureMessage);
 		const abortCapture = () => captureAgent.abort(signal?.reason);
 		signal?.addEventListener("abort", abortCapture, { once: true });
 		try {
@@ -2363,10 +2369,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 	// host preconnect) can use the restored model; extension-registered
 	// providers aren't visible yet, so we retry the preferred candidates once
 	// extensions register below.
-	const sessionModelStrings =
-		!hasExplicitModel && hasExistingSession
-			? getRestorableSessionModels(existingSession.models, sessionManager.getLastModelChangeRole())
-			: [];
+	const recordedSessionModels = hasExistingSession
+		? getRestorableSessionModels(existingSession.models, sessionManager.getLastModelChangeRole())
+		: [];
+	const sessionModelStrings = hasExplicitModel ? [] : recordedSessionModels;
 	let restoredSessionModelIndex = -1;
 	let restoredSessionThinkingLevel: ConfiguredThinkingLevel | undefined;
 	if (!hasExplicitModel && !model && sessionModelStrings.length > 0) {
@@ -2416,25 +2422,25 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			level =
 				parseConfiguredThinkingLevel(existingSession.configuredThinkingLevel) ??
 				parseThinkingLevel(existingSession.thinkingLevel);
+			if (level === ThinkingLevel.Persistent && selectedModel) {
+				const saved = existingSession.persistentThinkingModel ?? recordedSessionModels[0];
+				if (!saved || !modelsAreEqual(resolveSessionModelSelector(modelRegistry, saved)?.model, selectedModel)) {
+					level = undefined;
+				}
+			}
 		}
 		if (level === undefined && !hasThinkingEntry && restoredSessionThinkingLevel !== undefined) {
 			level = restoredSessionThinkingLevel;
 		}
-		if (level === undefined && !hasExplicitModel && !hasThinkingEntry && defaultRoleSpec.explicitThinkingLevel) {
-			level = defaultRoleSpec.thinkingLevel;
-		}
-		const configuredDefaultLevel = parseConfiguredThinkingLevel(cfgDefaultThinkingLevel.get(settings));
-		if (
-			level === undefined &&
-			configuredDefaultLevel !== AUTO_THINKING &&
-			selectedModel?.thinking?.defaultLevel !== undefined
-		) {
-			level = selectedModel.thinking.defaultLevel;
-		}
-		if (level === undefined) {
-			level = automaticThinkingLevel(selectedModel, configuredDefaultLevel);
-		}
-		return level;
+		const roleLevel =
+			!hasExplicitModel && !hasThinkingEntry && defaultRoleSpec.explicitThinkingLevel
+				? defaultRoleSpec.thinkingLevel
+				: undefined;
+		const fallbackRoleLevel =
+			roleLevel === ThinkingLevel.Persistent && selectedModel && !modelsAreEqual(defaultRoleSpec.model, selectedModel)
+				? undefined
+				: roleLevel;
+		return level ?? newSessionThinkingLevel(selectedModel, fallbackRoleLevel, cfgDefaultThinkingLevel.get(settings));
 	};
 	let thinkingLevel = pickInitialThinkingLevel(model);
 	let autoThinking = thinkingLevel === AUTO_THINKING;
@@ -3369,6 +3375,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 						if (!chainKey) return primaryPatterns;
 						const parsedOriginal = parseModelString(originalSelector, {
 							allowMaxSuffix: true,
+							allowPersistentSuffix: true,
 							allowAutoAlias: true,
 							isLiteralModelId: (provider, id) => modelRegistry.find(provider, id) !== undefined,
 						});
@@ -3493,10 +3500,13 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				let selectedModel = primary.model;
 				let selectedThinkingLevel = primary.thinkingLevel;
 				let selectedExplicitThinkingLevel = primary.explicitThinkingLevel;
-				// A chain entry without its own `:level` suffix inherits the
-				// unavailable primary's configured thinking level, matching
-				// runtime fallback-chain semantics.
-				if (retryFallback && !selectedExplicitThinkingLevel && retryFallback.originalThinkingLevel !== undefined) {
+				// Ordinary effort can follow a chain; Persistent only follows explicitly named selectors.
+				if (
+					retryFallback &&
+					!selectedExplicitThinkingLevel &&
+					retryFallback.originalThinkingLevel !== undefined &&
+					retryFallback.originalThinkingLevel !== ThinkingLevel.Persistent
+				) {
 					selectedThinkingLevel = retryFallback.originalThinkingLevel;
 					selectedExplicitThinkingLevel = true;
 				}
@@ -3639,6 +3649,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				};
 				const parsedOriginal = parseModelString(originalSelector, {
 					allowMaxSuffix: true,
+					allowPersistentSuffix: true,
 					allowAutoAlias: true,
 					isLiteralModelId: (provider, id) => modelRegistry.find(provider, id) !== undefined,
 				});
@@ -3687,7 +3698,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					modelFallbackMessage = undefined;
 					if (resolved.explicitThinkingLevel) {
 						restoredSessionThinkingLevel = resolved.thinkingLevel;
-					} else if (retryFallback.originalThinkingLevel !== undefined) {
+					} else if (
+						retryFallback.originalThinkingLevel !== undefined &&
+						retryFallback.originalThinkingLevel !== ThinkingLevel.Persistent
+					) {
 						restoredSessionThinkingLevel = retryFallback.originalThinkingLevel;
 					}
 					adoptThinkingForModel(resolved.model);
@@ -4738,7 +4752,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 		// Read both dynamically so a `/model` switch or setting change takes
 		// effect on the next turn.
 		const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] => {
-			const converted = convertToLlm(messages);
+			const converted = convertToLlm(cfgGoalEnabled.get(settings) ? messages : withoutHiddenGoalInstructions(messages));
 			if (cfgImagesBlockImages.get(settings)) {
 				return replaceLlmImagesWithText(converted, "Image reading is disabled.");
 			}
@@ -4932,6 +4946,10 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				preferWebsockets: streamOptions?.preferWebsockets ?? resolveOpenAIWebsocketPreference(settings),
 			});
 		};
+		const persistentThinking = new PersistentThinking({ root: !isSubagentSession, deadline: options.deadline });
+		if (options.persistentThinkingSource) {
+			persistentThinking.inherit(options.persistentThinkingSource, providerSessionId);
+		}
 		// Prompt-cache warmer for the main agent loop only: replays the last
 		// request through the same primary wrapper just before the entry would
 		// expire, so idle gaps do not force a full-prefix cache re-write.
@@ -5010,19 +5028,11 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 						});
 					}
 				}
-				const externalThinking =
-					cfgExternalThinking.get(settings) &&
-					agent.state.tools.some(tool => tool.name === "think") &&
-					supportsExternalThinking(streamModel);
-				const fallbackCreditRedemption = session?.consumeActiveFallbackCreditRedemption(streamModel);
+				const fallbackCreditRedemption = session.consumeActiveFallbackCreditRedemption(streamModel);
 				if (streamOptions?.promptCacheKey === undefined) session?.promoteTaskSiblingCandidate(streamModel);
-				const merged: SimpleStreamOptions = {
-					...streamOptions,
-					promptCacheKey: streamOptions?.promptCacheKey ?? session?.getPromptCacheKeyForModel(streamModel),
-					forceReasoningOff: externalThinking || streamOptions?.forceReasoningOff,
-				};
-				const stream = primaryStreamFn(streamModel, context, {
-					...merged,
+				const request = session.prepareConversationRequest(streamModel, context, streamOptions ?? {});
+				const stream = primaryStreamFn(streamModel, request.context, {
+					...request.options,
 					...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
 				});
 				// A request that waited for a provider slot is checked again when it goes out.
@@ -5035,7 +5045,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				// loop (side-channel, advisor, and maintenance requests use
 				// dedicated wrappers), so it owns the warmer. The replay omits the
 				// one-shot fallback-credit redemption.
-				session.startCacheWarming(streamModel, context, merged);
+				session.startCacheWarming(streamModel, request.context, request.options);
 				return stream;
 			},
 			cursorExecHandlers,
@@ -5304,6 +5314,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 			mcpManagerToolNames: initialMcpManagerToolNames,
 			transformContext,
 			transformProviderContext,
+			persistentThinking,
 			createAdvisorTransformProviderContext: createTransformProviderContext,
 			onPayload,
 			onResponse,
@@ -5858,6 +5869,7 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 				const captureModel = captureOptions.initialState?.model;
 				const captureSessionId = captureOptions.sessionId;
 				if (!captureModel || !captureSessionId) throw new Error("Auto-learn capture identity is incomplete");
+				const parentSessionId = session.sessionId;
 				return new Agent({
 					...captureOptions,
 					cwd: sessionManager.getCwd(),
@@ -5875,7 +5887,14 @@ async function createAgentSessionScoped(options: InternalCreateAgentSessionOptio
 					hideThinkingSummary: agent.hideThinkingSummary,
 					maxRetryDelayMs: agent.maxRetryDelayMs,
 					getToolContext: toolCall => toolContextStore.getContext(toolCall),
-					streamFn: primaryStreamFn,
+					streamFn: (model, context, streamOptions) => {
+						const request = session.prepareConversationRequest(model, context, {
+							...streamOptions,
+							parentSessionId,
+							parentProviderSessionState: agent.providerSessionState,
+						});
+						return primaryStreamFn(model, request.context, request.options);
+					},
 					transformToolCallArguments,
 					// Never fall back to the primary's resolver: it could dispatch a main-session MCP tool.
 					intentTracing: agent.intentTracing,

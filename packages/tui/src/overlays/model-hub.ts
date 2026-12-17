@@ -1,4 +1,9 @@
-import { parseModelString, splitUpstreamRouting, formatModelSelectorValue } from "./model-selector";
+import {
+	formatModelSelectorValue,
+	MAX_THINKING_SUFFIX_OPTIONS,
+	parseModelString,
+	splitUpstreamRouting,
+} from "./model-selector";
 /**
  * Fullscreen /models hub, shown on the alternate screen like /settings.
  *
@@ -1484,8 +1489,7 @@ export class ModelHubComponent implements Component {
 		const trimmed = raw.trim();
 		const parse = (pattern: string) =>
 			parseModelString(pattern, {
-				allowMaxSuffix: true,
-				allowAutoAlias: true,
+				...MAX_THINKING_SUFFIX_OPTIONS,
 				isLiteralModelId: (provider, id) => this.#findFallbackModel(provider, id) !== undefined,
 			});
 		const literal = parse(trimmed);

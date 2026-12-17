@@ -1659,12 +1659,13 @@ func (v *AssistantMessageEvent) decodeFrom(raw map[string]json.RawMessage) error
 type Effort string
 
 const (
-	EffortMinimal Effort = "minimal"
-	EffortLow     Effort = "low"
-	EffortMedium  Effort = "medium"
-	EffortHigh    Effort = "high"
-	EffortXhigh   Effort = "xhigh"
-	EffortMax     Effort = "max"
+	EffortMinimal    Effort = "minimal"
+	EffortLow        Effort = "low"
+	EffortMedium     Effort = "medium"
+	EffortHigh       Effort = "high"
+	EffortXhigh      Effort = "xhigh"
+	EffortMax        Effort = "max"
+	EffortPersistent Effort = "persistent"
 )
 
 func (v *Effort) UnmarshalJSON(data []byte) error {
@@ -1673,7 +1674,7 @@ func (v *Effort) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := Effort(s); value {
-	case EffortMinimal, EffortLow, EffortMedium, EffortHigh, EffortXhigh, EffortMax:
+	case EffortMinimal, EffortLow, EffortMedium, EffortHigh, EffortXhigh, EffortMax, EffortPersistent:
 		*v = value
 		return nil
 	}
@@ -1684,14 +1685,15 @@ func (v *Effort) UnmarshalJSON(data []byte) error {
 type ThinkingLevel string
 
 const (
-	ThinkingLevelInherit ThinkingLevel = "inherit"
-	ThinkingLevelOff     ThinkingLevel = "off"
-	ThinkingLevelMinimal ThinkingLevel = "minimal"
-	ThinkingLevelLow     ThinkingLevel = "low"
-	ThinkingLevelMedium  ThinkingLevel = "medium"
-	ThinkingLevelHigh    ThinkingLevel = "high"
-	ThinkingLevelXhigh   ThinkingLevel = "xhigh"
-	ThinkingLevelMax     ThinkingLevel = "max"
+	ThinkingLevelInherit    ThinkingLevel = "inherit"
+	ThinkingLevelOff        ThinkingLevel = "off"
+	ThinkingLevelMinimal    ThinkingLevel = "minimal"
+	ThinkingLevelLow        ThinkingLevel = "low"
+	ThinkingLevelMedium     ThinkingLevel = "medium"
+	ThinkingLevelHigh       ThinkingLevel = "high"
+	ThinkingLevelXhigh      ThinkingLevel = "xhigh"
+	ThinkingLevelMax        ThinkingLevel = "max"
+	ThinkingLevelPersistent ThinkingLevel = "persistent"
 )
 
 func (v *ThinkingLevel) UnmarshalJSON(data []byte) error {
@@ -1700,7 +1702,7 @@ func (v *ThinkingLevel) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := ThinkingLevel(s); value {
-	case ThinkingLevelInherit, ThinkingLevelOff, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXhigh, ThinkingLevelMax:
+	case ThinkingLevelInherit, ThinkingLevelOff, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXhigh, ThinkingLevelMax, ThinkingLevelPersistent:
 		*v = value
 		return nil
 	}
@@ -1711,15 +1713,16 @@ func (v *ThinkingLevel) UnmarshalJSON(data []byte) error {
 type ConfiguredThinkingLevel string
 
 const (
-	ConfiguredThinkingLevelAuto    ConfiguredThinkingLevel = "auto"
-	ConfiguredThinkingLevelInherit ConfiguredThinkingLevel = "inherit"
-	ConfiguredThinkingLevelOff     ConfiguredThinkingLevel = "off"
-	ConfiguredThinkingLevelMinimal ConfiguredThinkingLevel = "minimal"
-	ConfiguredThinkingLevelLow     ConfiguredThinkingLevel = "low"
-	ConfiguredThinkingLevelMedium  ConfiguredThinkingLevel = "medium"
-	ConfiguredThinkingLevelHigh    ConfiguredThinkingLevel = "high"
-	ConfiguredThinkingLevelXhigh   ConfiguredThinkingLevel = "xhigh"
-	ConfiguredThinkingLevelMax     ConfiguredThinkingLevel = "max"
+	ConfiguredThinkingLevelAuto       ConfiguredThinkingLevel = "auto"
+	ConfiguredThinkingLevelInherit    ConfiguredThinkingLevel = "inherit"
+	ConfiguredThinkingLevelOff        ConfiguredThinkingLevel = "off"
+	ConfiguredThinkingLevelMinimal    ConfiguredThinkingLevel = "minimal"
+	ConfiguredThinkingLevelLow        ConfiguredThinkingLevel = "low"
+	ConfiguredThinkingLevelMedium     ConfiguredThinkingLevel = "medium"
+	ConfiguredThinkingLevelHigh       ConfiguredThinkingLevel = "high"
+	ConfiguredThinkingLevelXhigh      ConfiguredThinkingLevel = "xhigh"
+	ConfiguredThinkingLevelMax        ConfiguredThinkingLevel = "max"
+	ConfiguredThinkingLevelPersistent ConfiguredThinkingLevel = "persistent"
 )
 
 func (v *ConfiguredThinkingLevel) UnmarshalJSON(data []byte) error {
@@ -1728,7 +1731,7 @@ func (v *ConfiguredThinkingLevel) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := ConfiguredThinkingLevel(s); value {
-	case ConfiguredThinkingLevelAuto, ConfiguredThinkingLevelInherit, ConfiguredThinkingLevelOff, ConfiguredThinkingLevelMinimal, ConfiguredThinkingLevelLow, ConfiguredThinkingLevelMedium, ConfiguredThinkingLevelHigh, ConfiguredThinkingLevelXhigh, ConfiguredThinkingLevelMax:
+	case ConfiguredThinkingLevelAuto, ConfiguredThinkingLevelInherit, ConfiguredThinkingLevelOff, ConfiguredThinkingLevelMinimal, ConfiguredThinkingLevelLow, ConfiguredThinkingLevelMedium, ConfiguredThinkingLevelHigh, ConfiguredThinkingLevelXhigh, ConfiguredThinkingLevelMax, ConfiguredThinkingLevelPersistent:
 		*v = value
 		return nil
 	}
@@ -8970,7 +8973,7 @@ type SetThinkingLevelCommand struct {
 	Level ThinkingLevel `json:"level"`
 }
 
-// SetThinkingLevel sends "set_thinking_level": Set the thinking level.
+// SetThinkingLevel sends "set_thinking_level": Set the thinking level. `"persistent"` is selectable only when the live model advertises it.
 func (c Commands) SetThinkingLevel(ctx context.Context, p SetThinkingLevelCommand) error {
 	return c.call(ctx, "set_thinking_level", p, 0, nil)
 }
@@ -8982,7 +8985,7 @@ func (c Commands) CycleThinkingLevel(ctx context.Context) (*ThinkingLevelCycleRe
 	return out, err
 }
 
-// GetAvailableThinkingLevels sends "get_available_thinking_levels": Selectable thinking levels for the live model, `"off"` first.
+// GetAvailableThinkingLevels sends "get_available_thinking_levels": Selectable thinking levels for the live model, `"off"` first; `"persistent"` is capability-gated.
 func (c Commands) GetAvailableThinkingLevels(ctx context.Context) ([]ThinkingLevel, error) {
 	var out GetAvailableThinkingLevelsResult
 	err := c.call(ctx, "get_available_thinking_levels", nil, 0, &out)

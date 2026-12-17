@@ -9,7 +9,7 @@
  * a wire axis onto a model's compat record only when the model's API maps to
  * one of the axis's declared records.
  */
-import type { Effort } from "../effort";
+import { STANDARD_EFFORTS, type StandardEffort, THINKING_EFFORTS } from "../effort";
 import { MODEL_KINDS, type ThinkingControlMode } from "../types";
 import { FACTORY_DROID_UPSTREAMS } from "../wire/factory-droid";
 
@@ -51,10 +51,9 @@ export interface AxisDef {
 }
 
 const OAI = ["openai", "openai-responses"] as const;
-const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** Effort tiers accepted by taxonomy collapse/override vocabulary (`Effort` ∪ `"off"`). */
-export const EFFORT_TIERS: readonly string[] = [...EFFORTS, "off"];
+/** Only ordinary depths participate in taxonomy collapse and routing. */
+export const EFFORT_TIERS: readonly string[] = [...STANDARD_EFFORTS, "off"];
 
 /**
  * How hard agent prompts push subagent delegation for a model lineage
@@ -73,7 +72,7 @@ const THINKING_MODES = [
 ] as const satisfies readonly ThinkingControlMode[];
 
 /** Narrow a KDL string to an effort tier (`Effort` ∪ `"off"`). */
-export function isEffortTier(value: string): value is Effort | "off" {
+export function isEffortTier(value: string): value is StandardEffort | "off" {
 	return EFFORT_TIERS.includes(value);
 }
 
@@ -335,10 +334,10 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	]),
 
 	// ── thinking control surface ──
-	"thinking-default-level": { key: "defaultLevel", set: "thinking", shape: "scalar", values: EFFORTS },
+	"thinking-default-level": { key: "defaultLevel", set: "thinking", shape: "scalar", values: STANDARD_EFFORTS },
 	"thinking-effort-budgets": { key: "effortBudgets", set: "thinking", shape: "object" },
 	"thinking-effort-map": { key: "effortMap", set: "thinking", shape: "object" },
-	"thinking-efforts": { key: "efforts", set: "thinking", shape: "array", values: EFFORTS, emptyArray: true },
+	"thinking-efforts": { key: "efforts", set: "thinking", shape: "array", values: THINKING_EFFORTS, emptyArray: true },
 	"thinking-mode": {
 		key: "mode",
 		set: "thinking",

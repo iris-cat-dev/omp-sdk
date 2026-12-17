@@ -132,7 +132,7 @@ interface RpcServer {
 	close: () => Promise<void>;
 }
 
-async function startRpcServer(): Promise<RpcServer> {
+async function startRpcServer(provider = "anthropic", model = "claude-sonnet-4-5"): Promise<RpcServer> {
 	const temp = await TempDir.create("@rpc-compatible-primitives-");
 	const child = Bun.spawn(
 		[
@@ -145,9 +145,9 @@ async function startRpcServer(): Promise<RpcServer> {
 			"--no-tools",
 			"--no-session",
 			"--provider",
-			"anthropic",
+			provider,
 			"--model",
-			"claude-sonnet-4-5",
+			model,
 		],
 		{
 			cwd: temp.path(),
@@ -273,6 +273,29 @@ describe("RPC Pi-compatible primitives (live server)", () => {
 	});
 	afterAll(() => server.close());
 
+	test("a capable Codex model advertises Persistent but enters it only on request", async () => {
+		const { send, next, close } = await startRpcServer("openai-codex", "gpt-6.3-astra");
+		try {
+			send({ type: "get_state", id: "initial-state" });
+			const initial = (await next()).data;
+			if (!isRecord(initial)) throw new Error("Expected the current RPC session state");
+			expect(initial).toMatchObject({ model: { provider: "openai-codex", id: "gpt-6.3-astra" } });
+			expect(initial.thinkingLevel).not.toBe("persistent");
+
+			send({ type: "get_available_thinking_levels", id: "codex-levels" });
+			expect((await next()).data).toMatchObject({ levels: expect.arrayContaining(["off", "max", "persistent"]) });
+
+			for (const level of ["max", "persistent", "off"]) {
+				send({ type: "set_thinking_level", id: `set-${level}`, level });
+				expect(await next()).toMatchObject({ id: `set-${level}`, success: true });
+				send({ type: "get_state", id: `state-${level}` });
+				expect((await next()).data).toMatchObject({ thinkingLevel: level });
+			}
+		} finally {
+			await close();
+		}
+	}, 60000);
+
 	test("approval mode round-trips and invalid wire values leave it unchanged", async () => {
 		const { send, next } = server;
 		for (const mode of ["yolo", "always-ask"]) {
@@ -363,6 +386,7 @@ describe("RPC Pi-compatible primitives (live server)", () => {
 		// Pi-compatible discovery: selectable levels with `off` first.
 		expect(discovered.length).toBeGreaterThan(0);
 		expect(discovered[0]).toBe("off");
+		expect(discovered).not.toContain("persistent");
 		for (const level of discovered) expect(typeof level).toBe("string");
 
 		// Every discovered level must be settable: `off` round-trips.
@@ -373,6 +397,16 @@ describe("RPC Pi-compatible primitives (live server)", () => {
 		send({ type: "get_state", id: "state-off" });
 		const stateOff = await next();
 		expect((stateOff.data as { thinkingLevel: unknown }).thinkingLevel).toBe("off");
+
+		send({ type: "set_thinking_level", id: "set-persistent", level: "persistent" });
+		expect(await next()).toMatchObject({
+			id: "set-persistent",
+			command: "set_thinking_level",
+			success: false,
+			error: "Persistent thinking is not supported by the current model",
+		});
+		send({ type: "get_state", id: "state-after-refusal" });
+		expect((await next()).data).toMatchObject({ thinkingLevel: "off" });
 
 		// Command discovery stays an OMP dialect: the Pi-spelled alias is
 		// intentionally not served (see issue #6).

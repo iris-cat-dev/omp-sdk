@@ -13,7 +13,7 @@ import {
 } from "@oh-my-pi/pi-ai/providers/anthropic-state";
 import { isFireworksFastModelId } from "@oh-my-pi/pi-catalog/fireworks-model-id";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { getSupportedEfforts, minimumSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { logger } from "@oh-my-pi/pi-utils";
 import { classifyDifficulty } from "../auto-thinking/classifier";
@@ -102,22 +102,7 @@ export class ModelControls {
 		this.#scopedModels = options.scopedModels ?? [];
 		this.#serviceTierByFamily = options.serviceTierByFamily ?? {};
 		this.#thinkingLevelCeiling = options.thinkingLevelCeiling;
-		if (options.thinkingLevel === AUTO_THINKING) {
-			// Keep auto pending until the first turn while exposing a valid wire effort.
-			this.#autoThinking = true;
-			this.#thinkingLevel = clampThinkingLevelToCeiling(
-				this.#model,
-				resolveProvisionalAutoLevel(this.#model),
-				this.#thinkingLevelCeiling,
-			);
-		} else {
-			this.#thinkingLevel = clampThinkingLevelToCeiling(
-				this.#model,
-				options.thinkingLevel,
-				this.#thinkingLevelCeiling,
-			);
-		}
-		this.#applyThinkingLevelToAgent(this.#thinkingLevel);
+		this.restoreThinkingLevel(options.thinkingLevel);
 	}
 
 	get #model(): Model | undefined {
@@ -245,6 +230,7 @@ export class ModelControls {
 		}
 
 		const targetModel = await this.#host.modelRegistry.refreshSelectedModelMetadata(model);
+		const preservePersistent = modelsAreEqual(this.#model, targetModel);
 
 		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
 		this.#host.clearActiveRetryFallback();
@@ -265,9 +251,8 @@ export class ModelControls {
 		}
 		this.#host.settings.getStorage()?.recordModelUsage(`${targetModel.provider}/${targetModel.id}`);
 
-		// Re-apply thinking for the newly selected model. Prefer the model's
-		// configured defaultLevel; otherwise preserve the current level (or auto).
-		this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel);
+		// An opted-in mode belongs to the selected model, not its replacement.
+		this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel, preservePersistent);
 		await this.#host.syncAfterModelChange(previousEditMode);
 		return { switched: true };
 	}
@@ -291,6 +276,7 @@ export class ModelControls {
 		}
 
 		const targetModel = await this.#host.modelRegistry.refreshSelectedModelMetadata(model);
+		const preservePersistent = modelsAreEqual(this.#model, targetModel);
 
 		this.#host.modelRegistry.clearSuppressedSelector(formatModelStringWithRouting(targetModel));
 		this.#host.clearActiveRetryFallback();
@@ -306,7 +292,7 @@ export class ModelControls {
 		if (thinkingLevel !== undefined) {
 			this.setThinkingLevel(thinkingLevel);
 		} else {
-			this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel);
+			this.#reapplyThinkingLevel(targetModel.thinking?.defaultLevel, preservePersistent);
 		}
 		await this.#host.syncAfterModelChange(previousEditMode);
 	}
@@ -565,8 +551,17 @@ export class ModelControls {
 
 		if (isChanging) {
 			this.#host.clearInheritedProviderPromptCacheKey();
+			if (effectiveLevel === ThinkingLevel.Persistent && this.#model) {
+				const lastModel = this.#host.sessionManager.getBranchView().findLast(entry => entry.type === "model_change");
+				if (!lastModel) this.#host.sessionManager.appendModelChange(formatModelStringWithRouting(this.#model));
+			}
 			this.#host.sessionManager.appendThinkingLevelChange(effectiveLevel, effectiveLevel);
-			if (persist && effectiveLevel !== undefined && effectiveLevel !== ThinkingLevel.Off) {
+			if (
+				persist &&
+				effectiveLevel !== undefined &&
+				effectiveLevel !== ThinkingLevel.Off &&
+				effectiveLevel !== ThinkingLevel.Persistent
+			) {
 				cfgDefaultThinkingLevel.set(this.#host.settings, effectiveLevel);
 			}
 			this.#host.emit({ type: "thinking_level_changed", thinkingLevel: effectiveLevel });
@@ -578,12 +573,16 @@ export class ModelControls {
 	 * (re-clamping the provisional level to the new model); otherwise re-applies the
 	 * preferred default or the current effective level.
 	 */
-	#reapplyThinkingLevel(preferredDefault?: ThinkingLevel): void {
-		this.setThinkingLevel(
-			this.#autoThinking
-				? AUTO_THINKING
-				: automaticThinkingLevel(this.#model, preferredDefault ?? this.#thinkingLevel),
-		);
+	#reapplyThinkingLevel(preferredDefault?: ThinkingLevel, preservePersistent = false): void {
+		const current = this.#thinkingLevel;
+		const ordinaryDefault = preferredDefault === ThinkingLevel.Persistent ? undefined : preferredDefault;
+		const level =
+			current === ThinkingLevel.Persistent
+				? preservePersistent
+					? current
+					: ordinaryDefault
+				: (ordinaryDefault ?? current);
+		this.setThinkingLevel(this.#autoThinking ? AUTO_THINKING : automaticThinkingLevel(this.#model, level));
 	}
 
 	/** All selectable effort selectors for the active model, in cycle order. */
@@ -601,7 +600,7 @@ export class ModelControls {
 	}
 
 	/**
-	 * Cycle to next thinking level: off → auto → minimal..max → off.
+	 * Cycle through off, auto, and the model's explicit selectors.
 	 * @returns New selector, or undefined if model doesn't support thinking
 	 */
 	cycleThinkingLevel(): ConfiguredThinkingLevel | undefined {
@@ -635,7 +634,7 @@ export class ModelControls {
 		// Models with reasoning but no controllable effort surface (devin-agent
 		// Cascade routes effort via sibling model ids, not a wire param) have
 		// nothing to pick — skip classification rather than discard its result.
-		if (getSupportedEfforts(model).length === 0) return;
+		if (minimumSupportedEffort(model) === undefined) return;
 
 		let resolved: Effort | undefined;
 		if (this.#host.magicKeywordEnabled("ultrathink") && containsMagicKeyword(promptText, "ultrathink")) {

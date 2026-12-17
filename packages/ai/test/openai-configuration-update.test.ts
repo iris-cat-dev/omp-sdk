@@ -174,6 +174,42 @@ describe("openai-codex configuration_update", () => {
 			item.type === "configuration_update" ? [item] : item.role === "user" ? ["user"] : [],
 		);
 
+	it("replays persistent from an independent parent state and leaves its effort timeline intact", async () => {
+		const model = createCodexModel("gpt-6.3-astra", { compat: { supportsConfigurationUpdate: true } });
+		const parent = {
+			apiKey: "token",
+			sessionId: "persistent-parent",
+			providerSessionState: new Map<string, ProviderSessionState>(),
+		};
+		await buildTransformedCodexRequestBody(model, turnContext([firstUser]), { ...parent, reasoning: "high" });
+		const history = [firstUser, firstAssistant, secondUser];
+		const persistent = await buildTransformedCodexRequestBody(model, turnContext(history), {
+			...parent,
+			reasoning: "persistent",
+		});
+		expect(persistent.reasoning?.effort).toBe("high");
+		expect(shape(persistent.input)).toEqual(["user", update("disabled"), "user"]);
+
+		const next = [...history, secondAssistant, { role: "user" as const, content: "extra", timestamp: 5 }];
+		const side = await buildTransformedCodexRequestBody(model, turnContext(next), {
+			...parent,
+			sessionId: "persistent-side",
+			parentSessionId: parent.sessionId,
+			parentProviderSessionState: parent.providerSessionState,
+			providerSessionState: new Map<string, ProviderSessionState>(),
+			reasoning: "persistent",
+			minimizeEffort: true,
+		});
+		expect(side.reasoning?.effort).toBe("high");
+		expect(shape(side.input)).toEqual(["user", update("disabled"), "user", update("low"), "user"]);
+
+		const continued = await buildTransformedCodexRequestBody(model, turnContext(next), {
+			...parent,
+			reasoning: "persistent",
+		});
+		expect(shape(continued.input)).toEqual(["user", update("disabled"), "user", "user"]);
+	});
+
 	it("plans side requests against a copy of the parent's updates", async () => {
 		const model = createCodexModel("gpt-6-astra");
 		const providerSessionState = new Map<string, ProviderSessionState>();

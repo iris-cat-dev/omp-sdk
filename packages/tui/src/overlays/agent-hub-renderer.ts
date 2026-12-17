@@ -134,6 +134,8 @@ function thinkingToken(level: ThinkingLevel): ThemeColor {
 		case ThinkingLevel.XHigh:
 		case ThinkingLevel.Max:
 			return "thinkingXhigh";
+		case ThinkingLevel.Persistent:
+			return "accent";
 		default:
 			return "thinkingOff";
 	}

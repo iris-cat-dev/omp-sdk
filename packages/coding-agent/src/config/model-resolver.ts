@@ -27,6 +27,7 @@ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { ModelRoleLookup } from "@oh-my-pi/pi-tui/overlays/model-browser";
 import type { Api, Effort, KnownProvider, Model, ModelSpec } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { getSupportedStandardEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { resolveBareVariantSelector, resolveVariantSelector } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
@@ -907,7 +908,7 @@ function inferWireRouteThinkingLevel(pattern: string, model: Model<Api>): Config
 	const wireId = normalized.startsWith(providerPrefix) ? normalized.slice(providerPrefix.length) : normalized;
 	if (wireId === model.id.toLowerCase() || wireId === model.requestModelId?.toLowerCase()) return undefined;
 
-	const levels = [ThinkingLevel.Off, ...(model.thinking?.efforts ?? [])];
+	const levels = [ThinkingLevel.Off, ...getSupportedStandardEfforts(model)];
 	const matches = levels.filter(level => routing[level]?.toLowerCase() === wireId);
 	return matches.length === 1 ? parseConfiguredThinkingLevel(matches[0]) : undefined;
 }
@@ -1456,6 +1457,19 @@ export interface ResolvedModelRoleValue {
 	warning: string | undefined;
 }
 
+/** Keep ordinary unresolved selectors for discovery, but never invent Persistent support. */
+function resolveExplicitThinkingLevel(model: Model<Api>, level: ThinkingLevel | undefined): ThinkingLevel | undefined {
+	const resolved = resolveThinkingLevelForModel(model, level);
+	return level === ThinkingLevel.Persistent ? resolved : (resolved ?? level);
+}
+
+function validatePersistentSelector(
+	model: Model<Api>,
+	level: ConfiguredThinkingLevel | undefined,
+): ConfiguredThinkingLevel | undefined {
+	return level === ThinkingLevel.Persistent ? resolveThinkingLevelForModel(model, level) : level;
+}
+
 export function resolveModelRoleValue(
 	roleValue: string | undefined,
 	availableModels: Model<Api>[],
@@ -1490,7 +1504,7 @@ export function resolveModelRoleValue(
 				thinkingLevel: resolved.explicitThinkingLevel
 					? resolved.thinkingLevel === AUTO_THINKING
 						? AUTO_THINKING
-						: (resolveThinkingLevelForModel(resolved.model, resolved.thinkingLevel) ?? resolved.thinkingLevel)
+						: resolveExplicitThinkingLevel(resolved.model, resolved.thinkingLevel)
 					: resolved.thinkingLevel,
 				explicitThinkingLevel: resolved.explicitThinkingLevel,
 				warning: resolved.warning,
@@ -1714,7 +1728,7 @@ export function resolveSessionModelSelector(
 	if (!parsed) return undefined;
 	const model = modelRegistry.find(parsed.provider, parsed.id);
 	if (!model || !modelRegistry.hasConfiguredAuth(model)) return undefined;
-	return { model, thinkingLevel: parsed.thinkingLevel };
+	return { model, thinkingLevel: validatePersistentSelector(model, parsed.thinkingLevel) };
 }
 
 /**
@@ -1883,9 +1897,7 @@ export async function resolveModelScope(
 		if (scopedModels.some(sm => modelsAreEqual(sm.model, model))) return;
 		scopedModels.push({
 			model,
-			thinkingLevel: explicit
-				? (resolveThinkingLevelForModel(model, thinkingLevel) ?? thinkingLevel)
-				: thinkingLevel,
+			thinkingLevel: explicit ? resolveExplicitThinkingLevel(model, thinkingLevel) : thinkingLevel,
 			explicitThinkingLevel: explicit,
 		});
 	};
@@ -2248,7 +2260,7 @@ function resolveCliModelInScope(
 					model: exactSuffixed,
 					selector: formatModelString(exactSuffixed),
 					warning: undefined,
-					thinkingLevel: exactThinkingLevel,
+					thinkingLevel: validatePersistentSelector(exactSuffixed, exactThinkingLevel),
 					error: undefined,
 				};
 			}
@@ -2378,7 +2390,7 @@ function resolveCliModelInScope(
 	return {
 		model,
 		selector,
-		thinkingLevel,
+		thinkingLevel: validatePersistentSelector(model, thinkingLevel),
 		warning,
 		error: undefined,
 	};
@@ -2415,9 +2427,11 @@ export async function findInitialModel(options: {
 		isContinuing,
 		defaultProvider,
 		defaultModelId,
-		defaultThinkingSelector,
+		defaultThinkingSelector: configuredDefaultThinkingSelector,
 		modelRegistry,
 	} = options;
+	const defaultThinkingSelector =
+		configuredDefaultThinkingSelector === ThinkingLevel.Persistent ? undefined : configuredDefaultThinkingSelector;
 
 	let model: Model<Api> | undefined;
 	let thinkingLevel: Effort | undefined;

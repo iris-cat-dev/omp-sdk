@@ -10,7 +10,7 @@ import {
 } from "../config/compaction-threshold";
 import { effect, register } from "../config/registry";
 import { type ServiceTierInheritSettingValue, validateAgentServiceTierOverrides } from "../config/service-tier";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
+import { STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { isRecord, logger, setWorktreesDir } from "@oh-my-pi/pi-utils";
 import { setFeedModelBadgeEnabled } from "@oh-my-pi/pi-tui/render/render-utils";
 import { getThinkingLevelMetadata } from "@oh-my-pi/pi-tui/thinking";
@@ -470,15 +470,15 @@ export const cfgTaskSoftRequestBudgetNotice = register({
 export const cfgTaskMaxEffort = register({
 	id: "task.maxEffort",
 	type: "enum",
-	values: THINKING_EFFORTS,
+	values: STANDARD_EFFORTS,
 	default: "max",
 	ui: {
 		tab: "tasks",
 		group: "Subagents",
 		label: "Maximum Per-Spawn Effort",
 		description:
-			"Maximum reasoning effort allowed for the task tool's per-spawn effort hint. Lower values prevent callers from escalating subagents above this ceiling; the default preserves the model's full range.",
-		options: THINKING_EFFORTS.map(getThinkingLevelMetadata),
+			"Maximum reasoning depth allowed for the task tool's per-spawn effort hint. Lower values prevent callers from escalating subagents above this ceiling; even max excludes persistent mode.",
+		options: STANDARD_EFFORTS.map(getThinkingLevelMetadata),
 	},
 });
 
