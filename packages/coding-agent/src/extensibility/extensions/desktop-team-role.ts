@@ -12,7 +12,7 @@ const WORKER_TEAM_TOOLS = [
 	"team_checkpoint",
 	"team_submit_review",
 ] as const;
-const LEAD_TEAM_TOOLS = [...SHARED_TEAM_TOOLS, ...DELEGATION_TEAM_TOOLS, "team_finish"] as const;
+const LEAD_TEAM_TOOLS = [...SHARED_TEAM_TOOLS, ...DELEGATION_TEAM_TOOLS, "team_wait_for_user", "team_finish"] as const;
 
 export function desktopTeamWorkerToolNames(readOnly: boolean): readonly string[] {
 	return readOnly ? READ_TOOLS : WORKER_TOOLS;
