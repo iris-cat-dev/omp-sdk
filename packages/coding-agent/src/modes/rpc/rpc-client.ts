@@ -1355,6 +1355,12 @@ export class RpcClient {
 		this.#getData(response);
 	}
 
+	/** Ask the session model to suggest the next user message. */
+	async predictNextMessage(): Promise<string | null> {
+		const response = await this.#send({ type: "predict_next_message" }, 20_000);
+		return this.#getData<{ text: string | null }>(response).text;
+	}
+
 	/**
 	 * Get one stable, byte-bounded message page.
 	 */

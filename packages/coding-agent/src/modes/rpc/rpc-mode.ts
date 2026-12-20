@@ -62,6 +62,7 @@ import type { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 import type { RestoredQueuedMessage } from "../../session/agent-session-types";
 import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
+import { captureComposerPredictionSource, runComposerPrediction } from "../../session/composer-prediction";
 import { buildSessionContextView } from "../../session/context-view";
 import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
 import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
@@ -445,8 +446,8 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
 
 /**
  * Commands that skip the serial queue entirely; see {@link dispatchRpcInputFrame}.
- * (`prompt` and `steer_subagent` are also backgrounded there, but start through
- * the serial tail.) `btw_cancel` is synchronous and must overtake a `btw` still
+ * (`predict_next_message`, `prompt` and `steer_subagent` are also backgrounded
+ * there, but start through the serial tail.) `btw_cancel` is synchronous and must overtake a `btw` still
  * starting or a long serial command; `abort_branch_summary` likewise overtakes
  * the `navigate_tree` whose summary it stops.
  * A Set, not a Record: `type` is untrusted input and must not hit prototype keys.
@@ -477,12 +478,13 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
  * backgrounded too, so a cold prediction engine never stalls the command queue
  * behind a keystroke. `live_start`, `live_connect` and `dictation_start` respond only once
  * connected or recording, so they are backgrounded and their stop commands can cancel them.
+ * `predict_next_message` can wait on the model without blocking the command queue.
  * Response correlation is preserved via each command's `id`; ordering across
  * concurrent commands is not guaranteed and clients MUST match on `id`.
  *
  * @returns `undefined` when the frame was routed to a side-channel handler
  *   (extension UI response, host tool/URI frames) or dispatched in the
- *   background (`bash`, `predict_word`, `live_start`, `live_connect`, `dictation_start`, `prompt`, `steer`, `follow_up`, `steer_subagent`). Otherwise a promise that
+ *   background (for example `bash`, `predict_next_message` or `prompt`). Otherwise a promise that
  *   resolves once the response for the command has been emitted via `output`.
  *   Errors from `handleCommand` on a command dispatched inline propagate; the
  *   caller is expected to wrap them.
@@ -507,6 +509,7 @@ export function dispatchRpcInputFrame(parsed: unknown, deps: RpcInputFrameDeps):
 	// via `command.id`.
 	if (
 		BACKGROUND_COMMANDS.has(command.type) ||
+		command.type === "predict_next_message" ||
 		command.type === "prompt" ||
 		command.type === "steer" ||
 		command.type === "dictation_start" ||
@@ -626,9 +629,8 @@ export class RpcInputDispatcher {
 			if (dispatchRpcControlFrame(parsed, this.#deps)) return;
 			const command = parsed as RpcCommand;
 			this.#acceptInput?.(command);
-			// Bash and predict_word retain their immediate side channel. Prompts,
-			// steers, follow-ups and steer_subagent start through the serial tail, but
-			// dispatchRpcInputFrame backgrounds their admission.
+			// Immediate side channels can overtake serial work. Prompt admission and
+			// whole-message predictions start in order but finish in the background.
 			if (BACKGROUND_COMMANDS.has(command.type)) {
 				dispatchRpcInputFrame(command, this.#deps);
 				return;
@@ -1503,6 +1505,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// The writer can fail before the protocol bridges are constructed.
 	let dictationBridge: RpcDictationBridge | undefined = undefined;
 	let titleBridge: RpcSessionTitles | undefined;
+	let composerPredictionAbort: AbortController | undefined;
+	let inputClosed = false;
 	const outputWriter = new RpcOutputWriter(stdout, failure => {
 		void handleRpcOutputFailure(failure, {
 			stderr: process.platform === "win32" ? fs.createWriteStream("", { fd: 2, autoClose: false }) : process.stderr,
@@ -1511,6 +1515,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				try {
 					titleBridge?.dispose();
 					dictationBridge?.dispose();
+					composerPredictionAbort?.abort();
 				} finally {
 					await session.dispose();
 				}
@@ -1609,6 +1614,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	let sessionChangesInProgress = 0;
 	const withSessionChange = async <T>(change: () => Promise<T>): Promise<T> => {
 		sessionChangesInProgress++;
+		composerPredictionAbort?.abort();
 		try {
 			return await change();
 		} finally {
@@ -1907,6 +1913,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		},
 		onShutdown: () => {
 			shutdownState.requested = true;
+			composerPredictionAbort?.abort();
 			sessionTitles.dispose();
 			dictationBridge.dispose();
 		},
@@ -1919,6 +1926,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 	// Output all agent events as JSON; prompt results follow the frame that settled them.
 	session.subscribe(event => {
+		if (
+			event.type === "agent_start" ||
+			event.type === "auto_compaction_start" ||
+			event.type === "manual_compaction_start" ||
+			event.type === "model_changed"
+		) {
+			composerPredictionAbort?.abort();
+		}
 		sessionEvents.forward(event);
 		// Before the prompt-result and settle reports: a goal continuation decided at this
 		// agent_end is scheduled (and reported as pending) before either reads settlement.
@@ -3434,8 +3449,25 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				return success(id, "get_btw_history", { records: await btw.history() });
 
 			// =================================================================
-			// Word prediction
+			// Composer predictions
 			// =================================================================
+
+			case "predict_next_message": {
+				composerPredictionAbort?.abort();
+				if (inputClosed || shutdownState.requested || sessionChangesInProgress > 0 || session.hasAdmittedSubmission) {
+					return success(id, command.type, { text: null });
+				}
+				const source = captureComposerPredictionSource(session);
+				if (!source?.lastMessage) return success(id, command.type, { text: null });
+				const abort = new AbortController();
+				composerPredictionAbort = abort;
+				try {
+					const text = await runComposerPrediction(source, abort.signal);
+					return success(id, command.type, { text: abort.signal.aborted ? null : (text ?? null) });
+				} finally {
+					if (composerPredictionAbort === abort) composerPredictionAbort = undefined;
+				}
+			}
 
 			case "predict_word": {
 				assertNativeCapability("localAssistance", "Word prediction");
@@ -3482,8 +3514,17 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	};
 
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse> => {
-		if (!Object.hasOwn(SESSION_CHANGE_TYPES, command.type)) return handleCommandImpl(command);
-		return withSessionChange(() => handleCommandImpl(command));
+		if (
+			Object.hasOwn(USER_INPUT_TYPES, command.type) ||
+			command.type === "abort" ||
+			command.type === "abort_and_restore_queue"
+		) {
+			composerPredictionAbort?.abort();
+		}
+		if (Object.hasOwn(SESSION_CHANGE_TYPES, command.type) || command.type === "navigate_tree") {
+			return withSessionChange(() => handleCommandImpl(command));
+		}
+		return handleCommandImpl(command);
 	};
 
 	// Deferred shutdown (pi.shutdown() from an extension) must not kill the
@@ -3537,6 +3578,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 	// stdin closed — RPC client is gone. Fail pending side-channel requests
 	// first so active/queued commands can settle, then drain accepted work.
+	inputClosed = true;
+	composerPredictionAbort?.abort();
 	pendingExtensionRequests.rejectAll("RPC client disconnected before extension UI response completed");
 	hostToolBridge.close("RPC client disconnected before host tool execution completed");
 	hostUriBridge.clear("RPC client disconnected before host URI request completed");

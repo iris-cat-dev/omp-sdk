@@ -2053,6 +2053,10 @@ export interface LogoutResult {
 	remainingSource?: string;
 }
 
+export interface PredictNextMessageResult {
+	text: string | null;
+}
+
 export interface PredictWordParams {
 	text: string;
 	cursor: number;
@@ -2175,6 +2179,7 @@ export interface RpcWireCommands {
 	login: { params: LoginParams; result: LoginResult };
 	get_logout_accounts: { params: GetLogoutAccountsParams; result: GetLogoutAccountsResult };
 	logout: { params: LogoutParams; result: LogoutResult };
+	predict_next_message: { params: undefined; result: PredictNextMessageResult };
 	predict_word: { params: PredictWordParams; result: PredictWordResult };
 	predict_word_feedback: { params: PredictWordFeedbackParams; result: undefined };
 	btw: { params: BtwParams; result: BtwResult };

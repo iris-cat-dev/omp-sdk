@@ -468,6 +468,13 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 
 	{
+		name: "predict_next_message",
+		doc: "Ask the session model to suggest the user's next message; null when unavailable.",
+		result: { text: "string | null" },
+		unwrap: "text",
+		timeoutMs: 20_000,
+	},
+	{
 		name: "predict_word",
 		doc: "Ghost-text suffix for the prose word ending at `cursor` (a UTF-16 offset); null when none applies.",
 		params: { text: "string", cursor: "number.integer" },

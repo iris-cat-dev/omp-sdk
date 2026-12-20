@@ -8323,6 +8323,25 @@ func (v *LogoutResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type PredictNextMessageResult struct {
+	Text *string `json:"text"`
+}
+
+func (v *PredictNextMessageResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "PredictNextMessageResult", v.decodeFrom)
+}
+
+func (v *PredictNextMessageResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out PredictNextMessageResult
+	d := fieldDecoder{raw: raw, owner: "PredictNextMessageResult"}
+	d.nullable("text", &out.Text)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type PredictWordResult struct {
 	Suffix *string `json:"suffix"`
 }
@@ -9280,6 +9299,13 @@ func (c Commands) Logout(ctx context.Context, p LogoutCommand) (LogoutResult, er
 	var out LogoutResult
 	err := c.call(ctx, "logout", p, 0, &out)
 	return out, err
+}
+
+// PredictNextMessage sends "predict_next_message": Ask the session model to suggest the user's next message; null when unavailable.
+func (c Commands) PredictNextMessage(ctx context.Context) (*string, error) {
+	var out PredictNextMessageResult
+	err := c.call(ctx, "predict_next_message", nil, 20*time.Second, &out)
+	return out.Text, err
 }
 
 // PredictWordCommand holds the parameters of "predict_word".

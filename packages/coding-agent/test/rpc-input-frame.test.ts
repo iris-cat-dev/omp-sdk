@@ -415,6 +415,45 @@ describe("RpcInputDispatcher", () => {
 		expect(outputs.map(frame => (frame as RpcResponse).id)).toEqual(["after", "predict"]);
 	});
 
+	test("a next-message prediction starts after earlier commands without delaying later ones", async () => {
+		const before = Promise.withResolvers<void>();
+		const prediction = Promise.withResolvers<void>();
+		const started: string[] = [];
+		const { deps, outputs } = makeDeps(async command => {
+			started.push(command.type);
+			if (command.type === "abort_retry") {
+				if (command.id === "before") await before.promise;
+				return { id: command.id, type: "response", command: command.type, success: true };
+			}
+			if (command.type === "predict_next_message") {
+				await prediction.promise;
+				return { id: command.id, type: "response", command: command.type, success: true, data: { text: null } };
+			}
+			throw new Error(`unexpected command type: ${command.type}`);
+		});
+		const dispatcher = new RpcInputDispatcher({ deps });
+		dispatcher.dispatch({ id: "before", type: "abort_retry" });
+		dispatcher.dispatch({ id: "predict", type: "predict_next_message" });
+		dispatcher.dispatch({ id: "after", type: "abort_retry" });
+		await flushMicrotasks();
+		expect(started).toEqual(["abort_retry"]);
+
+		before.resolve();
+		await dispatcher.drain();
+		expect(started).toEqual(["abort_retry", "predict_next_message", "abort_retry"]);
+		expect(outputs.map(frame => (frame as RpcResponse).id)).toEqual(["before", "after"]);
+
+		prediction.resolve();
+		await flushMicrotasks();
+		expect(outputs).toContainEqual({
+			id: "predict",
+			type: "response",
+			command: "predict_next_message",
+			success: true,
+			data: { text: null },
+		});
+	});
+
 	test("a prompt waits for an earlier session change without blocking a later abort", async () => {
 		const reset = Promise.withResolvers<void>();
 		const admission = Promise.withResolvers<void>();

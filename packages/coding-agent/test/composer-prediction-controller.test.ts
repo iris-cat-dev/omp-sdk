@@ -1,12 +1,15 @@
 import { describe, expect, it } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { Message, Model } from "@oh-my-pi/pi-ai";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import {
-	ComposerPredictionController,
-	parseComposerPrediction,
-} from "@oh-my-pi/pi-coding-agent/modes/controllers/composer-prediction-controller";
+import { ComposerPredictionController } from "@oh-my-pi/pi-coding-agent/modes/controllers/composer-prediction-controller";
 import type { EphemeralTurnOptions, EphemeralTurnResult } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
+import {
+	captureComposerPredictionSource,
+	parseComposerPrediction,
+	runComposerPrediction,
+} from "@oh-my-pi/pi-coding-agent/session/composer-prediction";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 
 describe("parseComposerPrediction", () => {
@@ -28,8 +31,6 @@ describe("parseComposerPrediction", () => {
 interface PendingTurn {
 	options: EphemeralTurnOptions;
 	resolve: (result: EphemeralTurnResult) => void;
-	/** Settles after the controller's own continuation, which awaited it first. */
-	promise: Promise<EphemeralTurnResult>;
 }
 
 interface HarnessOptions {
@@ -64,7 +65,7 @@ function harness(options: HarnessOptions = {}) {
 		ephemeralMaxTokensPreservesRequest: () => options.capPreservesRequest ?? true,
 		runEphemeralTurn(turnOptions: EphemeralTurnOptions): Promise<EphemeralTurnResult> {
 			const { promise, resolve } = Promise.withResolvers<EphemeralTurnResult>();
-			turns.push({ options: turnOptions, resolve, promise });
+			turns.push({ options: turnOptions, resolve });
 			return promise;
 		},
 	};
@@ -86,11 +87,12 @@ function harness(options: HarnessOptions = {}) {
 			stopReason: "stop",
 		} as unknown as EphemeralTurnResult["assistantMessage"];
 		turn.resolve({ replyText, assistantMessage });
-		await turn.promise;
+		await setImmediate();
 	};
 	return {
 		controller: new ComposerPredictionController(ctx, { deadlineMs: options.deadlineMs }),
 		turns,
+		session,
 		messages,
 		firstLeafId,
 		reply,
@@ -195,5 +197,35 @@ describe("ComposerPredictionController", () => {
 		expect(controller.text).toBeUndefined();
 		await reply(2, "latest prediction");
 		expect(controller.text).toBe("latest prediction");
+	});
+});
+
+describe("runComposerPrediction", () => {
+	it("returns a normalized guess and records exactly one side request without changing chat history", async () => {
+		const { session, turns, messages, reply, usageEntries, firstLeafId } = harness();
+		const source = captureComposerPredictionSource(
+			session as unknown as Parameters<typeof captureComposerPredictionSource>[0],
+		)!;
+		const prediction = runComposerPrediction(source, new AbortController().signal);
+		expect(turns[0]!.options.promptText).toContain("NO_PREDICTION");
+		expect(turns[0]!.options.minimizeEffort).toBe(true);
+		await reply(0, "“run the\n  tests”");
+		expect(await prediction).toBe("run the tests");
+		expect(messages).toHaveLength(1);
+		expect(usageEntries()).toEqual([
+			expect.objectContaining({ purpose: "composer-prediction", parentId: firstLeafId }),
+		]);
+	});
+
+	it("drops the reply if the active model is rebound while the request is running", async () => {
+		const { session, reply, usageEntries } = harness();
+		const source = captureComposerPredictionSource(
+			session as unknown as Parameters<typeof captureComposerPredictionSource>[0],
+		)!;
+		const prediction = runComposerPrediction(source, new AbortController().signal);
+		session.model = { ...MODEL };
+		await reply(0, "stale guess");
+		expect(await prediction).toBeUndefined();
+		expect(usageEntries()).toHaveLength(1);
 	});
 });

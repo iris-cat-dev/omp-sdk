@@ -304,6 +304,23 @@ it fails when the credential is no longer stored. `remainingSource` names the so
 that still authenticates the provider: another stored credential, an environment
 variable, or a config key.
 
+### Next-message prediction
+
+- `{ id?, type: "predict_next_message" }` → `data: { text: string | null }`
+
+An opt-in composer suggestion for hosts. Request it after a live turn completes
+when the current composer is empty. This is one model call, using the same
+prompt and cached context as the terminal's whole-message prediction. It records
+model usage, but does not execute tools, add chat messages, or submit the suggestion.
+Nothing runs unless the host makes a request.
+
+The command finishes in the background and has a 15-second inference deadline;
+match responses by `id`. An unavailable session (for example one that is
+streaming, compacting, or has no model), a superseded request, or a model reply
+without a usable guess returns `text: null`. Treat unsupported commands or
+transport failures as no suggestion, and discard late responses when the
+turn, conversation, or composer has changed.
+
 ### Word prediction
 
 - `{ id?, type: "predict_word", text: string, cursor: number }` → `data: { suffix: string | null }`

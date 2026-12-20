@@ -4083,6 +4083,11 @@ class WireClient:
         params["credentialId"] = credential_id
         return parse_logout_result(self._command("logout", params), "logout")
 
+    def predict_next_message(self) -> str | None:
+        """Ask the session model to suggest the user's next message; null when unavailable."""
+        params: dict[str, object] = {}
+        return required(expect_object(self._command("predict_next_message", params, timeout=20), "predict_next_message"), "text", nullable(decode_str), "predict_next_message")
+
     def predict_word(self, text: str, cursor: int) -> str | None:
         """Ghost-text suffix for the prose word ending at `cursor` (a UTF-16 offset); null when none applies."""
         params: dict[str, object] = {}

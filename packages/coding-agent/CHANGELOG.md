@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added `predict_next_message` RPC for opt-in composer suggestions. It reuses the active conversation's model and prompt cache, records usage, and does not append a chat message or execute tools.
 - Added opt-in Persistent thinking for supported Codex models, including GPT‑6.3 Astra. CLI and Node RPC expose it as `persistent`; root turns receive a renewable task deadline and side requests do not inherit it.
 - `web_search` grounds with Google Search on a Google AI Ultra plan login (`google-ai-ultra`).
 - Added native Desktop Plan mode: review submitted session-local Markdown, refine it, or approve that exact revision after reopening the session.

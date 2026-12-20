@@ -5974,6 +5974,12 @@ pub struct LogoutResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PredictNextMessageResult {
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PredictWordParams {
 	pub text: String,
 	pub cursor: i64,
@@ -7973,6 +7979,20 @@ impl Command for LogoutCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<LogoutResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Ask the session model to suggest the user's next message; null when unavailable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PredictNextMessageCommand {}
+
+impl Command for PredictNextMessageCommand {
+	const NAME: &'static str = "predict_next_message";
+	const TIMEOUT_MS: Option<u64> = Some(20000);
+	type Output = Option<String>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<PredictNextMessageResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.text)
 	}
 }
 
