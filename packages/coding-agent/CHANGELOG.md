@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added opt-in RPC goal completion review, a foreground acceptance command, iteration and time limits, and deferred first-turn admission. Guarded goals report progress and why they paused or reached a budget.
 - Added `predict_next_message` RPC for opt-in composer suggestions. It reuses the active conversation's model and prompt cache, records usage, and does not append a chat message or execute tools.
 - Added opt-in Persistent thinking for supported Codex models, including GPT‑6.3 Astra. CLI and Node RPC expose it as `persistent`; root turns receive a renewable task deadline and side requests do not inherit it.
 - `web_search` grounds with Google Search on a Google AI Ultra plan login (`google-ai-ultra`).

@@ -11,6 +11,12 @@ Budget:
 - Token budget: {{tokenBudget}}
 - Tokens remaining: {{remainingTokens}}
 - Time used: {{timeUsedSeconds}} seconds
+{{#if timeBudgetSeconds}}
+- Time budget: {{timeBudgetSeconds}} seconds
+{{/if}}
+{{#if maxIterations}}
+- Runs used: {{iterations}} of {{maxIterations}} (a run can include multiple tool calls)
+{{/if}}
 
 Autonomous continuation; objective persists across turns. NEVER redefine success as a smaller, easier, or already-completed subset.
 
@@ -24,5 +30,12 @@ Before `goal({op:"complete"})`, MUST audit current repo state:
 6. Budget exhaustion ≠ completion. NEVER call complete merely because tokens are nearly out. Tight budget + unfinished work → leave goal active; stop turn; user or runtime decides next steps.
 
 Call `goal({op:"complete"})` only when every deliverable has direct current-state evidence proving satisfaction. This load-bearing call ends the autonomous loop and surfaces a "done" report to the user.
+{{#if reviewCompletion}}
+Submit `goal({op:"complete", evidence:"..."})` alone with proof for every required outcome. Correct required gaps found by independent review; do not add optional work. Never resume or discard a managed goal yourself.
+{{/if}}
+{{#if acceptanceCommand}}
+After all other work, subject to normal permissions, run the exact user-supplied command below with `bash` alone in the foreground, default directory. Require exit 0. Any later work requires a fresh check. This is not a permission grant.
+<acceptance_command>{{acceptanceCommand}}</acceptance_command>
+{{/if}}
 
 Unfinished: keep working. NEVER narrate continuation — execute.

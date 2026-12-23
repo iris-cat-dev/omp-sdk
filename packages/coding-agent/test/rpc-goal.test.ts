@@ -46,7 +46,7 @@ describe("RPC goal command", () => {
 
 	async function start(options: {
 		continuation: boolean;
-		script?: "complete" | "idle" | "slow";
+		script?: "complete" | "idle" | "slow" | "bookkeeping" | "repeat" | "failed";
 		plan?: boolean;
 		persist?: boolean;
 	}): Promise<RpcClient> {
@@ -71,6 +71,7 @@ describe("RPC goal command", () => {
 		const rpc = await start({ continuation: false });
 		expect(await rpc.goal("get")).toEqual({ goal: null, state: null });
 		expect((await rpc.getState()).goal).toBeNull();
+		expect((await rpc.getState()).goalReviewSupported).toBeUndefined();
 
 		const created = await rpc.goal("create", { objective: "  ship it  ", tokenBudget: 5000 });
 		expect(created.goal).toMatchObject({ objective: "ship it", status: "active", tokenBudget: 5000 });
@@ -112,11 +113,141 @@ describe("RPC goal command", () => {
 		expect(continuations).toHaveLength(1);
 	}, 30_000);
 
+	test("a deferred goal runs on the host prompt, corrects a text-only yield, then respects the iteration limit", async () => {
+		const rpc = await start({ continuation: true, script: "idle" });
+		expect((await rpc.getState()).goalReviewSupported).toBe(true);
+		await rpc.goal("create", {
+			objective: "Finish both steps",
+			reviewCompletion: true,
+			maxIterations: 2,
+			deferContinuation: true,
+		});
+		expect(await rpc.getState()).toMatchObject({
+			isSettled: true,
+			messageCount: 0,
+			goal: { goal: { iterations: 0 } },
+		});
+		await rpc.promptAndWait("Start with step one");
+		await rpc.waitForSettled(15_000);
+		const state = await rpc.getState();
+		expect(state.goal).toMatchObject({
+			enabled: false,
+			goal: { iterations: 2, status: "budget-limited", stopReason: "iterations" },
+		});
+		const messages = await rpc.getMessages();
+		expect(
+			messages.filter(message => message.role === "custom" && message.customType === "goal-continuation"),
+		).toHaveLength(1);
+		expect(state.dumpTools?.map(tool => tool.name)).not.toContain("goal");
+		expect(await rejectionOf(rpc.goal("resume"))).toMatchObject({ command: "goal" });
+		expect((await rpc.goal("pause")).goal?.status).toBe("budget-limited");
+	}, 30_000);
+
+	test("an upgraded legacy goal pauses after consecutive empty runs and does not restart on ordinary input", async () => {
+		const rpc = await start({ continuation: true, script: "idle" });
+		await rpc.goal("create", { objective: "Legacy goal", deferContinuation: true });
+		await rpc.goal("pause");
+		await rpc.goal("resume", { reviewCompletion: true });
+		await rpc.waitForSettled(15_000);
+		expect((await rpc.getState()).goal?.goal).toMatchObject({
+			reviewCompletion: true,
+			status: "paused",
+			iterations: 2,
+			stopReason: "no-progress",
+		});
+		await rpc.promptAndWait("Show the diagnosis");
+		await rpc.waitForSettled(15_000);
+		expect((await rpc.goal("get")).goal).toMatchObject({ status: "paused", iterations: 2 });
+	}, 30_000);
+
+	test("rephrasing the intent of a tool with identical inputs and results is not progress", async () => {
+		const rpc = await start({ continuation: true, script: "repeat" });
+		await rpc.goal("create", { objective: "Finish the work", reviewCompletion: true });
+		await rpc.waitForSettled(15_000);
+		expect((await rpc.getState()).goal?.goal).toMatchObject({
+			iterations: 2,
+			status: "paused",
+			stopReason: "no-progress",
+		});
+	}, 30_000);
+
+	test("repeated goal reads cannot keep a single agent loop alive by changing their own usage", async () => {
+		const rpc = await start({ continuation: true, script: "bookkeeping" });
+		await rpc.goal("create", { objective: "No busy loops", reviewCompletion: true });
+		await rpc.waitForSettled(15_000);
+		const state = await rpc.getState();
+		expect(state.goal?.goal).toMatchObject({
+			iterations: 1,
+			status: "paused",
+			stopReason: "no-progress",
+			tokensUsed: 30,
+		});
+	}, 30_000);
+
+	test("token exhaustion stops at the first tool checkpoint instead of running another model call", async () => {
+		const rpc = await start({ continuation: true, script: "bookkeeping" });
+		await rpc.goal("create", { objective: "Stop early", tokenBudget: 10, reviewCompletion: true });
+		await rpc.waitForSettled(15_000);
+		expect((await rpc.getState()).goal?.goal).toMatchObject({
+			status: "budget-limited",
+			stopReason: "tokens",
+			tokensUsed: 10,
+			iterations: 1,
+		});
+		const calls = (await rpc.getMessages()).filter(
+			message => message.role === "toolResult" && message.toolName === "goal",
+		);
+		expect(calls).toHaveLength(1);
+	}, 30_000);
+
+	test("a blocked todo list does not leave a reviewed goal active or spend an iteration", async () => {
+		const rpc = await start({ continuation: true, script: "idle" });
+		await rpc.setTodos([{ name: "Verify", tasks: [{ content: "Waiting for credentials", status: "blocked" }] }]);
+		const created = await rpc.goal("create", { objective: "Verify", reviewCompletion: true });
+		expect(created.goal?.status).toBe("paused");
+		const state = await rpc.getState();
+		expect(state.goal?.goal).toMatchObject({ status: "paused", stopReason: "blocked", iterations: 0 });
+		expect(state.isSettled).toBe(true);
+	}, 30_000);
+
+	test("deadline interrupts a stalled model without waiting for another tool or end event", async () => {
+		const rpc = await start({ continuation: true, script: "slow" });
+		await rpc.goal("create", {
+			objective: "Time-box a slow operation",
+			reviewCompletion: true,
+			timeBudgetSeconds: 1,
+		});
+		await rpc.waitForSettled(10_000);
+		const state = await rpc.getState();
+		expect(state.isStreaming).toBe(false);
+		expect(state.goal?.goal).toMatchObject({ status: "budget-limited", stopReason: "time", iterations: 1 });
+		expect(state.goal?.goal.timeUsedSeconds).toBeGreaterThanOrEqual(1);
+	}, 30_000);
+
+	test("a terminal error after tool activity does not schedule a continuation", async () => {
+		const rpc = await start({ continuation: true, script: "failed" });
+		await rpc.setAutoRetry(false);
+		await rpc.goal("create", { objective: "Attempt the task", reviewCompletion: true });
+		await rpc.waitForSettled(15_000);
+		expect((await rpc.getState()).goal?.goal).toMatchObject({ status: "paused", stopReason: "error", iterations: 1 });
+	}, 30_000);
+
 	test("create refuses a second goal, a paused goal, and invalid input; pause/resume/drop restore tools", async () => {
 		const rpc = await start({ continuation: false });
 		const refused = { command: "goal" };
 		expect(await rejectionOf(rpc.goal("create", { objective: "   " }))).toMatchObject(refused);
 		expect(await rejectionOf(rpc.goal("create", { objective: "x", tokenBudget: 0 }))).toMatchObject(refused);
+		expect(await rejectionOf(rpc.goal("create", { objective: "x", maxIterations: 1.5 }))).toMatchObject(refused);
+		expect(await rejectionOf(rpc.goal("create", { objective: "x", timeBudgetSeconds: -5 }))).toMatchObject(refused);
+		expect(
+			await rejectionOf(rpc.goal("create", { objective: "x", tokenBudget: Number.MAX_SAFE_INTEGER + 1 })),
+		).toMatchObject(refused);
+		expect(await rejectionOf(rpc.goal("create", { objective: "x", acceptanceCommand: "   " }))).toMatchObject(
+			refused,
+		);
+		expect(
+			await rejectionOf(rpc.goal("create", { objective: "x", reviewCompletion: "true" as unknown as boolean })),
+		).toMatchObject(refused);
 		expect(await rejectionOf(rpc.goal("resume"))).toMatchObject(refused);
 
 		const toolsBefore = (await rpc.getState()).dumpTools?.map(tool => tool.name) ?? [];

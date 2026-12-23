@@ -7,7 +7,12 @@ import {
 	renderTrustedObjective,
 } from "@oh-my-pi/pi-coding-agent/goals/runtime";
 import type { Goal } from "@oh-my-pi/pi-tui/tools/goal";
-import type { GoalModeState, GoalRuntimeEvent, GoalTokenUsage } from "@oh-my-pi/pi-coding-agent/goals/state";
+import {
+	type GoalModeState,
+	type GoalRuntimeEvent,
+	type GoalTokenUsage,
+	goalFromModeData,
+} from "@oh-my-pi/pi-coding-agent/goals/state";
 import { escapeXmlText } from "@oh-my-pi/pi-utils";
 
 function createUsage(overrides: Partial<GoalTokenUsage> = {}): GoalTokenUsage {
@@ -53,11 +58,19 @@ function cloneEvent(event: GoalRuntimeEvent): GoalRuntimeEvent {
 	return { ...event };
 }
 
-function createHarness(initial: { state?: GoalModeState; usage?: GoalTokenUsage; now?: number } = {}) {
+function createHarness(
+	initial: {
+		state?: GoalModeState;
+		usage?: GoalTokenUsage;
+		now?: number;
+		reviewCompletion?: GoalRuntimeHost["reviewCompletion"];
+	} = {},
+) {
 	let state = cloneState(initial.state);
 	let usage = createUsage(initial.usage);
 	let now = initial.now ?? 0;
 	const events: GoalRuntimeEvent[] = [];
+	const stops: Array<Goal | undefined> = [];
 	const persists: Array<{ mode: "goal" | "goal_paused" | "none"; state?: GoalModeState }> = [];
 	const hiddenMessages: Array<{ customType: string; content: string; deliverAs?: "steer" | "followUp" | "nextTurn" }> =
 		[];
@@ -67,6 +80,10 @@ function createHarness(initial: { state?: GoalModeState; usage?: GoalTokenUsage;
 			state = cloneState(next);
 		},
 		getCurrentUsage: () => createUsage(usage),
+		reviewCompletion: initial.reviewCompletion,
+		stopRun: () => {
+			stops.push(state?.goal);
+		},
 		emit: async event => {
 			events.push(cloneEvent(event));
 		},
@@ -80,6 +97,7 @@ function createHarness(initial: { state?: GoalModeState; usage?: GoalTokenUsage;
 	};
 	return {
 		runtime: new GoalRuntime(host),
+		stops,
 		getState: () => cloneState(state),
 		setState: (next: GoalModeState | undefined) => {
 			state = cloneState(next);
@@ -95,6 +113,147 @@ function createHarness(initial: { state?: GoalModeState; usage?: GoalTokenUsage;
 		hiddenMessages,
 	};
 }
+
+describe("guarded goal runs", () => {
+	it("restores limits and usage after a session switch without spending another iteration or charging idle time", async () => {
+		const first = createHarness();
+		await first.runtime.createGoal({
+			objective: "Ship",
+			reviewCompletion: true,
+			acceptanceCommand: "  bun test  ",
+			timeBudgetSeconds: 5,
+			tokenBudget: 40,
+			maxIterations: 3,
+		});
+		await first.runtime.onAgentStart();
+		first.runtime.onTurnStart("model-call-1", createUsage());
+		first.advance(2_100);
+		first.setUsage({ input: 3, cacheWrite: 2, cacheRead: 100 });
+		await first.runtime.onToolCompleted("read");
+		first.runtime.onTurnStart("model-call-2", createUsage({ input: 3, cacheWrite: 2, cacheRead: 100 }));
+		first.setUsage({ input: 8, cacheWrite: 2 });
+		await first.runtime.onAgentEnd();
+		first.runtime.clearAccounting();
+		const goal = goalFromModeData({ goal: first.persists.at(-1)?.state?.goal });
+		if (!goal) throw new Error("Expected durable goal");
+		const reopened = createHarness({ state: { enabled: true, mode: "active", goal }, now: 500_000 });
+		await reopened.runtime.onThreadResumed({ preserveActiveGoal: true });
+		expect(reopened.runtime.buildContinuationPrompt()).toBeUndefined();
+		expect(reopened.getState()?.goal).toMatchObject({
+			status: "paused",
+			iterations: 1,
+			maxIterations: 3,
+			timeUsedSeconds: 2,
+			timeBudgetSeconds: 5,
+			tokenBudget: 40,
+			tokensUsed: 10,
+			acceptanceCommand: "bun test",
+			reviewCompletion: true,
+		});
+		reopened.advance(300_000);
+		await reopened.runtime.resumeGoal({ reviewCompletion: false });
+		await reopened.runtime.onAgentStart();
+		reopened.runtime.onTurnStart("model-call-3", createUsage());
+		reopened.advance(3_000);
+		await reopened.runtime.onToolCompleted("read");
+		await reopened.runtime.onTaskAborted({ reason: "interrupted" });
+		expect(reopened.stops).toHaveLength(1);
+		expect(reopened.persists.at(-1)).toMatchObject({
+			mode: "goal_paused",
+			state: {
+				enabled: false,
+				goal: {
+					iterations: 2,
+					status: "budget-limited",
+					stopReason: "time",
+					timeUsedSeconds: 5,
+					reviewCompletion: true,
+				},
+			},
+		});
+		await expect(reopened.runtime.resumeGoal()).rejects.toThrow();
+	});
+
+	it("will not restore malformed limits as an unbounded goal", () => {
+		const goal = createGoal({ reviewCompletion: true, iterations: 1, maxIterations: 2 });
+		expect(goalFromModeData({ goal: { ...goal, maxIterations: 0 } })).toBeUndefined();
+		expect(goalFromModeData({ goal: { ...goal, timeBudgetSeconds: null } })).toBeUndefined();
+		expect(goalFromModeData({ goal: { ...goal, iterations: -1 } })).toBeUndefined();
+		expect(goalFromModeData({ goal: { ...goal, reviewCompletion: "yes" } })).toBeUndefined();
+		expect(goalFromModeData({ goal: { ...goal, acceptanceCommand: " " } })).toBeUndefined();
+	});
+
+	it("allows verified completion on the last iteration but not a replacement or a budget reset", async () => {
+		let approved = false;
+		const harness = createHarness({ reviewCompletion: async () => ({ approved }) });
+		await harness.runtime.createGoal({ objective: "Ship", reviewCompletion: true, maxIterations: 1 });
+		await harness.runtime.onAgentStart();
+		harness.runtime.onTurnStart("model-call", createUsage());
+		await expect(harness.runtime.replaceGoal({ objective: "Declare victory" })).rejects.toThrow();
+		await expect(harness.runtime.onBudgetMutated(undefined)).rejects.toThrow();
+		await expect(harness.runtime.completeGoalFromTool()).rejects.toThrow();
+		expect(harness.getState()?.goal.status).toBe("active");
+		approved = true;
+		const completed = await harness.runtime.completeGoalFromTool("Verified all requirements");
+		await harness.runtime.onAgentEnd();
+		expect(completed).toMatchObject({ iterations: 1, maxIterations: 1, status: "complete" });
+		expect(harness.stops).toHaveLength(0);
+	});
+
+	it("charges judge usage before committing approval and preserves exhaustion through interruption", async () => {
+		const harness = createHarness({
+			reviewCompletion: async () => {
+				harness.setUsage({ input: 9, output: 1 });
+				return { approved: true };
+			},
+		});
+		await harness.runtime.createGoal({ objective: "Ship", tokenBudget: 10, reviewCompletion: true });
+		await harness.runtime.onAgentStart();
+		harness.runtime.onTurnStart("model-call", createUsage());
+		await expect(harness.runtime.completeGoalFromTool()).rejects.toThrow();
+		await harness.runtime.onTaskAborted({ reason: "interrupted" });
+		expect(harness.getState()?.goal).toMatchObject({
+			status: "budget-limited",
+			stopReason: "tokens",
+			tokensUsed: 10,
+		});
+		expect(harness.stops).toHaveLength(1);
+		expect(harness.hiddenMessages).toHaveLength(0);
+	});
+
+	it("acceptance without a reviewer fails closed rather than accepting the model's claim", async () => {
+		const harness = createHarness();
+		await harness.runtime.createGoal({ objective: "Ship", acceptanceCommand: "bun test" });
+		await expect(harness.runtime.completeGoalFromTool("passed")).rejects.toThrow();
+		expect(harness.getState()?.goal).toMatchObject({ status: "paused", stopReason: "review-failed" });
+	});
+
+	it("does not let stale evidence or a review racing pause and resume complete the goal", async () => {
+		const reviewing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let fresh = false;
+		const harness = createHarness({
+			reviewCompletion: async () => {
+				if (fresh) {
+					reviewing.resolve();
+					await release.promise;
+				}
+				return { approved: true, isCurrent: () => fresh };
+			},
+		});
+		await harness.runtime.createGoal({ objective: "Ship", reviewCompletion: true });
+		await expect(harness.runtime.completeGoalFromTool()).rejects.toThrow();
+		expect(harness.getState()?.goal.status).toBe("active");
+		fresh = true;
+		const pending = harness.runtime.completeGoalFromTool();
+		await reviewing.promise;
+		await harness.runtime.pauseGoal();
+		await harness.runtime.resumeGoal();
+		release.resolve();
+		await expect(pending).rejects.toThrow();
+		expect(harness.getState()?.goal.status).toBe("active");
+	});
+});
 
 describe("goal runtime", () => {
 	it("counts cache writes but ignores cache reads in token deltas", () => {

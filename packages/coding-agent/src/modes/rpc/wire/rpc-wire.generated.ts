@@ -408,6 +408,8 @@ export type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
 
 export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
 
+export type GoalStopReason = "iterations" | "time" | "tokens" | "blocked" | "no-progress" | "review-failed" | "error";
+
 export type DesktopPlanChoice = "approve" | "refine";
 
 export interface DesktopPlanReview {
@@ -546,6 +548,12 @@ export interface Goal {
 	timeUsedSeconds: number;
 	createdAt: number;
 	updatedAt: number;
+	reviewCompletion?: boolean;
+	acceptanceCommand?: string;
+	iterations?: number;
+	maxIterations?: number;
+	timeBudgetSeconds?: number;
+	stopReason?: GoalStopReason;
 	tokenBudget?: number;
 }
 
@@ -594,6 +602,8 @@ export interface SessionState {
 	approvalMode?: ApprovalMode;
 	/** True for a trusted Desktop Team Worker in native YOLO mode. */
 	desktopTeamWorker?: boolean;
+	/** Reviewed goals can be started immediately or deferred until a host prompt. */
+	goalReviewSupported?: boolean;
 	isStreaming?: boolean;
 	isCompacting?: boolean;
 	steeringMode?: QueueMode;
@@ -1741,6 +1751,11 @@ export interface GoalParams {
 	op: GoalOp;
 	objective?: string;
 	token_budget?: number;
+	max_iterations?: number;
+	time_budget_seconds?: number;
+	acceptance_command?: string;
+	review_completion?: boolean;
+	defer_continuation?: boolean;
 }
 
 export interface SetAskDialogParams {

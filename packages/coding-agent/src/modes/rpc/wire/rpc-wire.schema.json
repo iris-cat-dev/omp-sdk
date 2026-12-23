@@ -2509,6 +2509,18 @@
 			],
 			"type": "string"
 		},
+		"GoalStopReason": {
+			"enum": [
+				"iterations",
+				"time",
+				"tokens",
+				"blocked",
+				"no-progress",
+				"review-failed",
+				"error"
+			],
+			"type": "string"
+		},
 		"DesktopPlanChoice": {
 			"enum": [
 				"approve",
@@ -2997,6 +3009,24 @@
 				"updatedAt": {
 					"type": "integer"
 				},
+				"reviewCompletion": {
+					"type": "boolean"
+				},
+				"acceptanceCommand": {
+					"type": "string"
+				},
+				"iterations": {
+					"type": "integer"
+				},
+				"maxIterations": {
+					"type": "integer"
+				},
+				"timeBudgetSeconds": {
+					"type": "integer"
+				},
+				"stopReason": {
+					"$ref": "#/$defs/GoalStopReason"
+				},
 				"tokenBudget": {
 					"type": "integer"
 				}
@@ -3149,6 +3179,10 @@
 				"desktopTeamWorker": {
 					"type": "boolean",
 					"description": "True for a trusted Desktop Team Worker in native YOLO mode."
+				},
+				"goalReviewSupported": {
+					"type": "boolean",
+					"description": "Reviewed goals can be started immediately or deferred until a host prompt."
 				},
 				"isStreaming": {
 					"type": "boolean",
@@ -6926,6 +6960,21 @@
 				},
 				"token_budget": {
 					"type": "integer"
+				},
+				"max_iterations": {
+					"type": "integer"
+				},
+				"time_budget_seconds": {
+					"type": "integer"
+				},
+				"acceptance_command": {
+					"type": "string"
+				},
+				"review_completion": {
+					"type": "boolean"
+				},
+				"defer_continuation": {
+					"type": "boolean"
 				}
 			},
 			"required": [

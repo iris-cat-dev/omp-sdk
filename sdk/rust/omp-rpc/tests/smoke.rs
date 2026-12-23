@@ -99,11 +99,21 @@ fn smoke_real_server() {
 	println!("get_available_commands: {} commands", commands.len());
 	drain(&events, &mut seen, Duration::from_millis(500));
 
+	let goal_command = |op| GoalCommand {
+		op,
+		objective:           None,
+		token_budget:        None,
+		max_iterations:      None,
+		time_budget_seconds: None,
+		acceptance_command:  None,
+		review_completion:   None,
+		defer_continuation:  None,
+	};
 	let created = client
 		.call(&GoalCommand {
-			op:           GoalOp::Create,
 			objective:    Some("smoke objective".into()),
 			token_budget: Some(5000),
+			..goal_command(GoalOp::Create)
 		})
 		.unwrap();
 	println!(
@@ -113,13 +123,9 @@ fn smoke_real_server() {
 			.as_ref()
 			.map(|goal| (&goal.objective, goal.status))
 	);
-	let paused = client
-		.call(&GoalCommand { op: GoalOp::Pause, objective: None, token_budget: None })
-		.unwrap();
+	let paused = client.call(&goal_command(GoalOp::Pause)).unwrap();
 	println!("goal pause: {:?}", paused.goal.as_ref().map(|goal| goal.status));
-	let dropped = client
-		.call(&GoalCommand { op: GoalOp::Drop, objective: None, token_budget: None })
-		.unwrap();
+	let dropped = client.call(&goal_command(GoalOp::Drop)).unwrap();
 	println!("goal drop: {:?}", dropped.goal.as_ref().map(|goal| goal.status));
 
 	let phases = client

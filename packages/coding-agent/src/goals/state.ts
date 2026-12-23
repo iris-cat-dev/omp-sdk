@@ -1,7 +1,8 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { stableStringifyJson } from "@oh-my-pi/pi-utils";
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
-import { type Goal } from "@oh-my-pi/pi-tui/tools/goal";
+import type { Goal, GoalStatus, GoalStopReason } from "@oh-my-pi/pi-tui/tools/goal";
+import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import type { UsageStatistics } from "../session/session-entries";
 
 export interface GoalModeState {
@@ -41,6 +42,37 @@ export function withoutHiddenGoalInstructions(messages: AgentMessage[]): AgentMe
 	return kept;
 }
 
+/** Legacy token-only goals keep the TUI's steer-and-report budget behavior. */
+export function isGuardedGoal(goal: Goal): boolean {
+	return (
+		goal.reviewCompletion === true ||
+		goal.acceptanceCommand !== undefined ||
+		goal.maxIterations !== undefined ||
+		goal.timeBudgetSeconds !== undefined
+	);
+}
+
+export function isGoalLimit(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+const statuses: Record<GoalStatus, true> = {
+	active: true,
+	paused: true,
+	complete: true,
+	"budget-limited": true,
+	dropped: true,
+};
+const stopReasons: Record<GoalStopReason, true> = {
+	iterations: true,
+	time: true,
+	tokens: true,
+	blocked: true,
+	"no-progress": true,
+	"review-failed": true,
+	error: true,
+};
+
 /** Rebuild a persisted goal from `mode_change` data; undefined when the record is malformed. */
 export function goalFromModeData(modeData: Record<string, unknown> | undefined): Goal | undefined {
 	const goal = modeData?.goal;
@@ -50,18 +82,41 @@ export function goalFromModeData(modeData: Record<string, unknown> | undefined):
 		typeof value.id !== "string" ||
 		typeof value.objective !== "string" ||
 		typeof value.status !== "string" ||
+		!Object.hasOwn(statuses, value.status) ||
+		(value.stopReason !== undefined &&
+			(typeof value.stopReason !== "string" || !Object.hasOwn(stopReasons, value.stopReason))) ||
+		(value.reviewCompletion !== undefined && typeof value.reviewCompletion !== "boolean") ||
+		(value.acceptanceCommand !== undefined &&
+			(typeof value.acceptanceCommand !== "string" || !value.acceptanceCommand.trim())) ||
+		(value.maxIterations !== undefined && !isGoalLimit(value.maxIterations)) ||
+		(value.timeBudgetSeconds !== undefined && !isGoalLimit(value.timeBudgetSeconds)) ||
+		(value.tokenBudget !== undefined && !isGoalLimit(value.tokenBudget)) ||
+		(value.iterations !== undefined &&
+			(typeof value.iterations !== "number" || !Number.isSafeInteger(value.iterations) || value.iterations < 0)) ||
 		typeof value.tokensUsed !== "number" ||
+		!Number.isSafeInteger(value.tokensUsed) ||
+		value.tokensUsed < 0 ||
 		typeof value.timeUsedSeconds !== "number" ||
+		!Number.isFinite(value.timeUsedSeconds) ||
+		value.timeUsedSeconds < 0 ||
 		typeof value.createdAt !== "number" ||
-		typeof value.updatedAt !== "number"
+		!Number.isFinite(value.createdAt) ||
+		typeof value.updatedAt !== "number" ||
+		!Number.isFinite(value.updatedAt)
 	) {
 		return undefined;
 	}
 	return {
 		id: value.id,
 		objective: value.objective,
-		status: value.status as Goal["status"],
-		tokenBudget: typeof value.tokenBudget === "number" ? value.tokenBudget : undefined,
+		status: value.status as GoalStatus,
+		stopReason: value.stopReason as GoalStopReason | undefined,
+		reviewCompletion: value.reviewCompletion,
+		acceptanceCommand: value.acceptanceCommand?.trim(),
+		iterations: value.iterations,
+		maxIterations: value.maxIterations,
+		timeBudgetSeconds: value.timeBudgetSeconds,
+		tokenBudget: value.tokenBudget,
 		tokensUsed: value.tokensUsed,
 		timeUsedSeconds: value.timeUsedSeconds,
 		createdAt: value.createdAt,
@@ -73,7 +128,7 @@ export function goalFromModeData(modeData: Record<string, unknown> | undefined):
  * Digest of a turn's tool calls and results. Two continuation turns with the same
  * (or empty) activity made no progress, so automatic continuation stops.
  */
-export function goalContinuationActivity(messages: readonly AgentMessage[]): string {
+export function goalContinuationActivity(messages: readonly AgentMessage[], ignoreBookkeeping = false): string {
 	const digests: string[] = [];
 	const record = (value: unknown): void => {
 		const serialized = stableStringifyJson(value);
@@ -82,9 +137,16 @@ export function goalContinuationActivity(messages: readonly AgentMessage[]): str
 	for (const message of messages) {
 		if (message.role === "assistant") {
 			for (const block of message.content) {
-				if (block.type === "toolCall") record(["call", block.name, block.arguments]);
+				if (block.type !== "toolCall" || (ignoreBookkeeping && block.name === "goal")) continue;
+				if (ignoreBookkeeping && typeof block.arguments?.[INTENT_FIELD] === "string") {
+					// Merely rephrasing an action's intent does not make the repeated call new work.
+					const { [INTENT_FIELD]: _intent, ...args } = block.arguments;
+					record(["call", block.name, args]);
+				} else {
+					record(["call", block.name, block.arguments]);
+				}
 			}
-		} else if (message.role === "toolResult") {
+		} else if (message.role === "toolResult" && !(ignoreBookkeeping && message.toolName === "goal")) {
 			record(["result", message.toolName, message.content, message.isError === true]);
 		}
 	}

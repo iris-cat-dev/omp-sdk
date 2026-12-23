@@ -15,6 +15,7 @@ import type { LogoutAccount } from "@oh-my-pi/pi-tui/overlays/logout-account-sel
 import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
 import type { FileSink } from "bun";
 import type { BashResult } from "../../exec/bash-executor";
+import type { GoalCreateInput } from "../../goals/runtime";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
 import type { CacheWarmingMode } from "../../session/cache-warmer";
 import type { SessionEntry, SessionTreeNode } from "../../session/session-entries";
@@ -906,12 +907,20 @@ export class RpcClient {
 	 * Read or change goal mode. `get` never mutates or starts a turn; `create`/`resume`
 	 * start a turn only when the server enables `goal.continuationModes: ["rpc"]`.
 	 */
-	async goal(op: RpcGoalOp, options?: { objective?: string; tokenBudget?: number }): Promise<RpcGoalResult> {
+	async goal(
+		op: RpcGoalOp,
+		options?: Partial<GoalCreateInput> & { deferContinuation?: boolean },
+	): Promise<RpcGoalResult> {
 		const response = await this.#send({
 			type: "goal",
 			op,
 			objective: options?.objective,
 			token_budget: options?.tokenBudget,
+			max_iterations: options?.maxIterations,
+			time_budget_seconds: options?.timeBudgetSeconds,
+			acceptance_command: options?.acceptanceCommand,
+			review_completion: options?.reviewCompletion,
+			defer_continuation: options?.deferContinuation,
 		});
 		return this.#getData(response);
 	}

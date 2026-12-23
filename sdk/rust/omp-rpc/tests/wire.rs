@@ -168,13 +168,19 @@ fn command_encoding() {
 	let frame = encode_command("req_3", &GetStateCommand {}).unwrap();
 	assert_eq!(frame, json!({"id": "req_3", "type": "get_state"}));
 	let goal = GoalCommand {
-		op:           GoalOp::Create,
-		objective:    Some("ship".into()),
-		token_budget: None,
+		op:                 GoalOp::Create,
+		objective:          Some("ship".into()),
+		token_budget:       None,
+		max_iterations:     Some(2),
+		time_budget_seconds: None,
+		acceptance_command: None,
+		review_completion:  Some(true),
+		defer_continuation: Some(false),
 	};
 	assert_eq!(
 		encode_command("req_4", &goal).unwrap(),
-		json!({"id": "req_4", "type": "goal", "op": "create", "objective": "ship"})
+		json!({"id": "req_4", "type": "goal", "op": "create", "objective": "ship",
+			"max_iterations": 2, "review_completion": true, "defer_continuation": false})
 	);
 }
 

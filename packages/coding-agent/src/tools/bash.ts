@@ -24,6 +24,7 @@ import { isPosixShell } from "@oh-my-pi/pi-utils/procmgr";
 import { type AsyncJobDetails, raceJobSettlement, resolveAutoBackgroundWaitMs } from "../async";
 import type { Settings } from "../config/settings";
 import { applyDirenvPreflight, type BashResult, executeBash } from "../exec/bash-executor";
+import { type GoalAcceptance, recordGoalAcceptance } from "../goals/acceptance";
 import { InternalUrlRouter } from "../internal-urls";
 import { sessionResolveContext } from "../internal-urls/context";
 import { InternalUrlFilesystem, UrlFsError } from "../internal-urls/url-filesystem";
@@ -743,6 +744,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			requestedTimeoutSec?: number;
 			notices?: readonly string[];
 			wallTimeMs?: number;
+			acceptance?: GoalAcceptance;
 			/** Text the run wrote to `out://`. */
 			replies?: readonly string[];
 		},
@@ -834,6 +836,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			.content([{ type: "text", text: cappedOutputText }, ...(result.images ?? [])])
 			.truncationFromSummary(result, { direction: "tail" });
 		if (failedExit) resultBuilder.error();
+		if (options.acceptance && exitCode === 0) recordGoalAcceptance(details, options.acceptance);
 		return resultBuilder.done();
 	}
 
@@ -1094,6 +1097,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		onUpdate?: AgentToolUpdateCallback<BashToolDetails>,
 		ctx?: AgentToolContext,
 	): Promise<AgentToolResult<BashToolDetails>> {
+		const defaultCwd = !cwd;
 		const normalized = normalizeBashExecutionInput(rawCommand, cwd);
 		let command = normalized.command;
 		cwd = normalized.cwd;
@@ -1293,6 +1297,25 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				trace: job.getLatestTrace(),
 			});
 		}
+		// Only a direct, isolated foreground invocation can verify a goal. This
+		// does not grant approval: service and explicit async calls already
+		// returned above, and normal interception and permission rules apply.
+		const goal = this.session.getGoalModeState?.()?.goal;
+		const acceptance =
+			goal?.status === "active" &&
+			goal.acceptanceCommand === rawCommand &&
+			command === normalized.command &&
+			(defaultCwd || commandCwd === this.session.cwd) &&
+			!pty &&
+			sessionId &&
+			// Direct bridges (e.g. Cursor) emit paired execution events but
+			// have no batch context. The session also rejects overlapping work.
+			(!ctx?.toolCall ||
+				(ctx.toolCall.total === 1 &&
+					ctx.toolCall.toolCalls[0]?.name === "bash" &&
+					ctx.toolCall.toolCalls[0].id === toolCallId))
+				? { sessionId, goalId: goal.id, toolCallId, command: rawCommand }
+				: undefined;
 
 		// The client-bridge terminal provides a live terminal card in the editor;
 		// when available it wins over auto-backgrounding (both are opt-in, and
@@ -1307,6 +1330,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// instead of failing every bash call until a slot frees up.
 		if (
 			cfgBashAutoBackgroundEnabled.get(this.session.settings) &&
+			!acceptance &&
 			!pty &&
 			!bridgeTerminalAvailable &&
 			autoBgManager &&
@@ -1661,6 +1685,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 
 				return this.#buildCompletedResult(bridgeResult, timeoutSec, {
 					command,
+					acceptance,
 					cwd: commandCwd,
 					requestedTimeoutSec,
 					notices: bridgeNotices,
@@ -1787,6 +1812,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		}
 		return this.#buildCompletedResult(result, timeoutSec, {
 			command,
+			acceptance,
 			cwd: commandCwd,
 			requestedTimeoutSec,
 			notices: pendingNotices,

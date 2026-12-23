@@ -17,6 +17,8 @@ import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 // the next (continuation) turn completes the goal with the goal tool.
 // GOAL_RPC_SCRIPT="idle": every turn replies with text only (no progress).
 // GOAL_RPC_SCRIPT="slow": the first turn stalls until the host aborts it or runs /goaltest-release.
+// GOAL_RPC_SCRIPT="bookkeeping": repeated goal reads, each reporting additional usage.
+// GOAL_RPC_SCRIPT="failed": an unrecoverable provider error after a tool call.
 // GOAL_RPC_PLAN="1": the session starts in plan mode.
 const cwd = process.cwd();
 const authStorage = await AuthStorage.create(path.join(cwd, "auth.db"));
@@ -85,6 +87,32 @@ const turns: MockResponse[] =
 				{ content: ["Goal complete."] },
 			]
 		: [];
+if (Bun.env.GOAL_RPC_SCRIPT === "bookkeeping") {
+	for (let i = 0; i < 6; i++) {
+		turns.push({
+			content: [{ type: "toolCall", id: `read-goal-${i}`, name: "goal", arguments: { op: "get" } }],
+			usage: { input: 7, output: 3, cacheRead: 400, totalTokens: 410 },
+		});
+	}
+}
+if (Bun.env.GOAL_RPC_SCRIPT === "repeat") {
+	for (const intent of ["Inspect tasks", "Refresh tasks"]) {
+		turns.push(
+			{
+				content: [
+					{ type: "toolCall", id: `todo-${turns.length}`, name: "todo", arguments: { op: "view", i: intent } },
+				],
+			},
+			{ content: ["Reviewing the next steps."] },
+		);
+	}
+}
+if (Bun.env.GOAL_RPC_SCRIPT === "failed") {
+	turns.push(
+		{ content: [{ type: "toolCall", id: "first-call", name: "goal", arguments: { op: "get" } }] },
+		{ stopReason: "error", errorMessage: "Invalid API key" },
+	);
+}
 let slowTurnPending = Bun.env.GOAL_RPC_SCRIPT === "slow";
 const mock = createMockModel({
 	handler: async (_context, options) => {

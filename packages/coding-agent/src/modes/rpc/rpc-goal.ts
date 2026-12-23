@@ -8,10 +8,10 @@
  * opt-in continuation driver keyed to agent lifecycle events instead of an
  * editor idle window.
  */
-import type { Goal } from "@oh-my-pi/pi-tui/tools/goal";
+import type { Goal, GoalStopReason } from "@oh-my-pi/pi-tui/tools/goal";
 import { logger } from "@oh-my-pi/pi-utils";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "../../goals/settings";
-import { type GoalModeState, goalContinuationActivity, goalFromModeData } from "../../goals/state";
+import { type GoalModeState, goalContinuationActivity, goalFromModeData, isGuardedGoal } from "../../goals/state";
 import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
 import { nextActionableTask } from "../../tools/todo";
 
@@ -24,6 +24,12 @@ export interface RpcGoalCommand {
 	op: RpcGoalOp;
 	objective?: string;
 	token_budget?: number;
+	max_iterations?: number;
+	time_budget_seconds?: number;
+	acceptance_command?: string;
+	review_completion?: boolean;
+	/** The host will supply the first prompt itself. */
+	defer_continuation?: boolean;
 }
 
 export interface RpcGoalResult {
@@ -91,13 +97,27 @@ export class RpcGoalController {
 	#changeOverlappedReconcile = false;
 	readonly #onContinuationDropped: (() => void) | undefined;
 
+	readonly #pauseRestoredGoals: boolean;
+
 	/**
 	 * @param onContinuationDropped called when a pending continuation is abandoned
 	 *   (a gate closed while it waited), so settle reporting can re-check.
 	 */
-	constructor(session: RpcGoalSession, onContinuationDropped?: () => void) {
+	constructor(
+		session: RpcGoalSession,
+		onContinuationDropped?: () => void,
+		options?: { pauseRestoredGoals?: boolean },
+	) {
 		this.#session = session;
 		this.#onContinuationDropped = onContinuationDropped;
+		this.#pauseRestoredGoals = options?.pauseRestoredGoals === true;
+	}
+
+	get reviewSupported(): boolean {
+		return (
+			cfgGoalEnabled.get(this.#session.settings) &&
+			cfgGoalContinuationModes.get(this.#session.settings).includes(RPC_GOAL_CONTINUATION_MODE)
+		);
 	}
 
 	/**
@@ -134,9 +154,10 @@ export class RpcGoalController {
 	 */
 	async settled(): Promise<void> {
 		for (let tail = this.#reconcileTask; ; tail = this.#reconcileTask) {
-			await this.#exitTask;
+			const exit = this.#exitTask;
+			await exit;
 			await tail;
-			if (tail === this.#reconcileTask) return;
+			if (tail === this.#reconcileTask && exit === this.#exitTask) return;
 		}
 	}
 
@@ -206,18 +227,30 @@ export class RpcGoalController {
 
 	async handle(command: RpcGoalCommand): Promise<RpcGoalResult> {
 		await this.settled();
+		if (command.review_completion !== undefined && typeof command.review_completion !== "boolean") {
+			throw new Error("review_completion must be a boolean when provided");
+		}
+		if (
+			command.defer_continuation !== undefined &&
+			(command.op !== "create" || typeof command.defer_continuation !== "boolean")
+		) {
+			throw new Error("defer_continuation is a boolean option for goal creation only");
+		}
 		switch (command.op) {
 			case "get":
 				return this.#state;
 			case "create":
 				return await this.#create(command);
 			case "resume":
-				return await this.#resume();
+				return await this.#resume(command.review_completion);
 			case "pause":
+				this.stopForHostAbort();
 				await this.#session.goalRuntime.pauseGoal();
+				await this.#exitTask;
 				await this.#exit();
 				return this.#state;
 			case "drop":
+				this.stopForHostAbort();
 				// The runtime's `goal_updated(dropped)` queues the exit.
 				await this.#session.goalRuntime.dropGoal();
 				await this.#exitTask;
@@ -240,51 +273,71 @@ export class RpcGoalController {
 
 	async #create(command: RpcGoalCommand): Promise<RpcGoalResult> {
 		this.#assertCanEnter();
-		const objective = command.objective?.trim();
-		if (!objective) throw new Error("objective is required when op=create");
-		const tokenBudget = command.token_budget;
-		if (tokenBudget !== undefined && (!Number.isInteger(tokenBudget) || tokenBudget <= 0)) {
-			throw new Error("token_budget must be a positive integer when provided");
-		}
+		const objective = command.objective;
+		if (typeof objective !== "string" || !objective.trim()) throw new Error("objective is required when op=create");
 		const current = this.#session.getGoalModeState();
 		if (current?.enabled) throw new Error("A goal is already active. Drop it before creating another.");
 		if (current?.goal.status === "paused") {
 			throw new Error("Resume or drop the paused goal before creating another.");
 		}
-		await this.#enter(() => this.#session.goalRuntime.createGoal({ objective, tokenBudget }));
+		await this.#enter(
+			() =>
+				this.#session.goalRuntime.createGoal({
+					objective,
+					tokenBudget: command.token_budget,
+					maxIterations: command.max_iterations,
+					timeBudgetSeconds: command.time_budget_seconds,
+					acceptanceCommand: command.acceptance_command,
+					reviewCompletion: command.review_completion,
+				}),
+			command.defer_continuation,
+		);
 		return this.#state;
 	}
 
-	async #resume(): Promise<RpcGoalResult> {
+	async #resume(reviewCompletion?: boolean): Promise<RpcGoalResult> {
 		this.#assertCanEnter();
 		const current = this.#session.getGoalModeState();
-		if (current?.enabled) return this.#state;
+		if (current?.enabled) {
+			if (reviewCompletion && !current.goal.reviewCompletion)
+				throw new Error("Pause the goal before enabling review.");
+			return this.#state;
+		}
+		if (current?.goal.status === "budget-limited")
+			throw new Error("Goal budget exhausted. Drop the goal to restart.");
 		if (current?.goal.status !== "paused") throw new Error("No paused goal to resume.");
-		await this.#enter(() => this.#session.goalRuntime.resumeGoal());
+		await this.#enter(() => this.#session.goalRuntime.resumeGoal({ reviewCompletion }));
 		return this.#state;
 	}
 
-	async #enter(start: () => Promise<GoalModeState>): Promise<void> {
+	async #enter(start: () => Promise<GoalModeState>, deferContinuation = false): Promise<void> {
 		// The pre-goal tool set is captured once, when this controller first adds `goal`
 		// (a reattached paused goal already holds it). A `goal` tool the host enabled
 		// before the goal stays enabled afterwards.
 		const previousTools = this.#previousTools ?? this.#session.getEnabledToolNames();
 		const state = await start();
 		this.#previousTools = previousTools;
-		await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
 		this.#session.setGoalModeState(state);
 		this.#resetContinuation();
+		this.#hostStopped = deferContinuation;
+		await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
+		if (this.#hostStopped || this.#session.getGoalModeState()?.goal.id !== state.goal.id) return;
 		if (this.#session.isStreaming) {
 			await this.#session.sendGoalModeContext({ deliverAs: "steer" });
 			return;
 		}
 		this.#scheduleContinuation();
+		// All remaining tasks may already be blocked. Return the pause, not an
+		// obsolete active snapshot that can overwrite its goal_updated event.
+		if (this.#hostStopped) await this.settled();
 	}
 
 	/** Restore the pre-goal tool set. Idempotent. */
 	async #exit(): Promise<void> {
 		const previousTools = this.#previousTools;
 		this.#previousTools = undefined;
+		this.#continuationGeneration++;
+		this.#continuationScheduled = false;
 		this.#resetContinuation();
 		if (previousTools) await this.#session.setActiveToolsByName(previousTools);
 	}
@@ -294,12 +347,7 @@ export class RpcGoalController {
 		const state = this.#session.getGoalModeState();
 		this.#session.setGoalModeState(undefined);
 		this.#session.sessionManager.appendModeChange("none");
-		this.#session.sessionManager.appendCustomEntry("goal-completed", {
-			objective: state?.goal.objective,
-			tokensUsed: state?.goal.tokensUsed,
-			tokenBudget: state?.goal.tokenBudget,
-			timeUsedSeconds: state?.goal.timeUsedSeconds,
-		});
+		this.#session.sessionManager.appendCustomEntry("goal-completed", { ...state?.goal });
 	}
 
 	#resetContinuation(): void {
@@ -342,14 +390,16 @@ export class RpcGoalController {
 			return;
 		}
 		const goal = cfgGoalEnabled.get(this.#session.settings) ? goalFromModeData(context.modeData) : undefined;
-		if (!goal) {
+		if (!goal || goal.status === "complete" || goal.status === "dropped") {
 			runtime.clearAccounting();
 			this.#session.sessionManager.appendModeChange("none");
 			return;
 		}
 		this.#session.setGoalModeState({ enabled: context.mode === "goal", mode: "active", goal });
-		const restored = await runtime.onThreadResumed({ preserveActiveGoal: options?.preserveActiveGoal });
-		if (!restored?.goal) return;
+		const restored = await runtime.onThreadResumed({
+			preserveActiveGoal: !this.#pauseRestoredGoals && options?.preserveActiveGoal,
+		});
+		if (!restored?.goal || (!restored.enabled && (this.#pauseRestoredGoals || isGuardedGoal(restored.goal)))) return;
 		const previousTools = this.#session.getEnabledToolNames();
 		this.#previousTools = previousTools;
 		await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
@@ -367,7 +417,11 @@ export class RpcGoalController {
 		}
 		if (event.type === "goal_updated") {
 			const status = event.state?.goal.status;
-			if (status === "dropped") {
+			if (
+				status === "dropped" ||
+				(event.goal && isGuardedGoal(event.goal) && (status === "paused" || status === "budget-limited"))
+			) {
+				this.stopForHostAbort();
 				this.#queueExit(() => this.#exit());
 			} else if (event.state?.enabled && this.#previousTools === undefined) {
 				// Created by the agent's `goal` tool rather than this controller.
@@ -376,7 +430,28 @@ export class RpcGoalController {
 			return;
 		}
 		if (event.type !== "agent_end" || event.isTerminal === false) return;
-		if (this.#pendingContinuationTurns > 0) {
+		const state = this.#session.getGoalModeState();
+		if (state?.enabled && isGuardedGoal(state.goal)) {
+			if (this.#hostStopped) return;
+			if (this.#pendingContinuationTurns > 0) this.#pendingContinuationTurns--;
+			const last = event.messages.findLast(message => message.role === "assistant");
+			if (last?.stopReason === "error" || last?.stopReason === "aborted" || last?.stopReason === "length") {
+				this.#pauseGuarded(state.goal, "error");
+				return;
+			}
+			if (this.#blocked()) {
+				this.#pauseGuarded(state.goal, "blocked");
+				return;
+			}
+			// Allow a first text-only "next steps" yield to be corrected. Stop
+			// two empty or identical runs, ignoring bookkeeping by the goal tool.
+			const activity = goalContinuationActivity(event.messages, true);
+			if (activity === this.#previousContinuationActivity) {
+				this.#pauseGuarded(state.goal, "no-progress");
+				return;
+			}
+			this.#previousContinuationActivity = activity;
+		} else if (this.#pendingContinuationTurns > 0) {
 			this.#pendingContinuationTurns--;
 			const activity = goalContinuationActivity(event.messages);
 			this.#suppressContinuation = activity.length === 0 || activity === this.#previousContinuationActivity;
@@ -388,7 +463,7 @@ export class RpcGoalController {
 			this.#suppressContinuation = false;
 			this.#previousContinuationActivity = undefined;
 		}
-		if (this.#session.getGoalModeState()?.mode === "exiting") {
+		if (state?.mode === "exiting") {
 			// Journal now, while the transcript is certainly the one that completed the
 			// goal; only the tool-set restore is queued (a later reconcile also restores it).
 			this.#journalCompletion();
@@ -396,6 +471,18 @@ export class RpcGoalController {
 			return;
 		}
 		this.#scheduleContinuation();
+	}
+
+	#pauseGuarded(goal: Goal, reason: GoalStopReason): void {
+		this.stopForHostAbort();
+		this.#queueExit(async () => {
+			await this.#session.goalRuntime.pauseGoal(reason, goal.id);
+		});
+	}
+
+	#blocked(): boolean {
+		const phases = this.#session.getTodoPhases();
+		return !nextActionableTask(phases) && phases.some(phase => phase.tasks.some(task => task.status === "blocked"));
 	}
 
 	/**
@@ -409,10 +496,7 @@ export class RpcGoalController {
 		if (session.getPlanModeState()?.enabled) return false;
 		const state = session.getGoalModeState();
 		if (!state?.enabled || state.goal.status !== "active") return false;
-		const phases = session.getTodoPhases();
-		return !(
-			!nextActionableTask(phases) && phases.some(phase => phase.tasks.some(task => task.status === "blocked"))
-		);
+		return !this.#blocked();
 	}
 
 	/**
@@ -427,6 +511,11 @@ export class RpcGoalController {
 			if (this.#continuationWanted()) this.#heldDuringChange = true;
 			return;
 		}
+		const goal = this.#session.getGoalModeState()?.goal;
+		if (goal && isGuardedGoal(goal) && goal.status === "active" && !this.#hostStopped && this.#blocked()) {
+			this.#pauseGuarded(goal, "blocked");
+			return;
+		}
 		if (this.#continuationScheduled || !this.#continuationWanted()) return;
 		this.#continuationScheduled = true;
 		const generation = this.#continuationGeneration;
@@ -435,6 +524,16 @@ export class RpcGoalController {
 			setImmediate(resolve);
 			await promise;
 			await this.#session.waitForIdle();
+			if (
+				goal &&
+				isGuardedGoal(goal) &&
+				this.#continuationScheduled &&
+				generation === this.#continuationGeneration
+			) {
+				// A wait for idle can outlive the time budget.
+				await this.#session.goalRuntime.flushUsage("suppressed");
+				if (generation === this.#continuationGeneration && this.#blocked()) this.#pauseGuarded(goal, "blocked");
+			}
 			if (!this.#continuationScheduled || generation !== this.#continuationGeneration) {
 				this.#onContinuationDropped?.();
 				return;
@@ -454,6 +553,16 @@ export class RpcGoalController {
 			this.#pendingContinuationTurns++;
 			const unclaim = () => {
 				this.#pendingContinuationTurns = Math.max(0, this.#pendingContinuationTurns - 1);
+				if (
+					goal &&
+					isGuardedGoal(goal) &&
+					generation === this.#continuationGeneration &&
+					!session.isStreaming &&
+					!session.isSessionTransitioning &&
+					!session.isDisposed
+				) {
+					this.#pauseGuarded(goal, "error");
+				}
 				// No run follows, so nothing else will end this activity stretch.
 				this.#onContinuationDropped?.();
 			};
@@ -470,7 +579,10 @@ export class RpcGoalController {
 				},
 			);
 		})().catch(error => {
-			this.#continuationScheduled = false;
+			if (generation === this.#continuationGeneration) {
+				this.#continuationScheduled = false;
+				if (goal && isGuardedGoal(goal)) this.#pauseGuarded(goal, "error");
+			}
 			this.#onContinuationDropped?.();
 			reportControllerError(error);
 		});

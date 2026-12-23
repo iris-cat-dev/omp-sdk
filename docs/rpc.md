@@ -637,6 +637,15 @@ including those made by the agent's `goal` tool.
   the active tools from before the goal started.
 - Failures are ordinary `success: false` responses.
 
+Hosts requiring reviewed continuation must check for `get_state.goalReviewSupported: true` before starting. `create` accepts these optional fields:
+
+- `review_completion: true` requires the `goal` tool to submit `op: "complete"` with `evidence` for the original objective. The judge role checks the submission against the work observed in this activation. A rejection returns guidance; the third failed submission or unavailable review pauses the goal. `resume` may also enable review for a previously paused goal.
+- `acceptance_command` requires an exact, successful, standalone foreground `bash` call in the default directory after other work. No shell is started by the RPC itself. Normal approvals still apply. The receipt is not transferable through history or between activations.
+- `max_iterations` counts agent runs, not individual tool calls. `time_budget_seconds` counts active time. Like `token_budget`, these must be positive integers. A guarded goal (review, acceptance command, iteration or time limit) stops with `budget-limited` at exhaustion; drop and create a new goal to change limits.
+- `defer_continuation: true` leaves the first turn to the next host prompt instead of scheduling an immediate continuation. Later turns continue normally.
+
+Read `iterations`, `maxIterations`, `timeUsedSeconds`, `timeBudgetSeconds`, `tokensUsed`, `tokenBudget`, `acceptanceCommand` and `stopReason` on the returned goal or `goal_updated`. For guarded goals, pauses and budget limits require host intervention. Blocked todos, repeated lack of progress, errors and review failures are distinct from completion.
+
 Goals do not continue on their own over RPC unless `goal.continuationModes`
 contains `"rpc"`; this covers both `--mode rpc` and `--mode rpc-ui`. When enabled,
 `create`/`resume` and each terminal `agent_end` decide whether to start another goal
@@ -651,14 +660,15 @@ turn, sent as a hidden `goal-continuation` message.
 - `abort` stops continuation before the abort takes effect and pauses the
   interrupted goal, so a later prompt does not restart it; only `goal resume` does
   (or `drop` and a new `create`).
-- Continuation also stops after a goal turn with no new tool activity. The next
-  turn that is not itself a goal continuation (a host prompt, steer or follow-up,
-  for example) re-arms it.
+- For unguarded goals, a goal turn with no new tool activity stops continuation.
+  The next non-continuation turn (a host prompt, steer or follow-up) re-arms it.
+  Guarded goals allow an initial text-only handoff, but pause on repeated inactivity.
 - A session change leaves the previous goal and its tool behind and restores a goal
   journaled in the target session. This covers `new_session`, `switch_session`,
   `branch`, `fork` and `open_session`, and the same changes made by extension commands. As
-  in the TUI, an active goal stays active across such a change and continues; a goal
-  restored when the process starts is paused until `goal resume`. A change is
+  in the TUI, an active goal normally stays active across such a change and continues;
+  Desktop hosts pause restored goals instead. A goal restored when the process
+  starts is paused until `goal resume`. A change is
   detected by the transcript id, so a host-pinned `--provider-session-id` does not
   hide it. A goal turn that is waiting or becomes due while a change is in progress
   is held. If the change is cancelled, or leaves the session unchanged (tree

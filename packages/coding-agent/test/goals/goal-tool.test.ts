@@ -93,7 +93,10 @@ describe("GoalTool", () => {
 			objective: "  Create route  ",
 			token_budget: 10,
 		});
-		expect(runtime.createGoal).toHaveBeenCalledWith({ objective: "Create route", tokenBudget: 10 });
+		expect(runtime.createGoal).toHaveBeenCalledWith(
+			{ objective: "Create route", tokenBudget: 10 },
+			{ fromTool: true },
+		);
 		expect(created.details).toMatchObject({
 			op: "create",
 			goal: createGoalState.goal,

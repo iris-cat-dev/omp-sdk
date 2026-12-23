@@ -2874,6 +2874,39 @@ impl GoalStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GoalStopReason {
+	#[serde(rename = "iterations")]
+	Iterations,
+	#[serde(rename = "time")]
+	Time,
+	#[serde(rename = "tokens")]
+	Tokens,
+	#[serde(rename = "blocked")]
+	Blocked,
+	#[serde(rename = "no-progress")]
+	NoProgress,
+	#[serde(rename = "review-failed")]
+	ReviewFailed,
+	#[serde(rename = "error")]
+	Error,
+}
+
+impl GoalStopReason {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Iterations => "iterations",
+			Self::Time => "time",
+			Self::Tokens => "tokens",
+			Self::Blocked => "blocked",
+			Self::NoProgress => "no-progress",
+			Self::ReviewFailed => "review-failed",
+			Self::Error => "error",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DesktopPlanChoice {
 	#[serde(rename = "approve")]
 	Approve,
@@ -3169,6 +3202,18 @@ pub struct Goal {
 	pub created_at: i64,
 	#[serde(rename = "updatedAt")]
 	pub updated_at: i64,
+	#[serde(rename = "reviewCompletion", default, skip_serializing_if = "Option::is_none")]
+	pub review_completion: Option<bool>,
+	#[serde(rename = "acceptanceCommand", default, skip_serializing_if = "Option::is_none")]
+	pub acceptance_command: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub iterations: Option<i64>,
+	#[serde(rename = "maxIterations", default, skip_serializing_if = "Option::is_none")]
+	pub max_iterations: Option<i64>,
+	#[serde(rename = "timeBudgetSeconds", default, skip_serializing_if = "Option::is_none")]
+	pub time_budget_seconds: Option<i64>,
+	#[serde(rename = "stopReason", default, skip_serializing_if = "Option::is_none")]
+	pub stop_reason: Option<GoalStopReason>,
 	#[serde(rename = "tokenBudget", default, skip_serializing_if = "Option::is_none")]
 	pub token_budget: Option<i64>,
 }
@@ -3284,6 +3329,9 @@ pub struct SessionState {
 	/// True for a trusted Desktop Team Worker in native YOLO mode.
 	#[serde(rename = "desktopTeamWorker", default, skip_serializing_if = "Option::is_none")]
 	pub desktop_team_worker: Option<bool>,
+	/// Reviewed goals can be started immediately or deferred until a host prompt.
+	#[serde(rename = "goalReviewSupported", default, skip_serializing_if = "Option::is_none")]
+	pub goal_review_supported: Option<bool>,
 	#[serde(rename = "isStreaming", default = "default_session_state_is_streaming")]
 	pub is_streaming: bool,
 	#[serde(rename = "isCompacting", default = "default_session_state_is_compacting")]
@@ -5535,6 +5583,16 @@ pub struct GoalParams {
 	pub objective: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub token_budget: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub max_iterations: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub time_budget_seconds: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub acceptance_command: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub review_completion: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub defer_continuation: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6988,6 +7046,16 @@ pub struct GoalCommand {
 	pub objective: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub token_budget: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub max_iterations: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub time_budget_seconds: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub acceptance_command: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub review_completion: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub defer_continuation: Option<bool>,
 }
 
 impl Command for GoalCommand {

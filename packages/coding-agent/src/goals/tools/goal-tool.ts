@@ -16,12 +16,14 @@ import type { ToolSession } from "../../tools";
 import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
 
 import { completionBudgetReport, remainingTokens } from "../runtime";
+import { isGuardedGoal } from "../state";
 import type { Goal, GoalToolDetails } from "@oh-my-pi/pi-tui/tools/goal";
 
 const goalSchema = type({
 	op: type("'create' | 'get' | 'complete' | 'resume' | 'drop'").describe("goal operation"),
 	"objective?": type("string").describe("goal objective"),
 	"token_budget?": type("number.integer").describe("token budget"),
+	"evidence?": type("string").describe("Concrete evidence for each required outcome when completing a reviewed goal"),
 });
 
 export type GoalToolInput = typeof goalSchema.infer;
@@ -76,32 +78,40 @@ export class GoalTool implements AgentTool<typeof goalSchema, GoalToolDetails> {
 	}
 
 	async execute(
-		_toolCallId: string,
+		toolCallId: string,
 		params: GoalToolInput,
-		_signal?: AbortSignal,
+		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<GoalToolDetails>,
-		_context?: AgentToolContext,
+		context?: AgentToolContext,
 	): Promise<AgentToolResult<GoalToolDetails>> {
 		const runtime = this.#session.getGoalRuntime?.();
 		if (!runtime) {
 			throw new ToolError("Goal mode is not active.");
 		}
+		signal?.throwIfAborted();
+		const state = params.op === "get" || params.op === "complete" ? this.#session.getGoalModeState?.() : undefined;
+		if (params.op === "complete" && state && isGuardedGoal(state.goal)) {
+			const call = context?.toolCall;
+			if (call && (call.total !== 1 || call.toolCalls[0]?.name !== "goal" || call.toolCalls[0].id !== toolCallId)) {
+				throw new ToolError("Submit goal completion directly as the only tool call after all other work.");
+			}
+		}
 
 		let response: GoalToolResponse;
 		if (params.op === "create") {
-			const created = await runtime.createGoal(validateCreateParams(params));
+			if (this.#session.isToolActive?.("goal") === false) throw new ToolError("Goal mode is not active.");
+			const created = await runtime.createGoal(validateCreateParams(params), { fromTool: true });
 			response = buildGoalToolResponse(created.goal);
 		} else if (params.op === "get") {
-			const state = this.#session.getGoalModeState?.();
 			response = buildGoalToolResponse(state?.goal ?? null);
 		} else if (params.op === "resume") {
-			const resumed = await runtime.resumeGoal();
+			const resumed = await runtime.resumeGoal({ fromTool: true });
 			response = buildGoalToolResponse(resumed.goal);
 		} else if (params.op === "drop") {
-			const dropped = await runtime.dropGoal();
+			const dropped = await runtime.dropGoal({ fromTool: true });
 			response = buildGoalToolResponse(dropped ?? null);
 		} else {
-			const completed = await runtime.completeGoalFromTool();
+			const completed = await runtime.completeGoalFromTool(params.evidence, signal);
 			response = buildGoalToolResponse(completed, { includeCompletionReport: true });
 		}
 		let text: string;
@@ -112,6 +122,12 @@ export class GoalTool implements AgentTool<typeof goalSchema, GoalToolDetails> {
 			}
 			if (response.remainingTokens !== null) {
 				text += `\nRemaining tokens: ${response.remainingTokens}`;
+			}
+			if (params.op === "get" && response.goal.reviewCompletion) {
+				text += "\nCompletion requires independent review of your evidence.";
+			}
+			if (params.op === "get" && response.goal.acceptanceCommand) {
+				text += `\nRequired foreground bash command (normal permissions apply): ${response.goal.acceptanceCommand}`;
 			}
 			if (response.completionBudgetReport) {
 				text += `\n\n${response.completionBudgetReport}`;

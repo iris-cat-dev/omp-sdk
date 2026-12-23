@@ -206,8 +206,9 @@ import {
 } from "../extensibility/skills";
 import { expandSlashCommand, type FileSlashCommand, loadSlashCommands } from "../extensibility/slash-commands";
 import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility/tool-event-input";
+import { GoalReview } from "../goals/review";
 import { GoalRuntime } from "../goals/runtime";
-import type { GoalModeState, GoalTokenUsage } from "../goals/state";
+import { type GoalModeState, type GoalTokenUsage, isGuardedGoal } from "../goals/state";
 import type { HindsightSessionState } from "../hindsight/state";
 import { InternalUrlRouter, type LocalProtocolOptions } from "../internal-urls";
 import { type ChainJudge, hasNativeJudge, journalJudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
@@ -1052,6 +1053,8 @@ export class AgentSession implements SettingsScope {
 	#vibeModeState: VibeModeState | undefined;
 	#goalModeState: GoalModeState | undefined;
 	#goalRuntime: GoalRuntime;
+	#goalReview: GoalReview | undefined;
+	#goalRunStopped = false;
 	readonly #advisors: SessionAdvisors;
 	/** Resolves once the resume-time advisor spend backfill settles. */
 	#advisorCostRestore: Promise<void> = Promise.resolve();
@@ -2372,6 +2375,10 @@ export class AgentSession implements SettingsScope {
 		this.agent.setRawSseEventInterceptor(this.#onSseEvent);
 		this.agent.setOnTurnEnd(async (messages, signal, context) => {
 			if (signal?.aborted) return;
+			if (context && this.#goalModeState?.enabled && isGuardedGoal(this.#goalModeState.goal)) {
+				await this.#goalRuntime.onTurnEnd(context.message, context.toolResults);
+				if (signal?.aborted) return;
+			}
 			const rewindReport = this.#extractRewindReport(messages);
 			if (rewindReport) {
 				this.#pendingRewindReport = undefined;
@@ -2665,8 +2672,39 @@ export class AgentSession implements SettingsScope {
 		this.#modelMentions.syncFromBranch();
 		this.#goalRuntime = new GoalRuntime({
 			getState: () => this.#goalModeState,
-			setState: state => {
-				this.#goalModeState = state;
+			setState: state => this.setGoalModeState(state),
+			onOperatorStart: () => this.#noteUserTurn(),
+			stopRun: () => {
+				this.#goalRunStopped = true;
+				this.suppressAutoResumeUntilPrompt();
+				this.agent.abort("Goal stopped");
+			},
+			reviewCompletion: async (goal, evidence, signal) => {
+				const review = this.#goalReview;
+				if (!review) return { approved: false, unavailable: true, reason: "Goal review is not active." };
+				return withCredentialRedaction(cfgSecretsEnabled.get(this.settings), () =>
+					review.review(goal, evidence, {
+						signal,
+						obfuscator: this.#obfuscator,
+						todos: cfgTodoEnabled.get(this.settings) ? this.getTodoPhases() : [],
+						hasPendingWork: () => this.#hasPendingAsyncWake(),
+						isCurrent: () =>
+							this.#goalReview === review &&
+							this.sessionManager.getSessionId() === review.sessionId &&
+							!this.#isDisposed && !this.#abortInProgress && !this.#userStopped,
+						judge: () => resolveJudge({
+							settings: this.settings,
+							registry: this.#modelRegistry,
+							sessionModel: this.model,
+							sessionId: this.sessionId,
+							metadataResolver: provider => this.agent.metadataForProvider(provider),
+							purpose: "goal-completion",
+							onUsage: journalJudgmentUsage(this.sessionManager),
+							telemetry: this.agent.telemetry,
+							costGate: this.#costGate,
+						}),
+					}),
+				);
 			},
 			getCurrentUsage: () => this.#goalUsage(),
 			emit: event => {
@@ -4106,6 +4144,13 @@ export class AgentSession implements SettingsScope {
 	 * the recovery wait always sees the in-flight handler and blocks until it — and
 	 * everything it schedules — settles. */
 	#dispatchAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (
+			this.#goalReview &&
+			(event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
+			!(event.toolName === "think" && this.hasBuiltInTool("think"))
+		) {
+			this.#goalReview.observe(event, this.#hasPendingAsyncWake(), this.#obfuscator);
+		}
 		if (event.type === "message_start") {
 			// Admission alone does not change the spawning context: the tool calls
 			// of the preceding input may still be running when a steer is queued.
@@ -4571,6 +4616,7 @@ export class AgentSession implements SettingsScope {
 		// A fresh run supersedes the previously settled (and pruned) refusal
 		// turn: state-based lookups take over again.
 		if (event.type === "agent_start") {
+			this.#goalRunStopped = false;
 			this.#activeAgentPromptGeneration = eventPromptGeneration;
 			// A run resumed from an unpaired assistant tail (retry of a failed tool
 			// batch) executes that turn's calls without a new message_end.
@@ -4768,7 +4814,13 @@ export class AgentSession implements SettingsScope {
 
 		if (event.type !== "agent_end") {
 			try {
-				await this.#emitSessionEvent(displayEvent);
+				if (event.type === "agent_start" && this.#goalModeState?.enabled && isGuardedGoal(this.#goalModeState.goal)) {
+					// Begin accounting before fan-out, but emit synchronously: the loop
+					// does not await us before emitting turn_start.
+					await Promise.all([this.#goalRuntime.onAgentStart(), this.#emitSessionEvent(displayEvent)]);
+				} else {
+					await this.#emitSessionEvent(displayEvent);
+				}
 			} catch (error) {
 				if (event.type === "message_end") {
 					try {
@@ -4983,6 +5035,17 @@ export class AgentSession implements SettingsScope {
 			const emitAgentEndNotification = (options?: AgentEndSettleOptions) =>
 				this.#settleAgentEnd(event, activeMessages, options);
 			await this.#goalRuntime.onAgentEnd({ currentUsage: () => this.#goalUsage() });
+			// This is a deliberate terminal stop, not an empty answer or an
+			// invitation to resume via compaction, retry, todo or stop hooks.
+			if (this.#goalRunStopped) {
+				this.#lastAssistantMessage = undefined;
+				this.#lastSuccessfulYieldToolCallId = undefined;
+				this.#recovery.resolveRetry();
+				this.#resetSessionStopContinuationState();
+				this.#clearPendingSessionStopContinuations();
+				await emitAgentEndNotification();
+				return;
+			}
 			const fallbackAssistant = settledMessages.findLast(
 				(message): message is AssistantMessage => message.role === "assistant",
 			);
@@ -6690,6 +6753,8 @@ export class AgentSession implements SettingsScope {
 		} catch (error) {
 			logger.warn("Active agent run still settling at dispose deadline", { error: String(error) });
 		}
+		this.#goalRuntime.clearAccounting();
+		this.#goalReview = undefined;
 
 		// Event handlers can reopen the append writer while they persist their
 		// terminal message; that pipeline has drained (or hit the deadline).
@@ -7883,6 +7948,15 @@ export class AgentSession implements SettingsScope {
 	}
 
 	setGoalModeState(state: GoalModeState | undefined): void {
+		const goal = state?.enabled && state.goal.status === "active" ? state.goal : undefined;
+		if (!goal || (!goal.reviewCompletion && !goal.acceptanceCommand)) {
+			this.#goalReview = undefined;
+		} else if (
+			this.#goalReview?.goalId !== goal.id ||
+			this.#goalReview.sessionId !== this.sessionManager.getSessionId()
+		) {
+			this.#goalReview = new GoalReview(this.sessionManager.getSessionId(), goal.id, goal.acceptanceCommand);
+		}
 		this.#goalModeState = state;
 	}
 
@@ -10284,7 +10358,7 @@ export class AgentSession implements SettingsScope {
 	}
 
 	async #promptQueuedHiddenNextTurnMessages(): Promise<void> {
-		if (this.#userStopped) return;
+		if (this.#userStopped || this.#goalRunStopped) return;
 		if (this.#pendingNextTurnMessages.length === 0) {
 			return;
 		}

@@ -1565,7 +1565,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const wordPredictor = new RpcWordPredictor();
 	const btw = new RpcBtwController(session, output);
 	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
-	const goalController = new RpcGoalController(session, () => void settleWatcher.check());
+	const goalController = new RpcGoalController(session, () => void settleWatcher.check(), {
+		// Legacy Desktop journals may predate reviewed goals. Opening or forking one isn't a start command.
+		pauseRestoredGoals: desktopPlan !== undefined,
+	});
 	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
 	// and any report of "not settled" for that reason is later closed by `session_settled`.
 	const goalTurnScheduled = watchedScheduledTurnProbe(
@@ -2675,6 +2678,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					thinkingLevel: session.thinkingLevel,
 					approvalMode: session.approvalMode,
 					...(teamRunner?.desktopTeamWorker ? { desktopTeamWorker: true } : {}),
+					...(!session.sandbox && !workerOptions && !teamRunner?.desktopTeamLead && goalController.reviewSupported
+						? { goalReviewSupported: true }
+						: {}),
 					isStreaming: session.isStreaming,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,

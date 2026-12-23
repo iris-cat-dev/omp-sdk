@@ -113,6 +113,11 @@ _GOAL_STATUS_VALUES: Final[frozenset[str]] = frozenset({"active", "paused", "bud
 _decode_goal_status = cast("Decoder[GoalStatus]", literal(_GOAL_STATUS_VALUES))
 
 
+GoalStopReason: TypeAlias = Literal["iterations", "time", "tokens", "blocked", "no-progress", "review-failed", "error"]
+_GOAL_STOP_REASON_VALUES: Final[frozenset[str]] = frozenset({"iterations", "time", "tokens", "blocked", "no-progress", "review-failed", "error"})
+_decode_goal_stop_reason = cast("Decoder[GoalStopReason]", literal(_GOAL_STOP_REASON_VALUES))
+
+
 DesktopPlanChoice: TypeAlias = Literal["approve", "refine"]
 _DESKTOP_PLAN_CHOICE_VALUES: Final[frozenset[str]] = frozenset({"approve", "refine"})
 _decode_desktop_plan_choice = cast("Decoder[DesktopPlanChoice]", literal(_DESKTOP_PLAN_CHOICE_VALUES))
@@ -721,6 +726,12 @@ class Goal:
     time_used_seconds: float
     created_at: int
     updated_at: int
+    review_completion: bool | None = None
+    acceptance_command: str | None = None
+    iterations: int | None = None
+    max_iterations: int | None = None
+    time_budget_seconds: int | None = None
+    stop_reason: GoalStopReason | None = None
     token_budget: int | None = None
 
 
@@ -768,6 +779,8 @@ class SessionState:
     approval_mode: ApprovalMode = "always-ask"
     desktop_team_worker: bool | None = None
     """True for a trusted Desktop Team Worker in native YOLO mode."""
+    goal_review_supported: bool | None = None
+    """Reviewed goals can be started immediately or deferred until a host prompt."""
     is_streaming: bool = False
     is_compacting: bool = False
     steering_mode: QueueMode = "one-at-a-time"
@@ -2241,6 +2254,12 @@ def parse_goal(value: object, path: str = "Goal") -> Goal:
         time_used_seconds=required(payload, "timeUsedSeconds", decode_float, path),
         created_at=required(payload, "createdAt", decode_int, path),
         updated_at=required(payload, "updatedAt", decode_int, path),
+        review_completion=optional(payload, "reviewCompletion", decode_bool, path),
+        acceptance_command=optional(payload, "acceptanceCommand", decode_str, path),
+        iterations=optional(payload, "iterations", decode_int, path),
+        max_iterations=optional(payload, "maxIterations", decode_int, path),
+        time_budget_seconds=optional(payload, "timeBudgetSeconds", decode_int, path),
+        stop_reason=optional(payload, "stopReason", _decode_goal_stop_reason, path),
         token_budget=optional(payload, "tokenBudget", decode_int, path),
     )
 
@@ -2289,6 +2308,7 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         thinking_level=optional(payload, "thinkingLevel", _decode_thinking_level, path),
         approval_mode=defaulted(payload, "approvalMode", _decode_approval_mode, path, "always-ask"),
         desktop_team_worker=optional(payload, "desktopTeamWorker", decode_bool, path),
+        goal_review_supported=optional(payload, "goalReviewSupported", decode_bool, path),
         is_streaming=defaulted(payload, "isStreaming", decode_bool, path, False),
         is_compacting=defaulted(payload, "isCompacting", decode_bool, path, False),
         steering_mode=defaulted(payload, "steeringMode", _decode_queue_mode, path, "one-at-a-time"),
@@ -3725,7 +3745,7 @@ class WireClient:
         params["enabled"] = enabled
         return required(expect_object(self._command("set_slow_mode", params), "set_slow_mode"), "enabled", decode_bool, "set_slow_mode")
 
-    def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None) -> GoalResult:
+    def goal(self, op: GoalOp, *, objective: str | None = None, token_budget: int | None = None, max_iterations: int | None = None, time_budget_seconds: int | None = None, acceptance_command: str | None = None, review_completion: bool | None = None, defer_continuation: bool | None = None) -> GoalResult:
         """Read or change goal mode with the lifecycle of the interactive `/goal` command."""
         params: dict[str, object] = {}
         params["op"] = op
@@ -3733,6 +3753,16 @@ class WireClient:
             params["objective"] = objective
         if token_budget is not None:
             params["token_budget"] = token_budget
+        if max_iterations is not None:
+            params["max_iterations"] = max_iterations
+        if time_budget_seconds is not None:
+            params["time_budget_seconds"] = time_budget_seconds
+        if acceptance_command is not None:
+            params["acceptance_command"] = acceptance_command
+        if review_completion is not None:
+            params["review_completion"] = review_completion
+        if defer_continuation is not None:
+            params["defer_continuation"] = defer_continuation
         return parse_goal_result(self._command("goal", params), "goal")
 
     def set_ask_dialog(self, enabled: bool) -> bool:
@@ -4443,6 +4473,7 @@ __all__ = [
     "GoalOp",
     "GoalResult",
     "GoalStatus",
+    "GoalStopReason",
     "GoalUpdatedEvent",
     "HandoffResult",
     "HookMessage",

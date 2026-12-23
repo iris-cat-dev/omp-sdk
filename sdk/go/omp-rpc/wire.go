@@ -2183,6 +2183,31 @@ func (v *GoalStatus) UnmarshalJSON(data []byte) error {
 	return unknownValue("GoalStatus", s)
 }
 
+type GoalStopReason string
+
+const (
+	GoalStopReasonIterations   GoalStopReason = "iterations"
+	GoalStopReasonTime         GoalStopReason = "time"
+	GoalStopReasonTokens       GoalStopReason = "tokens"
+	GoalStopReasonBlocked      GoalStopReason = "blocked"
+	GoalStopReasonNoProgress   GoalStopReason = "no-progress"
+	GoalStopReasonReviewFailed GoalStopReason = "review-failed"
+	GoalStopReasonError        GoalStopReason = "error"
+)
+
+func (v *GoalStopReason) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "GoalStopReason")
+	if err != nil {
+		return err
+	}
+	switch value := GoalStopReason(s); value {
+	case GoalStopReasonIterations, GoalStopReasonTime, GoalStopReasonTokens, GoalStopReasonBlocked, GoalStopReasonNoProgress, GoalStopReasonReviewFailed, GoalStopReasonError:
+		*v = value
+		return nil
+	}
+	return unknownValue("GoalStopReason", s)
+}
+
 type DesktopPlanChoice string
 
 const (
@@ -2762,14 +2787,20 @@ func (v *ToolDescriptor) decodeFrom(raw map[string]json.RawMessage) error {
 
 // A tracked goal: its objective, lifecycle status, and resource accounting.
 type Goal struct {
-	ID              string     `json:"id"`
-	Objective       string     `json:"objective"`
-	Status          GoalStatus `json:"status"`
-	TokensUsed      int64      `json:"tokensUsed"`
-	TimeUsedSeconds float64    `json:"timeUsedSeconds"`
-	CreatedAt       int64      `json:"createdAt"`
-	UpdatedAt       int64      `json:"updatedAt"`
-	TokenBudget     *int64     `json:"tokenBudget,omitempty"`
+	ID                string          `json:"id"`
+	Objective         string          `json:"objective"`
+	Status            GoalStatus      `json:"status"`
+	TokensUsed        int64           `json:"tokensUsed"`
+	TimeUsedSeconds   float64         `json:"timeUsedSeconds"`
+	CreatedAt         int64           `json:"createdAt"`
+	UpdatedAt         int64           `json:"updatedAt"`
+	ReviewCompletion  *bool           `json:"reviewCompletion,omitempty"`
+	AcceptanceCommand *string         `json:"acceptanceCommand,omitempty"`
+	Iterations        *int64          `json:"iterations,omitempty"`
+	MaxIterations     *int64          `json:"maxIterations,omitempty"`
+	TimeBudgetSeconds *int64          `json:"timeBudgetSeconds,omitempty"`
+	StopReason        *GoalStopReason `json:"stopReason,omitempty"`
+	TokenBudget       *int64          `json:"tokenBudget,omitempty"`
 }
 
 func (v *Goal) UnmarshalJSON(data []byte) error {
@@ -2786,6 +2817,12 @@ func (v *Goal) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("timeUsedSeconds", &out.TimeUsedSeconds)
 	d.required("createdAt", &out.CreatedAt)
 	d.required("updatedAt", &out.UpdatedAt)
+	d.optional("reviewCompletion", &out.ReviewCompletion)
+	d.optional("acceptanceCommand", &out.AcceptanceCommand)
+	d.optional("iterations", &out.Iterations)
+	d.optional("maxIterations", &out.MaxIterations)
+	d.optional("timeBudgetSeconds", &out.TimeBudgetSeconds)
+	d.optional("stopReason", &out.StopReason)
 	d.optional("tokenBudget", &out.TokenBudget)
 	if d.err != nil {
 		return d.err
@@ -3011,7 +3048,9 @@ type SessionState struct {
 	ThinkingLevel *ThinkingLevel `json:"thinkingLevel,omitempty"`
 	ApprovalMode  ApprovalMode   `json:"approvalMode"`
 	// True for a trusted Desktop Team Worker in native YOLO mode.
-	DesktopTeamWorker     *bool                    `json:"desktopTeamWorker,omitempty"`
+	DesktopTeamWorker *bool `json:"desktopTeamWorker,omitempty"`
+	// Reviewed goals can be started immediately or deferred until a host prompt.
+	GoalReviewSupported   *bool                    `json:"goalReviewSupported,omitempty"`
 	IsStreaming           bool                     `json:"isStreaming"`
 	IsCompacting          bool                     `json:"isCompacting"`
 	SteeringMode          QueueMode                `json:"steeringMode"`
@@ -3060,6 +3099,7 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("thinkingLevel", &out.ThinkingLevel)
 	d.defaulted("approvalMode", &out.ApprovalMode, `"always-ask"`)
 	d.optional("desktopTeamWorker", &out.DesktopTeamWorker)
+	d.optional("goalReviewSupported", &out.GoalReviewSupported)
 	d.defaulted("isStreaming", &out.IsStreaming, `false`)
 	d.defaulted("isCompacting", &out.IsCompacting, `false`)
 	d.defaulted("steeringMode", &out.SteeringMode, `"one-at-a-time"`)
@@ -8657,9 +8697,14 @@ func (c Commands) SetSlowMode(ctx context.Context, p SetSlowModeCommand) (bool, 
 
 // GoalCommand holds the parameters of "goal".
 type GoalCommand struct {
-	Op          GoalOp  `json:"op"`
-	Objective   *string `json:"objective,omitempty"`
-	TokenBudget *int64  `json:"token_budget,omitempty"`
+	Op                GoalOp  `json:"op"`
+	Objective         *string `json:"objective,omitempty"`
+	TokenBudget       *int64  `json:"token_budget,omitempty"`
+	MaxIterations     *int64  `json:"max_iterations,omitempty"`
+	TimeBudgetSeconds *int64  `json:"time_budget_seconds,omitempty"`
+	AcceptanceCommand *string `json:"acceptance_command,omitempty"`
+	ReviewCompletion  *bool   `json:"review_completion,omitempty"`
+	DeferContinuation *bool   `json:"defer_continuation,omitempty"`
 }
 
 // Goal sends "goal": Read or change goal mode with the lifecycle of the interactive `/goal` command.

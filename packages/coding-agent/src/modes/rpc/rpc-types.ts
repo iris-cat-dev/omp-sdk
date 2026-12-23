@@ -34,7 +34,7 @@ import type { LogoutAccount } from "@oh-my-pi/pi-tui/overlays/logout-account-sel
 import type { LivePhase } from "@oh-my-pi/pi-tui/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
-import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
+import type { RpcGoalCommand, RpcGoalResult } from "./rpc-goal";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 import type { ContextViewData } from "@oh-my-pi/pi-tui/chrome/context-view-model";
 
@@ -142,13 +142,7 @@ export type RpcCommand =
 	| { id?: string; type: "set_approval_mode"; mode: ApprovalMode }
 	| { id?: string; type: "set_fast_mode"; enabled: boolean }
 	| { id?: string; type: "set_slow_mode"; enabled: boolean }
-	| {
-			id?: string;
-			type: "goal";
-			op: RpcGoalOp;
-			objective?: string;
-			token_budget?: number;
-	  }
+	| ({ id?: string; type: "goal" } & RpcGoalCommand)
 	| { id?: string; type: "set_ask_dialog"; enabled: boolean }
 	| { id?: string; type: "get_available_commands" }
 	/** Execute only a registered extension command; never interpret it as model input. */
@@ -269,6 +263,8 @@ export interface RpcSessionState {
 	approvalMode: ApprovalMode;
 	/** Present only when the trusted Desktop Worker role is installed. */
 	desktopTeamWorker?: true;
+	/** Reviewed and deferred goals with automatic RPC continuation are available. */
+	goalReviewSupported?: true;
 	isStreaming: boolean;
 	isCompacting: boolean;
 	steeringMode: "all" | "one-at-a-time";

@@ -11,12 +11,19 @@ import { errorView, noteText, resultText, toolHead } from "./native-view";
 import type { NativeToolView, RenderResultOptions, ToolRenderer, ToolRenderResult } from "./renderer";
 /** Lifecycle state of a tracked goal. */
 export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
+export type GoalStopReason = "iterations" | "time" | "tokens" | "blocked" | "no-progress" | "review-failed" | "error";
 
 /** Serializable goal progress and resource budget. */
 export interface Goal {
 	id: string;
 	objective: string;
 	status: GoalStatus;
+	reviewCompletion?: boolean;
+	acceptanceCommand?: string;
+	iterations?: number;
+	maxIterations?: number;
+	timeBudgetSeconds?: number;
+	stopReason?: GoalStopReason;
 	tokenBudget?: number;
 	tokensUsed: number;
 	timeUsedSeconds: number;
