@@ -11,7 +11,15 @@ import {
 import * as path from "node:path";
 import type { Context, ImageContent, Message, Model, ProviderPayload, TextContent } from "@oh-my-pi/pi-ai";
 import { rasterizeSvg } from "@oh-my-pi/pi-natives";
-import { encodeBase64, $which, isRecord, logger, readImageMetadata } from "@oh-my-pi/pi-utils";
+import {
+	encodeBase64,
+	IMAGE_METADATA_HEADER_BYTES,
+	$which,
+	isRecord,
+	logger,
+	parseImageMetadata,
+	readImageMetadata,
+} from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import { resolveReadPath } from "../tools/path-utils";
 import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize";
@@ -432,6 +440,41 @@ export async function loadHeifImageInput(
 		resolvedPath,
 		textNotePrefix: "Read image file",
 		sourceMimeType,
+		autoResize: options.autoResize,
+		maxBytes,
+		excludeWebP: options.excludeWebP,
+	});
+}
+
+/** Options for loading raw in-memory image bytes through the standard image pipeline. */
+export interface LoadImageBufferInputOptions {
+	bytes: Uint8Array;
+	resolvedPath: string;
+	detectedMimeType?: string;
+	textNotePrefix?: string;
+	autoResize: boolean;
+	maxBytes?: number;
+	/** Force non-WebP output (e.g. for Ollama). Leave unset to honor `OMP_NO_WEBP`. */
+	excludeWebP?: boolean;
+}
+
+/** Loads raw in-memory image bytes through the same magic detection, size, decode, and resize policy as local files. */
+export async function loadImageBufferInput(options: LoadImageBufferInputOptions): Promise<LoadedImageInput | null> {
+	const maxBytes = options.maxBytes ?? MAX_IMAGE_INPUT_BYTES;
+	const mimeType =
+		options.detectedMimeType ?? parseImageMetadata(options.bytes.subarray(0, IMAGE_METADATA_HEADER_BYTES))?.mimeType;
+	if (!mimeType) return null;
+	const normalizedMimeType = mimeType.toLowerCase();
+	if (!SUPPORTED_INPUT_IMAGE_MIME_TYPES.has(normalizedMimeType)) return null;
+	if (options.bytes.byteLength > maxBytes) {
+		throw new ImageInputTooLargeError(options.bytes.byteLength, maxBytes);
+	}
+
+	return loadInMemoryImageInput({
+		image: { type: "image", data: encodeBase64(options.bytes), mimeType: normalizedMimeType },
+		bytes: options.bytes,
+		resolvedPath: options.resolvedPath,
+		textNotePrefix: options.textNotePrefix ?? "Read image file",
 		autoResize: options.autoResize,
 		maxBytes,
 		excludeWebP: options.excludeWebP,

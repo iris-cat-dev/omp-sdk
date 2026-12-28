@@ -55,10 +55,50 @@ const SUPPORTED_METHODS: Readonly<Partial<Record<number, true>>> = {
 	95: true,
 };
 
+function createOptionalFatalDecoder(label: ConstructorParameters<typeof TextDecoder>[0]): TextDecoder | null {
+	try {
+		return new TextDecoder(label, { fatal: true });
+	} catch {
+		return null;
+	}
+}
+
 const UTF8_DECODER = new TextDecoder("utf-8");
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+const GB18030_FATAL_DECODER = createOptionalFatalDecoder("gb18030");
 const LEGACY_NAME_DECODER = new TextDecoder("windows-1252");
 const TEXT_ENCODER = new TextEncoder();
+
+function hasNonAsciiBytes(bytes: Uint8Array): boolean {
+	for (let index = 0; index < bytes.byteLength; index++) {
+		if (bytes[index]! >= 0x80) return true;
+	}
+	return false;
+}
+
+/**
+ * Decode a ZIP central-directory entry filename.
+ * Priority: valid `0x7075` Unicode Path extra field > UTF-8 flag (bit 11) >
+ * strict UTF-8 > strict GB18030 (superset of GBK) > windows-1252.
+ */
+function decodeZipEntryName(rawName: Uint8Array, flags: number, unicodePath?: string): string {
+	if (unicodePath !== undefined) return unicodePath;
+	if ((flags & UTF8_FLAG) !== 0) return UTF8_DECODER.decode(rawName);
+	if (!hasNonAsciiBytes(rawName)) return UTF8_DECODER.decode(rawName);
+	try {
+		return UTF8_FATAL_DECODER.decode(rawName);
+	} catch {
+		// Fall through to GB18030/GBK for unmarked East Asian ZIP archives.
+	}
+	if (GB18030_FATAL_DECODER) {
+		try {
+			return GB18030_FATAL_DECODER.decode(rawName);
+		} catch {
+			// Fall through to legacy single-byte windows-1252.
+		}
+	}
+	return LEGACY_NAME_DECODER.decode(rawName);
+}
 
 interface CentralDirectoryInfo {
 	entries: number;
@@ -496,8 +536,7 @@ function parseCentralDirectory(
 			},
 		);
 		if (values.diskStart !== 0) throw new ArchiveError("Multi-volume ZIP archives are not supported");
-		const rawPath =
-			extra.unicodePath ?? ((flags & UTF8_FLAG) !== 0 ? UTF8_DECODER : LEGACY_NAME_DECODER).decode(rawName);
+		const rawPath = decodeZipEntryName(rawName, flags, extra.unicodePath);
 		assertArchivePathString(rawPath, "member path", options.limits.maxPathBytes);
 		if ((flags & (ENCRYPTED_FLAG | STRONG_ENCRYPTION_FLAG)) !== 0 || method === 99) {
 			throw new ArchiveError(`Encrypted ZIP member '${rawPath}' is not supported`);
