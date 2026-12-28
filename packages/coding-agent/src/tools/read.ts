@@ -1962,6 +1962,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 					{ ...archivePath, archiveSubPath: archiveSubPath.path },
 					options => this.#readPdfPageScreenshot(options),
 					signal,
+					{ rawImages },
 				);
 			}
 

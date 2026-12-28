@@ -1,16 +1,25 @@
 import { runtime } from "@oh-my-pi/pi-utils/runtime";
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { TextContent } from "@oh-my-pi/pi-ai";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
+import { IMAGE_METADATA_HEADER_BYTES, type ImageMetadata, parseImageMetadata, TempDir } from "@oh-my-pi/pi-utils";
 import {
 	type ArchiveFormat,
 	type ArchiveReader,
+	type ExtractedArchiveFile,
 	formatArchiveEntryLines,
 	openArchive,
 	parseArchivePathCandidates,
 } from "@oh-my-pi/pi-utils/ar";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import {
+	ImageInputTooLargeError,
+	InvalidImageDataError,
+	MAX_IMAGE_INPUT_BYTES,
+	webpExclusionForModel,
+} from "@oh-my-pi/pi-tui/chat/image-loading";
+import { cfgImagesAutoResize } from "../modes/settings";
 import type { ToolSession } from "../sdk";
+import { loadImageBufferInput } from "../utils/image-loading";
 import { convertBufferWithMarkit } from "../utils/markit";
 import { truncateHead } from "@oh-my-pi/pi-tui/tools/streaming-output";
 import { applyListLimit } from "@oh-my-pi/pi-tui/tools/list-limit";
@@ -29,7 +38,14 @@ import {
 	isRemoteMountPath,
 	type SuffixMatchCache,
 } from "./read-path-resolution";
-import { isMultiRange, type ParsedSelector, parseSel, resolveTailSelector, selToOffsetLimit } from "./read-selector";
+import {
+	isMultiRange,
+	isRawSelector,
+	type ParsedSelector,
+	parseSel,
+	resolveTailSelector,
+	selToOffsetLimit,
+} from "./read-selector";
 import { type PdfImageReadTarget, type PdfPageReadOptions, splitPdfImageReadPath } from "./read-pdf";
 import { cfgReadRenderMarkdown } from "./settings";
 import { formatBytes } from "@oh-my-pi/pi-tui/render/render-utils";
@@ -190,6 +206,96 @@ async function readArchiveDirectory(
 	return resultBuilder.done();
 }
 
+export interface ReadArchiveOptions {
+	/** Keep image decoding enabled even when combined with `:raw`. */
+	rawImages?: boolean;
+}
+
+async function readArchiveImage(
+	session: ToolSession,
+	resolvedArchivePath: ResolvedArchiveReadPath,
+	entry: ExtractedArchiveFile,
+	imageMetadata: ImageMetadata,
+	details: ReadToolDetails,
+	signal?: AbortSignal,
+): Promise<AgentToolResult<ReadToolDetails>> {
+	throwIfAborted(signal);
+	const memberPath = `${resolvedArchivePath.absolutePath}:${entry.path}`;
+	const imageDetails: ReadToolDetails = {
+		...details,
+		resolvedPath: memberPath,
+		fileSize: entry.size,
+	};
+
+	if (!(session.getActiveModel?.()?.input.includes("image") ?? true)) {
+		const metadataLines = [
+			"Image metadata:",
+			`- Path: ${entry.path}`,
+			`- MIME: ${imageMetadata.mimeType}`,
+			`- Bytes: ${entry.size} (${formatBytes(entry.size)})`,
+			imageMetadata.width !== undefined && imageMetadata.height !== undefined
+				? `- Dimensions: ${imageMetadata.width}x${imageMetadata.height}`
+				: "- Dimensions: unknown",
+			imageMetadata.channels !== undefined ? `- Channels: ${imageMetadata.channels}` : "- Channels: unknown",
+			imageMetadata.hasAlpha === true
+				? "- Alpha: yes"
+				: imageMetadata.hasAlpha === false
+					? "- Alpha: no"
+					: "- Alpha: unknown",
+		];
+		imageDetails.contentType = imageMetadata.mimeType;
+		return toolResult<ReadToolDetails>(imageDetails)
+			.text(prependSuffixResolutionNotice(metadataLines.join("\n"), resolvedArchivePath.suffixResolution))
+			.sourcePath(memberPath)
+			.done();
+	}
+
+	const byteLength = Math.max(entry.size, entry.bytes.byteLength);
+	if (byteLength > MAX_IMAGE_INPUT_BYTES) {
+		throw new ToolError(
+			`Image file too large: ${formatBytes(byteLength)} exceeds ${formatBytes(MAX_IMAGE_INPUT_BYTES)} limit.`,
+		);
+	}
+
+	try {
+		const loaded = await loadImageBufferInput({
+			bytes: entry.bytes,
+			resolvedPath: memberPath,
+			detectedMimeType: imageMetadata.mimeType,
+			textNotePrefix: `Read archive image '${entry.path}'`,
+			autoResize: cfgImagesAutoResize.get(session.settings),
+			maxBytes: MAX_IMAGE_INPUT_BYTES,
+			excludeWebP: webpExclusionForModel(session.getActiveModel?.()),
+		});
+		if (!loaded) {
+			throw new ToolError(`Read image file [${imageMetadata.mimeType}] failed: unsupported image format.`);
+		}
+		throwIfAborted(signal);
+		let note = loaded.textNote;
+		if (!loaded.dimensionNote && imageMetadata.width !== undefined && imageMetadata.height !== undefined) {
+			note += ` (${imageMetadata.width}x${imageMetadata.height})`;
+		}
+		imageDetails.contentType = loaded.mimeType;
+		const imageContent: ImageContent = {
+			type: "image",
+			data: loaded.data,
+			mimeType: loaded.mimeType,
+		};
+		return toolResult<ReadToolDetails>(imageDetails)
+			.content([
+				{ type: "text", text: prependSuffixResolutionNotice(note, resolvedArchivePath.suffixResolution) },
+				imageContent,
+			])
+			.sourcePath(memberPath)
+			.done();
+	} catch (error) {
+		if (error instanceof ImageInputTooLargeError || error instanceof InvalidImageDataError) {
+			throw new ToolError(error.message);
+		}
+		throw error;
+	}
+}
+
 export async function readArchive(
 	session: ToolSession,
 	readPath: string,
@@ -197,6 +303,7 @@ export async function readArchive(
 	resolvedArchivePath: ResolvedArchiveReadPath,
 	readPdfPage: (options: PdfPageReadOptions) => Promise<AgentToolResult<ReadToolDetails>>,
 	signal?: AbortSignal,
+	options?: ReadArchiveOptions,
 ): Promise<AgentToolResult<ReadToolDetails>> {
 	throwIfAborted(signal);
 	const archive = await openArchiveCached(resolvedArchivePath.absolutePath);
@@ -295,6 +402,12 @@ export async function readArchive(
 			firstText.text = prependSuffixResolutionNotice(firstText.text, resolvedArchivePath.suffixResolution);
 		}
 		return result;
+	}
+	if (!isRawSelector(sel) || options?.rawImages) {
+		const imageMetadata = parseImageMetadata(entry.bytes.subarray(0, IMAGE_METADATA_HEADER_BYTES));
+		if (imageMetadata) {
+			return readArchiveImage(session, resolvedArchivePath, entry, imageMetadata, details, signal);
+		}
 	}
 	const text = decodeUtf8Text(entry.bytes);
 	if (text === null) {

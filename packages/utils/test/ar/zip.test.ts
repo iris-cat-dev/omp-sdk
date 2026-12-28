@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { writeUInt16LE, writeUInt32LE } from "../../src/ar/bytes";
+import { crc32 } from "../../src/ar/checksums";
 import { ArchiveError } from "../../src/ar/error";
 import { DEFAULT_ARCHIVE_LIMITS } from "../../src/ar/limits";
 import { ArchiveReader } from "../../src/ar/reader";
@@ -177,4 +179,167 @@ test("enforces entry, index, member, and path limits before metadata-driven work
 	]) {
 		await expect(readZip(memoryByteSource(bytes), { limits })).rejects.toBeInstanceOf(ArchiveError);
 	}
+});
+
+interface RawZipSpec {
+	rawName: Uint8Array;
+	flags: number;
+	payload: Uint8Array;
+	centralExtra?: Uint8Array;
+}
+
+function buildRawZip(specs: readonly RawZipSpec[]): Uint8Array {
+	const localParts: Uint8Array[] = [];
+	const centralParts: Uint8Array[] = [];
+	let localSize = 0;
+	let centralSize = 0;
+
+	for (const spec of specs) {
+		const checksum = crc32(spec.payload);
+		const local = new Uint8Array(30 + spec.rawName.byteLength);
+		writeUInt32LE(local, 0, 0x04034b50);
+		writeUInt16LE(local, 4, 20);
+		writeUInt16LE(local, 6, spec.flags);
+		writeUInt16LE(local, 8, 0);
+		writeUInt32LE(local, 14, checksum);
+		writeUInt32LE(local, 18, spec.payload.byteLength);
+		writeUInt32LE(local, 22, spec.payload.byteLength);
+		writeUInt16LE(local, 26, spec.rawName.byteLength);
+		local.set(spec.rawName, 30);
+		localParts.push(local, spec.payload);
+
+		const extra = spec.centralExtra ?? new Uint8Array();
+		const central = new Uint8Array(46 + spec.rawName.byteLength + extra.byteLength);
+		writeUInt32LE(central, 0, 0x02014b50);
+		writeUInt16LE(central, 4, (3 << 8) | 20);
+		writeUInt16LE(central, 6, 20);
+		writeUInt16LE(central, 8, spec.flags);
+		writeUInt16LE(central, 10, 0);
+		writeUInt32LE(central, 16, checksum);
+		writeUInt32LE(central, 20, spec.payload.byteLength);
+		writeUInt32LE(central, 24, spec.payload.byteLength);
+		writeUInt16LE(central, 28, spec.rawName.byteLength);
+		writeUInt16LE(central, 30, extra.byteLength);
+		writeUInt32LE(central, 38, (0o100644 << 16) >>> 0);
+		writeUInt32LE(central, 42, localSize);
+		central.set(spec.rawName, 46);
+		central.set(extra, 46 + spec.rawName.byteLength);
+		centralParts.push(central);
+
+		localSize += local.byteLength + spec.payload.byteLength;
+		centralSize += central.byteLength;
+	}
+
+	const eocd = new Uint8Array(22);
+	writeUInt32LE(eocd, 0, 0x06054b50);
+	writeUInt16LE(eocd, 8, specs.length);
+	writeUInt16LE(eocd, 10, specs.length);
+	writeUInt32LE(eocd, 12, centralSize);
+	writeUInt32LE(eocd, 16, localSize);
+
+	const out = new Uint8Array(localSize + centralSize + eocd.byteLength);
+	let offset = 0;
+	for (const part of [...localParts, ...centralParts, eocd]) {
+		out.set(part, offset);
+		offset += part.byteLength;
+	}
+	return out;
+}
+
+function buildUnicodePathExtra(rawName: Uint8Array, unicodePath: string, crcOverride?: number): Uint8Array {
+	const nameUtf8 = ENCODER.encode(unicodePath);
+	const dataLength = 5 + nameUtf8.byteLength;
+	const extra = new Uint8Array(4 + dataLength);
+	writeUInt16LE(extra, 0, 0x7075);
+	writeUInt16LE(extra, 2, dataLength);
+	extra[4] = 1;
+	writeUInt32LE(extra, 5, crcOverride ?? crc32(rawName));
+	extra.set(nameUtf8, 9);
+	return extra;
+}
+
+describe("ZIP filename encoding precedence and fallback", () => {
+	test("prefers valid 0x7075 Unicode Path extra field over UTF-8 flag and legacy bytes", async () => {
+		const rawName = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0x2e, 0x74, 0x78, 0x74]); // GBK "中文.txt"
+		const archive = buildRawZip([
+			{
+				rawName,
+				flags: 0x0800,
+				centralExtra: buildUnicodePathExtra(rawName, "优先路径/来自7075.txt"),
+				payload: ENCODER.encode("from-7075"),
+			},
+		]);
+		const entries = await readZip(memoryByteSource(archive), { limits: DEFAULT_ARCHIVE_LIMITS });
+		expect(entries.map(entry => entry.path)).toEqual(["优先路径/来自7075.txt"]);
+		expect(DECODER.decode(await readMember(findEntry(entries, "优先路径/来自7075.txt")))).toBe("from-7075");
+	});
+
+	test("honors UTF-8 flag (bit 11) when 0x7075 is absent or has mismatched CRC", async () => {
+		const utf8Name = ENCODER.encode("目录/标记UTF8.txt");
+		const archive = buildRawZip([
+			{
+				rawName: utf8Name,
+				flags: 0x0800,
+				centralExtra: buildUnicodePathExtra(utf8Name, "ignored/wrong-crc.txt", 0xdeadbeef),
+				payload: ENCODER.encode("flagged-utf8"),
+			},
+		]);
+		const entries = await readZip(memoryByteSource(archive), { limits: DEFAULT_ARCHIVE_LIMITS });
+		expect(entries.map(entry => entry.path)).toEqual(["目录/标记UTF8.txt"]);
+		expect(DECODER.decode(await readMember(findEntry(entries, "目录/标记UTF8.txt")))).toBe("flagged-utf8");
+	});
+
+	test("decodes unmarked non-ASCII UTF-8 filenames before GB18030 fallback", async () => {
+		const utf8Name = ENCODER.encode("未标记/报告.txt");
+		const archive = buildRawZip([
+			{
+				rawName: utf8Name,
+				flags: 0,
+				payload: ENCODER.encode("unmarked-utf8"),
+			},
+		]);
+		const entries = await readZip(memoryByteSource(archive), { limits: DEFAULT_ARCHIVE_LIMITS });
+		expect(entries.map(entry => entry.path)).toEqual(["未标记/报告.txt"]);
+		expect(DECODER.decode(await readMember(findEntry(entries, "未标记/报告.txt")))).toBe("unmarked-utf8");
+	});
+
+	test("decodes unmarked GBK and GB18030 Chinese filenames via GB18030 fallback", async () => {
+		// GBK bytes for "中文目录/照片.jpg"
+		const gbkName = new Uint8Array([
+			0xd6, 0xd0, 0xce, 0xc4, 0xc4, 0xbf, 0xc2, 0xbc, 0x2f, 0xd5, 0xd5, 0xc6, 0xac, 0x2e, 0x6a, 0x70, 0x67,
+		]);
+		// 4-byte GB18030 sequence for U+20087 ("𠂇") followed by ".txt"
+		const gb18030FourByteName = new Uint8Array([0x95, 0x32, 0x90, 0x31, 0x2e, 0x74, 0x78, 0x74]);
+		const archive = buildRawZip([
+			{
+				rawName: gbkName,
+				flags: 0,
+				payload: ENCODER.encode("gbk-payload"),
+			},
+			{
+				rawName: gb18030FourByteName,
+				flags: 0,
+				payload: ENCODER.encode("gb18030-payload"),
+			},
+		]);
+		const entries = await readZip(memoryByteSource(archive), { limits: DEFAULT_ARCHIVE_LIMITS });
+		expect(entries.map(entry => entry.path)).toEqual(["中文目录/照片.jpg", "𠂇.txt"]);
+		expect(DECODER.decode(await readMember(findEntry(entries, "中文目录/照片.jpg")))).toBe("gbk-payload");
+		expect(DECODER.decode(await readMember(findEntry(entries, "𠂇.txt")))).toBe("gb18030-payload");
+	});
+
+	test("falls back to windows-1252 when unmarked bytes are invalid UTF-8 and invalid GB18030", async () => {
+		// "café.txt" in windows-1252 (0xe9 0x2e is invalid in both UTF-8 and GB18030)
+		const win1252Name = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x2e, 0x74, 0x78, 0x74]);
+		const archive = buildRawZip([
+			{
+				rawName: win1252Name,
+				flags: 0,
+				payload: ENCODER.encode("win1252-payload"),
+			},
+		]);
+		const entries = await readZip(memoryByteSource(archive), { limits: DEFAULT_ARCHIVE_LIMITS });
+		expect(entries.map(entry => entry.path)).toEqual(["café.txt"]);
+		expect(DECODER.decode(await readMember(findEntry(entries, "café.txt")))).toBe("win1252-payload");
+	});
 });
