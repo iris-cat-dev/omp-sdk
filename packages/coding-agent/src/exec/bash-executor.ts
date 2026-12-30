@@ -403,27 +403,34 @@ export async function stopShellSessions(owner: string): Promise<void> {
 
 /** Enumerates only handles retained by this executor; no process-table/PID ownership guesses. */
 export async function getShellRuntimeResources(owner: string): Promise<RuntimeResource[]> {
-	const owned = new Set<Shell>();
-	for (const [key, shell] of shellSessions)
-		if (key.startsWith(`${owner}\n`) || key.startsWith(`${owner}:async:`)) owned.add(shell);
+	const owned = new Map<Shell, string | undefined>();
 	for (const [shell, retained] of retainedShells)
-		if (retained.owner === owner || retained.owner?.startsWith(`${owner}:async:`)) owned.add(shell);
+		if (retained.owner === owner || retained.owner?.startsWith(`${owner}:async:`)) owned.set(shell, undefined);
 	for (const [shell, run] of nativeShellRuns)
-		if (run.owner === owner || run.owner?.startsWith(`${owner}:async:`)) owned.add(shell);
-	return await Promise.all(
-		[...owned].map(async shell => {
+		if (run.owner === owner || run.owner?.startsWith(`${owner}:async:`)) owned.set(shell, undefined);
+	for (const [key, shell] of shellSessions)
+		if (key.startsWith(`${owner}\n`) || key.startsWith(`${owner}:async:`)) owned.set(shell, key);
+	const resources = await Promise.all(
+		[...owned].map(async ([shell, key]) => {
+			const inUse = () => nativeShellRuns.has(shell) || (key !== undefined && shellSessionsInUse.has(key));
+			let running = inUse();
+			// Native background inspection waits for the same session lock held by run().
+			// Active executions already pin this shell; do not wait for them to finish just to report inventory.
+			let background = running ? 0 : await shell.liveBackgroundJobCount();
+			const pids = shell.pids();
+			// 查询后台作业时可能有新命令入场；只有确认命令环境能重建时才能省略它。
+			running ||= inUse() || (background === 0 && pids.length > 0);
+			if (!running && background === 0) {
+				const state = shell.retentionState?.();
+				if (state === "clean") return;
+				// 内置后台命令没有独立进程，也不能释放。
+				if (state === "busy") background = 1;
+			}
 			let id = shellResourceIds.get(shell);
 			if (!id) {
 				id = `shell:${crypto.randomUUID()}`;
 				shellResourceIds.set(shell, id);
 			}
-			const running =
-				nativeShellRuns.has(shell) ||
-				[...shellSessions].some(([key, value]) => value === shell && shellSessionsInUse.has(key));
-			// Native background inspection waits for the same session lock held by run().
-			// Active executions already pin this shell; do not wait for them to finish just to report inventory.
-			const background = running ? 0 : await shell.liveBackgroundJobCount();
-			const pids = shell.pids();
 			return {
 				id,
 				kind: "shell" as const,
@@ -440,6 +447,7 @@ export async function getShellRuntimeResources(owner: string): Promise<RuntimeRe
 			};
 		}),
 	);
+	return resources.filter(resource => resource !== undefined);
 }
 
 export async function releaseShellRuntimeResource(owner: string, resourceId: string): Promise<void> {
@@ -457,7 +465,12 @@ export async function releaseShellRuntimeResource(owner: string, resourceId: str
 	const shell = entry?.[1] ?? retainedEntry?.[0];
 	if (!shell) throw new Error("Shell resource not found for this owner");
 	const background = await shell.liveBackgroundJobCount();
-	if (nativeShellRuns.has(shell) || (entry && shellSessionsInUse.has(entry[0])) || background > 0)
+	if (
+		nativeShellRuns.has(shell) ||
+		(entry && shellSessionsInUse.has(entry[0])) ||
+		background > 0 ||
+		shell.retentionState?.() === "busy"
+	)
 		throw new Error("Shell became busy; stop its work before releasing variables");
 	// Reuse the executor's existing lease: concurrent commands cannot enter this exact native Shell.
 	if (entry) shellSessionsInUse.add(entry[0]);

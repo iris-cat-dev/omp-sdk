@@ -213,21 +213,46 @@ impl Image {
 	/// put back) is no change either.
 	pub fn diff(&self, base: &Self) -> ImageDiff {
 		let mut vars = Vec::new();
-		self.vars.diff(&base.vars, |name, slot| {
-			let record = slot.and_then(Slot::record);
-			if record != base.var_record(name) {
-				vars.push((name.clone(), record.cloned()));
-			}
-		});
 		let mut records = Vec::new();
-		self.records.diff(&base.records, |key, rec| {
-			if key.as_key().forked() && rec != base.records.get(key) {
-				records.push((key.clone(), rec.cloned()));
-			}
-		});
+		self.visit_diff(
+			base,
+			|name, record| vars.push((name.clone(), record.cloned())),
+			|key, record| records.push((key.clone(), record.cloned())),
+		);
 		vars.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 		records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 		ImageDiff { vars, records }
+	}
+
+	/// 只查询差异时不复制变量值、函数或数组，也无需排序。
+	pub(crate) fn has_changes(&self, base: &Self, keep: impl Fn(Key<'_>) -> bool) -> bool {
+		let mut vars = false;
+		let mut records = false;
+		self.visit_diff(
+			base,
+			|name, _| vars |= keep(Key::Var(BStr::new(name))),
+			|key, _| records |= keep(key.as_key()),
+		);
+		vars || records
+	}
+
+	fn visit_diff(
+		&self,
+		base: &Self,
+		mut var: impl FnMut(&BString, Option<&Record>),
+		mut other: impl FnMut(&KeyBuf, Option<&Record>),
+	) {
+		self.vars.diff(&base.vars, |name, slot| {
+			let record = slot.and_then(Slot::record);
+			if record != base.var_record(name) {
+				var(name, record);
+			}
+		});
+		self.records.diff(&base.records, |key, rec| {
+			if key.as_key().forked() && rec != base.records.get(key) {
+				other(key, rec);
+			}
+		});
 	}
 
 	/// `base` with `diff` applied ([`Self::diff`] backwards).

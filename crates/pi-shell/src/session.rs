@@ -79,7 +79,7 @@ use crate::{
 		Budget, CallId, Cx, Engine, EngineConfig, EventMask, EventSink, Fs, ImageDiff, MemStore,
 		PipeTap, Profile, RestoreError, RestoreOpts, RunId, Script, Shell, ShellError, ShellInit,
 		Signal, StateStore, Step, ToolCall, UnitId, VprocSel,
-		store::{BlobSlot, Key, MiscKey, Record, Table},
+		store::{Attrs, BlobSlot, Key, MiscKey, Record, Table, VarValue},
 	},
 	host::{PiHost, SpawnObserver, TERM_GRACE},
 	sys::OutputDecoding,
@@ -249,9 +249,11 @@ pub struct Children(Arc<ChildrenState>);
 #[derive(Default)]
 struct ChildrenState {
 	/// A run is in flight.
-	active: AtomicBool,
+	active:     AtomicBool,
+	/// 前台结束后仍有工作，直到调度器确认所有虚拟进程空闲。
+	background: AtomicBool,
 	/// Live pids in spawn order.
-	pids:   Mutex<Vec<u32>>,
+	pids:       Mutex<Vec<u32>>,
 }
 
 impl Children {
@@ -268,6 +270,14 @@ impl Children {
 			.iter()
 			.filter_map(|&pid| i32::try_from(pid).ok())
 			.collect()
+	}
+
+	pub(crate) fn busy(&self) -> bool {
+		self.0.active.load(Ordering::Acquire) || self.0.background.load(Ordering::Acquire)
+	}
+
+	fn set_background(&self, busy: bool) {
+		self.0.background.store(busy, Ordering::Release);
 	}
 
 	fn set_active(&self, active: bool) {
@@ -320,9 +330,11 @@ pub struct LatestImage {
 /// The state behind a [`LatestImage`].
 struct Latest {
 	/// The published state with the queued merges applied.
-	image:  Image,
+	image:         Image,
+	/// 最近一次由执行器设置的目录，不含命令自身的 cd。
+	requested_cwd: Option<BString>,
 	/// Adopted fork changes the driver has yet to write into the session.
-	merges: Vec<Merge>,
+	merges:        Vec<Merge>,
 }
 
 impl LatestImage {
@@ -330,6 +342,34 @@ impl LatestImage {
 	/// adopted since: while a command runs, the state it started from.
 	pub fn get(&self) -> Image {
 		self.slot.lock().image.clone()
+	}
+
+	pub(crate) fn has_persistent_state(&self, base: &Image) -> bool {
+		let current = {
+			let latest = self.slot.lock();
+			let cwd = Key::Misc(MiscKey::Cwd);
+			let current = &latest.image.0;
+			// 执行器只写 cwd 和导出的 PWD。OLDPWD 和目录栈仍属于用户。
+			if let Some(expected) = &latest.requested_cwd {
+				if !matches!(current.record(cwd), Some(Record::Misc(dir)) if dir == expected)
+					|| !current.image().var(b"PWD").is_some_and(|var| {
+						var.attrs == Attrs::EXPORT
+							&& matches!(&var.value, VarValue::Str(dir) if dir == expected)
+					}) {
+					return true;
+				}
+			} else if current.record(cwd) != base.0.record(cwd)
+				|| current.image().var_record(b"PWD") != base.0.image().var_record(b"PWD")
+			{
+				return true;
+			}
+			latest.image.clone()
+		};
+		current.0.image().has_changes(base.0.image(), |key| {
+			carried(key)
+				|| matches!(key, Key::DirStack)
+				|| matches!(key, Key::Var(name) if name.as_bytes() == b"OLDPWD")
+		})
 	}
 
 	/// Carry what a fork of this session changed, from `base` (the image it
@@ -366,14 +406,22 @@ impl LatestImage {
 	}
 
 	fn new(store: &MemStore, waker: Waker) -> Self {
-		let latest = Latest { image: Image(Arc::new(store.clone())), merges: Vec::new() };
+		let latest = Latest {
+			image:         Image(Arc::new(store.clone())),
+			requested_cwd: None,
+			merges:        Vec::new(),
+		};
 		Self { slot: Arc::new(Mutex::new(latest)), waker }
 	}
 
 	/// Write the adopted changes into `store` and publish it: a command
 	/// boundary.
-	fn publish(&self, store: &mut MemStore) {
-		self.slot.lock().publish(store);
+	fn publish(&self, store: &mut MemStore, requested_cwd: Option<BString>) {
+		let mut latest = self.slot.lock();
+		if requested_cwd.is_some() {
+			latest.requested_cwd = requested_cwd;
+		}
+		latest.publish(store);
 	}
 
 	/// [`Self::publish`] when changes were adopted since the last boundary
@@ -904,7 +952,8 @@ impl Driver {
 			}
 			tokio::time::sleep(Duration::from_millis(25)).await;
 		}
-		self.image.publish(&mut self.store);
+		self.children.set_background(false);
+		self.image.publish(&mut self.store, None);
 		Ok(())
 	}
 
@@ -917,7 +966,10 @@ impl Driver {
 			Step::Call { id, call } => self.on_call(id, call),
 			Step::Yield => tokio::task::yield_now().await,
 			Step::Blocked | Step::Paused => self.wait().await,
-			Step::Idle => self.idle().await,
+			Step::Idle => {
+				self.children.set_background(false);
+				self.idle().await;
+			},
 			Step::SuspendReady => {},
 		}
 	}
@@ -941,6 +993,7 @@ impl Driver {
 			.collect();
 		// Submission only queues the script. Bind its exact identity before
 		// any scheduler turn can announce an older background tool child.
+		let requested_cwd = cwd.clone();
 		let run = self.shell.submit(Script {
 			cwd,
 			env,
@@ -993,7 +1046,8 @@ impl Driver {
 			}
 		}
 		let exited = self.shell.ended_by_exit(run);
-		self.settle().await;
+		let background = self.settle().await;
+		self.children.set_background(background);
 		self.children.set_active(false);
 		self.host.streams().clear();
 		self.host.set_pipe_tap(None);
@@ -1001,7 +1055,7 @@ impl Driver {
 		self.shell.set_event_mask(EventMask::NONE);
 		self.host.set_reported_error(None);
 		self.restore_overlay(saved);
-		self.image.publish(&mut self.store);
+		self.image.publish(&mut self.store, requested_cwd);
 		let cwd = store_cwd(&self.store);
 		// The caller may have stopped waiting (dropped future).
 		let _ = reply.send(RunOutcome { status, cancelled: applied > 0, exited, cwd });
@@ -1011,7 +1065,8 @@ impl Driver {
 	/// external spawned, a pipe read) before the command reports, so the
 	/// caller's next look at the session (`live_external_jobs`) sees what the
 	/// command left running. Bounded: a busy background loop never waits.
-	async fn settle(&mut self) {
+	/// 只有调度器确认空闲时才能排除后台工作。
+	async fn settle(&mut self) -> bool {
 		for _ in 0..SETTLE_STEPS {
 			self.poll_tools();
 			match self.step(Budget::default()) {
@@ -1019,9 +1074,11 @@ impl Driver {
 				Step::Call { id, call } => self.on_call(id, call),
 				Step::Yield => tokio::task::yield_now().await,
 				Step::SuspendReady => {},
-				Step::Blocked | Step::Paused | Step::Idle => break,
+				Step::Idle => return false,
+				Step::Blocked | Step::Paused => break,
 			}
 		}
+		true
 	}
 
 	/// Put back the variables a run's env overlay replaced, newest first so

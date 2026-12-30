@@ -4,6 +4,7 @@
 
 ### Added
 
+- 新增 `Shell.retentionState()`，可区分未留下改动、需要保留改动和工作尚未结束三种情况，不返回变量内容。
 - Added `RunTrace`, `ShellVisualization`, `shellBuiltins`, and `ShellRunOptions.trace` backed by the new embedded Bash parser/VM, replacing the vendored Brush runtime while retaining persistent sessions and owned Stop cleanup.
 - Added default-on native Cargo features and isolated Desktop builds; generic SDK and Bun CLI defaults retain the full native feature set.
 - Added binary capability reporting so integrations can distinguish disabled native features from the full default build.

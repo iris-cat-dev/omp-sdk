@@ -23,6 +23,7 @@ use pi_shell::{
 	ShellRunOptions as CoreShellRunOptions, ShellRunResult as CoreShellRunResult,
 	bash::trace::viz::{self, model},
 	execute_shell as core_execute_shell, minimizer,
+	shell::ShellRetention,
 };
 
 use self::vfs::ShellFilesystem;
@@ -566,6 +567,16 @@ impl Shell {
 	#[napi]
 	pub async fn live_background_job_count(&self) -> u32 {
 		self.inner.live_background_job_count().await
+	}
+
+	/// 区分可重建的命令环境、持久变更和未完成的工作，不暴露变量内容。
+	#[napi(ts_return_type = "'clean' | 'changed' | 'busy'")]
+	pub fn retention_state(&self) -> &'static str {
+		match self.inner.retention_state() {
+			ShellRetention::Clean => "clean",
+			ShellRetention::Changed => "changed",
+			ShellRetention::Busy => "busy",
+		}
 	}
 
 	/// Pids of the still-alive processes spawned by this session's in-flight

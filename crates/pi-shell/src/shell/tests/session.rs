@@ -740,6 +740,8 @@ async fn live_background_job_count_tracks_external_background_jobs() {
 		.await
 		.expect("run true");
 	assert_eq!(shell.live_background_job_count().await, 0);
+	run_ok(&shell, "sh -c :").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
 
 	// An external background process is tracked while it runs.
 	shell
@@ -751,6 +753,7 @@ async fn live_background_job_count_tracks_external_background_jobs() {
 		.await
 		.expect("run sleep");
 	assert_eq!(shell.live_background_job_count().await, 1);
+	assert_eq!(shell.retention_state(), ShellRetention::Busy);
 
 	// Dropping the shell at scope end reaps the child via kill-on-drop.
 	shell.abort().await.expect("abort drains background jobs");
@@ -1064,7 +1067,6 @@ async fn pids_reports_in_flight_children_until_run_returns() {
 }
 
 /// Run `command` on `shell`, which must succeed; its output.
-#[cfg(unix)]
 async fn run_ok(shell: &Shell, command: &str) -> String {
 	let (tx, rx) = flume::unbounded();
 	let result = shell
@@ -1077,6 +1079,63 @@ async fn run_ok(shell: &Shell, command: &str) -> String {
 		.expect("run");
 	assert_eq!(result.exit_code, Some(0), "{command}");
 	rx.drain().collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_tracks_snapshot_deltas_and_adoption() {
+	let _guard = shell_test_lock().lock().await;
+	let dir = tempfile::tempdir().expect("scratch directory");
+	let snapshot = dir.path().join("snapshot.sh");
+	fs::write(&snapshot, "PI_STATE_TEST=original\n").expect("write snapshot");
+	let shell = Shell::new(Some(ShellOptions {
+		snapshot_path: Some(snapshot.to_string_lossy().into_owned()),
+		..Default::default()
+	}));
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	assert_eq!(run_ok(&shell, "printf %s \"$PI_STATE_TEST\"").await, "original");
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	let fork = shell.fork();
+	run_ok(&fork, "unset PI_STATE_TEST").await;
+	assert_eq!(fork.retention_state(), ShellRetention::Changed);
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	assert!(shell.adopt(&fork));
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	run_ok(&shell, "PI_STATE_TEST=original").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	for command in ["set -u", "alias pi_test=pwd", "pi_test() { :; }", "PI_STATE_TEST=changed"] {
+		let fork = shell.fork();
+		run_ok(&fork, command).await;
+		assert_eq!(fork.retention_state(), ShellRetention::Changed, "{command}");
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_distinguishes_requested_cwd_from_directory_changes() {
+	let _guard = shell_test_lock().lock().await;
+	let dir = tempfile::tempdir().expect("scratch directory");
+	fs::create_dir(dir.path().join("sub")).expect("subdirectory");
+	let shell = Shell::new(None);
+	let result = shell
+		.run(
+			ShellRunOptions {
+				command: "pwd".into(),
+				cwd: Some(dir.path().to_string_lossy().into_owned()),
+				env: Some(HashMap::from([("PI_OVERLAY_TEST".into(), "temporary".into())])),
+				..Default::default()
+			},
+			None,
+			CancelToken::default(),
+		)
+		.await
+		.expect("run pwd");
+	assert_eq!(result.exit_code, Some(0));
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	run_ok(&shell, "pushd -n sub").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	run_ok(&shell, "dirs -c").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	run_ok(&shell, "cd sub").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
 }
 
 /// Start `command` on `shell`, then hold the run until `gate` exists;

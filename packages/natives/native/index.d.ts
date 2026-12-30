@@ -621,6 +621,8 @@ export declare class Shell {
    * dropping it (which would SIGKILL them via kill-on-drop).
    */
   liveBackgroundJobCount(): Promise<number>
+  /** 区分可重建的命令环境、持久变更和未完成的工作，不暴露变量内容。 */
+  retentionState(): 'clean' | 'changed' | 'busy'
   /**
    * Pids of the still-alive processes spawned by this session's in-flight
    * `run`, in spawn order: foreground commands, pipeline stages, and `&`

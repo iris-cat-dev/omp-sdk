@@ -223,14 +223,25 @@ type ActiveSession = Arc<parking_lot::Mutex<Option<SessionHandles>>>;
 struct SessionHandles {
 	/// The live externals of the session's run in flight.
 	children: Children,
+	/// 初始化及加载快照之后的共享基准，重建会话时一起替换。
+	base:     Image,
 	/// The session's state at its last command boundary.
 	image:    LatestImage,
 }
 
 impl SessionHandles {
 	fn of(session: &Session) -> Self {
-		Self { children: session.children(), image: session.latest_image() }
+		let image = session.latest_image();
+		Self { children: session.children(), base: image.get(), image }
 	}
+}
+
+/// 只有空闲且没有持久变更的命令环境才可以自动重建。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShellRetention {
+	Clean,
+	Changed,
+	Busy,
 }
 
 pub struct Shell {
@@ -274,6 +285,29 @@ impl Shell {
 			abort_state: ShellAbortState::default(),
 			config,
 			active: ActiveSession::default(),
+		}
+	}
+
+	/// 不等待执行锁；只读取命令边界发布的镜像，包括已接纳的分支修改。
+	#[must_use]
+	pub fn retention_state(&self) -> ShellRetention {
+		let Ok(_guard) = self.session.try_lock() else {
+			return ShellRetention::Busy;
+		};
+		let (base, image) = {
+			let active = self.active.lock();
+			let Some(handles) = active.as_ref() else {
+				return ShellRetention::Clean;
+			};
+			if handles.children.busy() {
+				return ShellRetention::Busy;
+			}
+			(handles.base.clone(), handles.image.clone())
+		};
+		if image.has_persistent_state(&base) {
+			ShellRetention::Changed
+		} else {
+			ShellRetention::Clean
 		}
 	}
 

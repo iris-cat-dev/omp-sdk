@@ -161,6 +161,32 @@ it("releases a real JavaScript subprocess, clears its variables and preserves an
 	expect(await execute(two, "print(marker)")).toContain("99");
 }, 60_000);
 
+it("only pins an idle shell while a command has left persistent state", async () => {
+	const { session } = await createSession();
+	const shells = async () => (await session.getRuntimeResources()).filter(resource => resource.kind === "shell");
+	expect((await session.executeBash("pwd")).exitCode).toBe(0);
+	expect(await shells()).toEqual([]);
+
+	expect((await session.executeBash("OMP_IDLE_TEST_MARKER=kept")).exitCode).toBe(0);
+	expect((await session.executeBash("printf '%s' \"$OMP_IDLE_TEST_MARKER\"")).output).toContain("kept");
+	expect(await shells()).toMatchObject([{ state: "retained", retentionReasons: ["shell_variables"] }]);
+
+	expect((await session.executeBash("unset OMP_IDLE_TEST_MARKER")).exitCode).toBe(0);
+	expect(await shells()).toEqual([]);
+}, 60_000);
+
+it("protects an in-process background job until it ends, even without an external PID", async () => {
+	const { session } = await createSession();
+	expect((await session.executeBash("sleep 30 >/dev/null 2>&1 &")).exitCode).toBe(0);
+	const shell = (await session.getRuntimeResources()).find(resource => resource.kind === "shell");
+	if (!shell) throw new Error("Background job lost its shell");
+	expect(shell.releasable).toBe(false);
+	expect(shell.retentionReasons).toContain("background_dependency");
+	await expect(session.releaseRuntimeResource(shell.id)).rejects.toThrow("live work");
+	expect((await session.executeBash("kill %1; wait")).exitCode).toBe(0);
+	expect((await session.getRuntimeResources()).some(resource => resource.kind === "shell")).toBe(false);
+}, 60_000);
+
 it("reports an in-flight native shell without waiting for its run lock and refuses release", async () => {
 	const { session } = await createSession();
 	const ready = Promise.withResolvers<void>();
