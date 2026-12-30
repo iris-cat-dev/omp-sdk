@@ -11,6 +11,7 @@
 
 ### Added
 
+- Added `AuthGatewayRouter.routePrivate` for inference without request-scoped SDK logs or HTTP failure dumps.
 - Added Sign in with Google (AI Ultra) (`google-ai-ultra`) for Gemini on a Google AI Ultra plan over the `google-interactions` per-user quota transport, with device-held DPoP keys, 7-day grants, Disconnect revocation, plan-off handling, upgrade guidance, shared monthly allowance handling, and plan usage reporting. This fork requires an approved, fork-owned Google OAuth client configured on the host.
 - Added Node.js-compatible model transport and authentication storage adapters for headless SDK hosts.
 - Added per-session and exact per-provider proxy policies across model, OAuth, usage, discovery, media, judgment, compaction, and WebSocket traffic without interrupting active responses.

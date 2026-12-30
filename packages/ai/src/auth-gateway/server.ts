@@ -880,6 +880,8 @@ export interface AuthGatewayRouter {
 	 * route answers 500.
 	 */
 	route(req: Request, peer: string, client?: AuthGatewayClientScope): Promise<Response>;
+	/** Handle sensitive input without SDK log records or rejected-request dumps. */
+	routePrivate(req: Request, peer: string, client?: AuthGatewayClientScope): Promise<Response>;
 	/**
 	 * Closes the retained provider session state (Codex WebSockets, GitLab Duo
 	 * workflows), whose sockets and timers would otherwise keep the process alive.
@@ -1017,7 +1019,11 @@ export function createAuthGatewayRouter(hostOpts: AuthGatewayRouteOptions): Auth
 			return json(500, { error: "internal error" });
 		}
 	};
-	return { route, close: () => sessionStates.close() };
+	return {
+		route,
+		routePrivate: (req, peer, client) => logger.withoutDiagnostics(() => route(req, peer, client)),
+		close: () => sessionStates.close(),
+	};
 }
 
 export async function startAuthGateway(opts: AuthGatewayBootOptions): Promise<AuthGatewayServerHandle> {

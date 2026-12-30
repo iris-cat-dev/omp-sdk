@@ -49,7 +49,7 @@ export function registerLogSink(sink: LogSink): () => void {
 }
 
 function emitToSinks(level: LogLevel, message: string, context: Record<string, unknown> | undefined): void {
-	if (logSinks.size === 0) return;
+	if (logSinks.size === 0 || diagnosticsDisabled()) return;
 	// The enclosing {@link withContext} fields reach sinks as they reach the file;
 	// call-site fields win, and a record outside any context keeps its own object.
 	const scoped = logContextStorage.getStore();
@@ -265,6 +265,17 @@ function formatLocalTimestamp(date: Date): string {
 const FORMAT_TOKEN_PATTERN = /%[scdjifoO%]/;
 
 const logContextStorage = new AsyncLocalStorage<Readonly<Record<string, unknown>>>();
+// Independent of log fields: nested withContext/withoutContext calls must not lift privacy.
+const privateScope = new AsyncLocalStorage<true>();
+
+/** Suppress logs and diagnostic artifacts only for this asynchronous operation. */
+export function withoutDiagnostics<T>(fn: () => T): T {
+	return privateScope.run(true, fn);
+}
+
+export function diagnosticsDisabled(): boolean {
+	return privateScope.getStore() === true;
+}
 
 /**
  * Run `fn` with `context`'s fields on every record logged while it runs,
@@ -414,6 +425,7 @@ function getLocalTransports(): LocalTransports {
 }
 
 function emitLocally(level: LogLevel, message: string, context: Record<string, unknown> | undefined): void {
+	if (diagnosticsDisabled()) return;
 	const transports = getLocalTransports();
 	const rank = LOG_LEVEL_RANK[level];
 	const file = rank <= transports.fileLevelRank ? transports.file : undefined;

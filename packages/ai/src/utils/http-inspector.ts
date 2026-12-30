@@ -86,7 +86,7 @@ export async function appendRawHttpRequestDumpFor400(
 	dump: RawHttpRequestDump | undefined,
 ): Promise<string> {
 	// Never persist dumps under the test runner: providers exercise the 400 path
-	if (!dump || isBunTestRuntime() || !shouldDumpRejectedRequest(error)) {
+	if (!dump || isBunTestRuntime() || !shouldDumpRejectedRequest(error) || logger.diagnosticsDisabled()) {
 		return message;
 	}
 

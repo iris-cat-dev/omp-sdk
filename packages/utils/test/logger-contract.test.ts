@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as logger from "../src/logger";
 
 const fixtureDir = path.join(import.meta.dir, "fixtures");
 const probePath = path.join(fixtureDir, "logger-contract-probe.ts");
@@ -23,6 +24,25 @@ interface ScenarioResult {
 
 afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true })));
+});
+
+test("private diagnostics do not reach sinks or disable concurrent logging", async () => {
+	const messages: string[] = [];
+	const dispose = logger.registerLogSink(event => {
+		if (event.message.startsWith("diagnostic-scope:")) messages.push(event.message);
+	});
+	try {
+		const pending = logger.withoutDiagnostics(async () => {
+			await Promise.resolve();
+			logger.warn("diagnostic-scope:private");
+		});
+		logger.warn("diagnostic-scope:concurrent");
+		await pending;
+		logger.warn("diagnostic-scope:after");
+		expect(messages).toEqual(["diagnostic-scope:concurrent", "diagnostic-scope:after"]);
+	} finally {
+		dispose();
+	}
 });
 
 async function runScenario(
