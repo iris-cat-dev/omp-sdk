@@ -55,7 +55,7 @@
 
 ### Fixed
 
-- 修复了仅查看目录或检查语法就让空闲会话无法释放内存的问题。命令留下的变量和仍在执行的后台任务会继续保留。
+- 修复了仅查看目录或检查语法就让空闲会话无法释放内存的问题。命令留下的变量和仍在执行的后台任务会继续保留。（[omp#252](https://github.com/iris-cat-dev/omp/pull/252) 由 [@Charlie-chulong](https://github.com/Charlie-chulong) 贡献）
 - Persist complete encrypted OpenAI and Codex compaction items in their native replay slots so reopened sessions can replay them without truncation.
 - RPC `get_available_models` accepts `refresh: true` to bypass discovery cache freshness and return the updated catalog, retaining native fallback behavior if discovery fails. Omit the flag for normal cached reads.
 - Keep the last validated, account-scoped official Codex model catalog visible when changing client versions and discovery is unavailable. A cache from another client version is stale fallback only and never prevents an online refresh.
