@@ -308,7 +308,11 @@ fn samples() -> Vec<(KeyBuf, Record)> {
 		}),
 		(KeyBuf::Proc(Vpid(Vpid::BASE + 2)), Record::Proc { parent: None, status: Some(0) }),
 		(KeyBuf::DirStack, Record::DirStack(vec![bytes(b"/a"), bytes(b"/\xffb")])),
-		(KeyBuf::CmdHash(bytes(b"ls")), Record::CmdHash { path: bytes(b"/bin/ls"), hits: 3 }),
+		(KeyBuf::CmdHash(bytes(b"ls")), Record::CmdHash {
+			path:     bytes(b"/bin/ls"),
+			hits:     3,
+			explicit: true,
+		}),
 		(
 			KeyBuf::Misc(MiscKey::Positional),
 			Record::Words(vec![bytes(b""), bytes(b"x y"), bytes(b"\xff")]),

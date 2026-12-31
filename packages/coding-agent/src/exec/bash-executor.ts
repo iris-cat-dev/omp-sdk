@@ -291,18 +291,23 @@ const NATIVE_TIMEOUT_FALLBACK_GRACE_MS = 5_000;
 const QUARANTINE_CLEANUP_TIMEOUT_MS = 30_000;
 
 async function retainShellWithLiveBackgroundJobs(shell: Shell, owner: string | undefined): Promise<void> {
-	let live: number;
-	try {
-		live = await shell.liveBackgroundJobCount();
-	} catch {
-		return;
-	}
-	if (live <= 0) return;
+	// Transfer a busy shell to the retained map synchronously: a builtin has
+	// no PID, and Stop must still be able to find it during the handoff.
+	const state = shell.retentionState?.();
+	if (state === undefined) {
+		// Older addons only know how to count external jobs.
+		try {
+			if ((await shell.liveBackgroundJobCount()) === 0) return;
+		} catch {
+			return;
+		}
+	} else if (state !== "busy") return;
 	const interval = setInterval(() => {
 		void shell
 			.liveBackgroundJobCount()
 			.then(remaining => {
-				if (remaining > 0) return;
+				// An external process may have handed off to a builtin in the same job.
+				if (remaining > 0 || shell.retentionState?.() === "busy") return;
 				clearInterval(interval);
 				retainedShells.delete(shell);
 			})
@@ -422,9 +427,10 @@ export async function getShellRuntimeResources(owner: string): Promise<RuntimeRe
 			running ||= inUse() || (background === 0 && pids.length > 0);
 			if (!running && background === 0) {
 				const state = shell.retentionState?.();
-				if (state === "clean") return;
-				// 内置后台命令没有独立进程，也不能释放。
 				if (state === "busy") background = 1;
+				// A retired per-job shell is never reused. Its variables don't pin
+				// the owner between the last job finishing and the next reap tick.
+				else if (state === "clean" || (state === "changed" && retainedShells.has(shell))) return;
 			}
 			let id = shellResourceIds.get(shell);
 			if (!id) {

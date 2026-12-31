@@ -709,7 +709,7 @@ pub fn hash(ctx: &mut Ctx<'_, '_>, ops: &Ops, args: &[BString]) -> R {
 			}
 			ctx.store_record(
 				KeyBuf::CmdHash(name.into()),
-				Some(Record::CmdHash { path: path.into(), hits: 0 }),
+				Some(Record::CmdHash { path: path.into(), hits: 0, explicit: true }),
 			);
 			if ops.isset(b'v') {
 				print_cmd(ctx, name, path, true, 0, &mut out)?;
@@ -721,7 +721,7 @@ pub fn hash(ctx: &mut Ctx<'_, '_>, ops: &Ops, args: &[BString]) -> R {
 		} else if let Some(p) = findcmd(ctx, arg, false)? {
 			ctx.store_record(
 				KeyBuf::CmdHash(arg.clone()),
-				Some(Record::CmdHash { path: p.clone(), hits: 0 }),
+				Some(Record::CmdHash { path: p.clone(), hits: 0, explicit: false }),
 			);
 			if ops.isset(b'v') {
 				print_cmd(ctx, arg, &p, true, 0, &mut out)?;

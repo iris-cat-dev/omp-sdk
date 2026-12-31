@@ -1744,6 +1744,16 @@ impl Shell {
 		})
 	}
 
+	/// Only descriptors above stderr survive the next run's stdio reset.
+	/// Even a close-on-exec descriptor (for example a lock) belongs to this
+	/// shell.
+	pub(crate) fn has_persistent_fds(&self) -> bool {
+		self.procs[0]
+			.fds
+			.iter()
+			.any(|(fd, handle)| fd > 2 && handle.origin() != FdOrigin::Closed)
+	}
+
 	/// Rebind the root's standard streams to the host's current streams,
 	/// including any higher-numbered duplicates of those streams.
 	pub(crate) fn reset_root_stdio(&mut self, host: &mut dyn Host) {

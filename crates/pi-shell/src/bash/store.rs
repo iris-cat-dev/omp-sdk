@@ -471,9 +471,12 @@ pub enum Record {
 	/// A `hash` entry.
 	CmdHash {
 		/// The command's path.
-		path: BString,
+		path:     BString,
 		/// Lookups that found it (bash's `hits` column).
-		hits: u32,
+		hits:     u32,
+		/// The user supplied a path (`hash -p` or `BASH_CMDS`), not a PATH cache
+		/// hit.
+		explicit: bool,
 	},
 	/// A scalar [`MiscKey`] value.
 	Misc(BString),

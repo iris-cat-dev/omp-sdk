@@ -294,8 +294,8 @@ fn hashed(ctx: &mut Ctx<'_, '_>, name: &[u8]) -> Result<Option<BString>, Need> {
 		return Ok(None);
 	}
 	match ctx.record(Key::CmdHash(BStr::new(name)))? {
-		Some(Record::CmdHash { path, hits }) => {
-			let rec = Record::CmdHash { path: path.clone(), hits: hits.saturating_add(1) };
+		Some(Record::CmdHash { path, hits, explicit }) => {
+			let rec = Record::CmdHash { path: path.clone(), hits: hits.saturating_add(1), explicit };
 			ctx.store_record(KeyBuf::CmdHash(name.into()), Some(rec));
 			Ok(Some(path))
 		},
@@ -814,7 +814,7 @@ pub fn hash(ctx: &mut Ctx<'_, '_>, args: &[BString]) -> R {
 		for name in o.rest {
 			ctx.store_record(
 				KeyBuf::CmdHash(name.clone()),
-				Some(Record::CmdHash { path: path.clone(), hits: 0 }),
+				Some(Record::CmdHash { path: path.clone(), hits: 0, explicit: true }),
 			);
 		}
 		return done(0);
@@ -865,7 +865,7 @@ pub fn hash(ctx: &mut Ctx<'_, '_>, args: &[BString]) -> R {
 		if let ProbeResult::Path(Some(p)) = ctx.probe(Probe::Path { name: name.clone(), path })? {
 			ctx.store_record(
 				KeyBuf::CmdHash(name.clone()),
-				Some(Record::CmdHash { path: p, hits: 0 }),
+				Some(Record::CmdHash { path: p, hits: 0, explicit: false }),
 			);
 		} else {
 			ctx.out(&std::mem::take(&mut out));

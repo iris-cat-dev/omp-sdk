@@ -540,7 +540,7 @@ fn set_value_plain(
 			cx.store,
 			vp,
 			KeyBuf::CmdHash(BString::from(cmd)),
-			Some(Record::CmdHash { path: v.clone(), hits: 0 }),
+			Some(Record::CmdHash { path: v.clone(), hits: 0, explicit: true }),
 		);
 		return Ok(());
 	}

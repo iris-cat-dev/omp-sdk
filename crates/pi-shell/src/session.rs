@@ -330,11 +330,13 @@ pub struct LatestImage {
 /// The state behind a [`LatestImage`].
 struct Latest {
 	/// The published state with the queued merges applied.
-	image:         Image,
+	image:              Image,
 	/// 最近一次由执行器设置的目录，不含命令自身的 cd。
-	requested_cwd: Option<BString>,
+	requested_cwd:      Option<BString>,
+	/// Open root descriptors live in the VM, not in the forkable store.
+	has_persistent_fds: bool,
 	/// Adopted fork changes the driver has yet to write into the session.
-	merges:        Vec<Merge>,
+	merges:             Vec<Merge>,
 }
 
 impl LatestImage {
@@ -347,8 +349,16 @@ impl LatestImage {
 	pub(crate) fn has_persistent_state(&self, base: &Image) -> bool {
 		let current = {
 			let latest = self.slot.lock();
+			if latest.has_persistent_fds {
+				return true;
+			}
 			let cwd = Key::Misc(MiscKey::Cwd);
 			let current = &latest.image.0;
+			// Resource limits are root process state, outside the forkable image.
+			let limits = Key::Misc(MiscKey::Rlimits);
+			if current.record(limits) != base.0.record(limits) {
+				return true;
+			}
 			// 执行器只写 cwd 和导出的 PWD。OLDPWD 和目录栈仍属于用户。
 			if let Some(expected) = &latest.requested_cwd {
 				if !matches!(current.record(cwd), Some(Record::Misc(dir)) if dir == expected)
@@ -365,11 +375,20 @@ impl LatestImage {
 			}
 			latest.image.clone()
 		};
-		current.0.image().has_changes(base.0.image(), |key| {
-			carried(key)
-				|| matches!(key, Key::DirStack)
-				|| matches!(key, Key::Var(name) if name.as_bytes() == b"OLDPWD")
-		})
+		current
+			.0
+			.image()
+			.has_changes(base.0.image(), |key, new, old| match key {
+				// An unset option reads its default. Keep the raw diff for fork/adopt.
+				Key::Opt(opt) => {
+					let default = Record::Opt(opt.default_on());
+					new.unwrap_or(&default) != old.unwrap_or(&default)
+				},
+				Key::DirStack => true,
+				Key::CmdHash(_) => explicit_command_path(new) != explicit_command_path(old),
+				Key::Var(name) => name.as_bytes() != b"PWD",
+				_ => carried(key),
+			})
 	}
 
 	/// Carry what a fork of this session changed, from `base` (the image it
@@ -407,17 +426,19 @@ impl LatestImage {
 
 	fn new(store: &MemStore, waker: Waker) -> Self {
 		let latest = Latest {
-			image:         Image(Arc::new(store.clone())),
-			requested_cwd: None,
-			merges:        Vec::new(),
+			image:              Image(Arc::new(store.clone())),
+			requested_cwd:      None,
+			has_persistent_fds: false,
+			merges:             Vec::new(),
 		};
 		Self { slot: Arc::new(Mutex::new(latest)), waker }
 	}
 
 	/// Write the adopted changes into `store` and publish it: a command
 	/// boundary.
-	fn publish(&self, store: &mut MemStore, requested_cwd: Option<BString>) {
+	fn publish(&self, store: &mut MemStore, requested_cwd: Option<BString>, shell: &Shell) {
 		let mut latest = self.slot.lock();
+		latest.has_persistent_fds = shell.has_persistent_fds();
 		if requested_cwd.is_some() {
 			latest.requested_cwd = requested_cwd;
 		}
@@ -481,12 +502,20 @@ impl Merge {
 	}
 }
 
+/// Only user-supplied paths need to survive. Lookup counters are incidental.
+const fn explicit_command_path(record: Option<&Record>) -> Option<&BString> {
+	match record {
+		Some(Record::CmdHash { path, explicit: true, .. }) => Some(path),
+		_ => None,
+	}
+}
+
 /// Whether a fork's change to `key` carries into the session it was forked
 /// from ([`LatestImage::adopt`]): what a command sets up for the commands
 /// after it (variables, functions, aliases, options, traps, `umask`, `set
 /// --`). Not carried: the working directory and what follows it (`PWD`,
 /// `OLDPWD`, the directory stack), which pi sets for every command; the
-/// command hash table, a cache ([`flush_hash`] empties it when `PATH`
+/// command hash table ([`flush_hash`] empties it when `PATH`
 /// carries); the shell's bookkeeping (`$_`, history, counters); and the
 /// process state a fork does not copy (jobs, scopes).
 fn carried(key: Key<'_>) -> bool {
@@ -953,7 +982,7 @@ impl Driver {
 			tokio::time::sleep(Duration::from_millis(25)).await;
 		}
 		self.children.set_background(false);
-		self.image.publish(&mut self.store, None);
+		self.image.publish(&mut self.store, None, &self.shell);
 		Ok(())
 	}
 
@@ -1055,7 +1084,9 @@ impl Driver {
 		self.shell.set_event_mask(EventMask::NONE);
 		self.host.set_reported_error(None);
 		self.restore_overlay(saved);
-		self.image.publish(&mut self.store, requested_cwd);
+		self
+			.image
+			.publish(&mut self.store, requested_cwd, &self.shell);
 		let cwd = store_cwd(&self.store);
 		// The caller may have stopped waiting (dropped future).
 		let _ = reply.send(RunOutcome { status, cancelled: applied > 0, exited, cwd });

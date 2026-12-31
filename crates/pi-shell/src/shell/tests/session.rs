@@ -1110,6 +1110,67 @@ async fn persistent_state_tracks_snapshot_deltas_and_adoption() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_keeps_open_descriptors_until_closed() {
+	let _guard = shell_test_lock().lock().await;
+	let shell = Shell::new(None);
+	run_ok(&shell, "exec 3>&1").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	assert_eq!(run_ok(&shell, "printf kept >&3").await, "kept");
+	run_ok(&shell, "exec 3>&-").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_keeps_resource_limits_until_restored() {
+	let _guard = shell_test_lock().lock().await;
+	let shell = Shell::new(None);
+	let original = run_ok(&shell, "ulimit -Sn").await;
+	let reduced = if original.trim() == "64" { "32" } else { "64" };
+	run_ok(&shell, &format!("ulimit -Sn {reduced}")).await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	assert_eq!(run_ok(&shell, "ulimit -Sn").await.trim(), reduced);
+	run_ok(&shell, &format!("ulimit -Sn {}", original.trim())).await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_compares_effective_options_against_the_snapshot() {
+	let _guard = shell_test_lock().lock().await;
+	let dir = tempfile::tempdir().unwrap();
+	let snapshot = dir.path().join("snapshot.sh");
+	fs::write(&snapshot, "set -o pipefail\n").unwrap();
+	let shell = Shell::new(Some(ShellOptions {
+		snapshot_path: Some(snapshot.to_string_lossy().into_owned()),
+		..Default::default()
+	}));
+	run_ok(&shell, "set +e; set -u; set +u; shopt -s nullglob; shopt -u nullglob").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	run_ok(&shell, "set +o pipefail").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	run_ok(&shell, "set -o pipefail").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn persistent_state_distinguishes_explicit_commands_from_path_cache() {
+	let _guard = shell_test_lock().lock().await;
+	let shell = Shell::new(None);
+	run_ok(&shell, "hash sh").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	run_ok(&shell, "hash -p /bin/sh pi_mapped").await;
+	assert_eq!(run_ok(&shell, "pi_mapped -c 'printf kept'").await, "kept");
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	run_ok(&shell, "hash -d pi_mapped").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+	run_ok(&shell, "BASH_CMDS[pi_mapped]=/bin/sh").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Changed);
+	run_ok(&shell, "hash -r").await;
+	assert_eq!(shell.retention_state(), ShellRetention::Clean);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn persistent_state_distinguishes_requested_cwd_from_directory_changes() {
 	let _guard = shell_test_lock().lock().await;
 	let dir = tempfile::tempdir().expect("scratch directory");

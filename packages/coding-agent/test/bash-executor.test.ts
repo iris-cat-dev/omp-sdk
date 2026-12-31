@@ -9,7 +9,9 @@ import {
 	applyDirenvPreflight,
 	buildMinimizerOptions,
 	executeBash,
+	getShellRuntimeResources,
 	isPersistentShellCdCommand,
+	stopShellSessions,
 } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
 import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
 import { DEFAULT_MAX_BYTES } from "@oh-my-pi/pi-tui/tools/streaming-output";
@@ -1511,6 +1513,30 @@ describe("executeBash :async: background retention", () => {
 		vi.restoreAllMocks();
 		if (fs.existsSync(tmp)) removeSyncWithRetries(tmp);
 	});
+
+	it("keeps a per-job builtin alive and stops pinning its owner after completion", async () => {
+		const owner = crypto.randomUUID();
+		const release = path.join(tmp, "release");
+		const marker = path.join(tmp, "marker");
+		try {
+			const result = await executeBash(`local_only=1; (${releaseGuardedWrite(marker, release)}) >/dev/null 2>&1 &`, {
+				sessionKey: `${owner}:async:job`,
+				cwd: tmp,
+			});
+			expect(result.exitCode).toBe(0);
+			expect(await getShellRuntimeResources(owner)).toMatchObject([
+				{ retentionReasons: ["background_dependency"], releasable: false },
+			]);
+			await Bun.write(release, "");
+			// The native scheduler, not the JS clock, finishes the job after the file gate opens.
+			const deadline = Date.now() + 4000;
+			while ((await getShellRuntimeResources(owner)).length && Date.now() < deadline) await Bun.sleep(10);
+			expect(await Bun.file(marker).text()).toBe("done\n");
+			expect(await getShellRuntimeResources(owner)).toEqual([]);
+		} finally {
+			await stopShellSessions(owner);
+		}
+	}, 15_000);
 
 	it.skipIf(process.platform === "win32")(
 		"keeps a per-job :async: shell's plain-`&` background process alive across turns",

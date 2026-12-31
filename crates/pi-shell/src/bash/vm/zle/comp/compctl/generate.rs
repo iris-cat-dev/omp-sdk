@@ -883,7 +883,7 @@ impl<'r, 'a, 'c> Gen<'r, 'a, 'c> {
 				let raw = unmetafy(&buf);
 				self.ctx.store_record(
 					KeyBuf::CmdHash(unmetafy(arg0).into()),
-					Some(Record::CmdHash { path: raw.into(), hits: 0 }),
+					Some(Record::CmdHash { path: raw.into(), hits: 0, explicit: false }),
 				);
 				return Ok(Some(buf));
 			}
@@ -931,7 +931,7 @@ impl<'r, 'a, 'c> Gen<'r, 'a, 'c> {
 				if add {
 					self.ctx.store_record(
 						KeyBuf::CmdHash(fname),
-						Some(Record::CmdHash { path: p.into(), hits: 0 }),
+						Some(Record::CmdHash { path: p.into(), hits: 0, explicit: false }),
 					);
 				}
 			}

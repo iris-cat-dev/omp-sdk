@@ -1998,7 +1998,9 @@ fn lookup(k: &mut Kernel, vp: &mut Vproc, cx: &mut Cx<'_>, op: Op, typeset: bool
 				None
 			} else {
 				match state::record(cx.store, vp, Key::CmdHash(BStr::new(&name))) {
-					Ok(Some(Record::CmdHash { path, hits })) => Some((path.clone(), *hits)),
+					Ok(Some(Record::CmdHash { path, hits, explicit })) => {
+						Some((path.clone(), *hits, *explicit))
+					},
 					_ => None,
 				}
 			};
@@ -2007,8 +2009,9 @@ fn lookup(k: &mut Kernel, vp: &mut Vproc, cx: &mut Cx<'_>, op: Op, typeset: bool
 					.unwrap_or(false);
 			match hashed {
 				// bash runs a hashed name without searching PATH.
-				Some((path, hits)) if !checkhash => {
-					let rec = Record::CmdHash { path: path.clone(), hits: hits.saturating_add(1) };
+				Some((path, hits, explicit)) if !checkhash => {
+					let rec =
+						Record::CmdHash { path: path.clone(), hits: hits.saturating_add(1), explicit };
 					let key = KeyBuf::CmdHash(name.clone());
 					state::store_record(&mut k.root, cx.store, vp, key, Some(rec));
 					// `hash` keeps bash's display path (`./e` for an empty
@@ -2031,7 +2034,7 @@ fn lookup(k: &mut Kernel, vp: &mut Vproc, cx: &mut Cx<'_>, op: Op, typeset: bool
 					// zsh `pathdirs` (a name with a slash searched): the name
 					// itself first.
 					let mut cands: Vec<BString> = hashed
-						.map(|(p, _)| absolute(&vp.cwd, &p))
+						.map(|(p, ..)| absolute(&vp.cwd, &p))
 						.into_iter()
 						.chain(
 							(vp.mode.dialect() == crate::bash::ids::Dialect::Zsh && name.contains(&b'/'))
@@ -2070,13 +2073,14 @@ fn lookup(k: &mut Kernel, vp: &mut Vproc, cx: &mut Cx<'_>, op: Op, typeset: bool
 					&& state::option(&mut k.root, cx.store, vp, crate::bash::store::OptId::Hashall)
 						.unwrap_or(true)
 				{
-					let hits = match state::record(cx.store, vp, Key::CmdHash(BStr::new(&name))) {
-						Ok(Some(Record::CmdHash { path: old, hits })) if *old == path => {
-							hits.saturating_add(1)
-						},
-						_ => 1,
-					};
-					let rec = Record::CmdHash { path: path.clone(), hits };
+					let (hits, explicit) =
+						match state::record(cx.store, vp, Key::CmdHash(BStr::new(&name))) {
+							Ok(Some(Record::CmdHash { path: old, hits, explicit })) if *old == path => {
+								(hits.saturating_add(1), *explicit)
+							},
+							_ => (1, false),
+						};
+					let rec = Record::CmdHash { path: path.clone(), hits, explicit };
 					state::store_record(&mut k.root, cx.store, vp, KeyBuf::CmdHash(name), Some(rec));
 				}
 				sc.exec.as_mut().expect("exec").target = Some(Target::External(path));

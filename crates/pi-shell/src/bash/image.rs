@@ -216,8 +216,8 @@ impl Image {
 		let mut records = Vec::new();
 		self.visit_diff(
 			base,
-			|name, record| vars.push((name.clone(), record.cloned())),
-			|key, record| records.push((key.clone(), record.cloned())),
+			|name, record, _| vars.push((name.clone(), record.cloned())),
+			|key, record, _| records.push((key.clone(), record.cloned())),
 		);
 		vars.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 		records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -225,13 +225,17 @@ impl Image {
 	}
 
 	/// 只查询差异时不复制变量值、函数或数组，也无需排序。
-	pub(crate) fn has_changes(&self, base: &Self, keep: impl Fn(Key<'_>) -> bool) -> bool {
+	pub(crate) fn has_changes(
+		&self,
+		base: &Self,
+		keep: impl Fn(Key<'_>, Option<&Record>, Option<&Record>) -> bool,
+	) -> bool {
 		let mut vars = false;
 		let mut records = false;
 		self.visit_diff(
 			base,
-			|name, _| vars |= keep(Key::Var(BStr::new(name))),
-			|key, _| records |= keep(key.as_key()),
+			|name, new, old| vars |= keep(Key::Var(BStr::new(name)), new, old),
+			|key, new, old| records |= keep(key.as_key(), new, old),
 		);
 		vars || records
 	}
@@ -239,18 +243,22 @@ impl Image {
 	fn visit_diff(
 		&self,
 		base: &Self,
-		mut var: impl FnMut(&BString, Option<&Record>),
-		mut other: impl FnMut(&KeyBuf, Option<&Record>),
+		mut var: impl FnMut(&BString, Option<&Record>, Option<&Record>),
+		mut other: impl FnMut(&KeyBuf, Option<&Record>, Option<&Record>),
 	) {
 		self.vars.diff(&base.vars, |name, slot| {
 			let record = slot.and_then(Slot::record);
-			if record != base.var_record(name) {
-				var(name, record);
+			let old = base.var_record(name);
+			if record != old {
+				var(name, record, old);
 			}
 		});
 		self.records.diff(&base.records, |key, rec| {
-			if key.as_key().forked() && rec != base.records.get(key) {
-				other(key, rec);
+			if key.as_key().forked() {
+				let old = base.records.get(key);
+				if rec != old {
+					other(key, rec, old);
+				}
 			}
 		});
 	}

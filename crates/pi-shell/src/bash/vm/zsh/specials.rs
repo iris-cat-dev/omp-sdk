@@ -1508,7 +1508,7 @@ pub fn fill_cmdnamtab(ex: &mut Expander<'_, '_>) -> X<()> {
 		}
 	}
 	for (name, full) in entries {
-		let rec = Record::CmdHash { path: full, hits: 0 };
+		let rec = Record::CmdHash { path: full, hits: 0, explicit: false };
 		state::store_record(&mut ex.k.root, ex.cx.store, ex.vp, KeyBuf::CmdHash(name), Some(rec));
 	}
 	let mark = Some(Record::Misc(path));

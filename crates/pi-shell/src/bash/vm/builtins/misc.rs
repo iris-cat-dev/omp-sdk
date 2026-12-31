@@ -550,9 +550,20 @@ fn limit_one(
 		ctx.usage(format!("{}: cannot modify limit: {err}", l.desc));
 		return false;
 	}
+	if (cur_soft, cur_hard) == (new_soft, new_hard) {
+		return true;
+	}
+	// Keep only overrides: restoring both host values undoes the session change.
 	let limits = &mut ctx.vp.rlimits;
-	limits.retain(|(r, ..)| *r != res);
-	limits.push((res, new_soft, new_hard));
+	if let Some(index) = limits.iter().position(|(r, ..)| *r == res) {
+		if ctx.cx.host.rlimit(res).ok() == Some((new_soft, new_hard)) {
+			limits.remove(index);
+		} else {
+			limits[index] = (res, new_soft, new_hard);
+		}
+	} else {
+		limits.push((res, new_soft, new_hard));
+	}
 	true
 }
 
